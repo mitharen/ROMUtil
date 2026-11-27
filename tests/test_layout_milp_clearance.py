@@ -627,3 +627,79 @@ class TestClearanceCutPriorityAndLimits:
         edge_viol = next(v for v in viols if v.item_a == 0)
         # Edge interior is x in [1, 5] vs box x in [2, 4] -> overlap length 3
         assert edge_viol.overlap_volume == 3
+
+    def test_sheared_compacted_corridor_clearance_and_envelope_delegation(self) -> None:
+        """Sheared compacted corridors detect child/room collisions across transverse span and delegate to envelope."""
+        from romutil.layout.milp.clearance_boxes import ExactCollisionCutGrower
+
+        c_sib = SolveTreeNode(node_id="c_sib", node_type="leaf", rooms=frozenset({200}))
+        parent = SolveTreeNode(
+            node_id="p_sheared_corr",
+            node_type="container",
+            rooms=frozenset({1, 2, 30}),
+            children=(c_sib,),
+        )
+        sol = NodeSolution(
+            node_id="c_sib",
+            local_coordinates={200: Coord3D(0, 0, 0)},
+            sub_boxes=(BoundingBox3D(4, 4, 4, 4, 0, 0),),
+        )
+        graph = _make_graph([1, 2, 30, 200], [])
+        base_inv = inventory_cluster(node=parent, child_solutions={"c_sib": sol}, graph=graph)
+        ae_comp = ActiveEdge(
+            edge_id="corr_sheared",
+            src=1,
+            dst=2,
+            direction=(1, 0, 0),
+            min_length=6,
+            associated_rooms=frozenset({1, 2}),
+            associated_children=frozenset(),
+            allow_transverse_slack=True,
+            is_compacted=True,
+            src_extent=(1, 0),
+            dst_extent=(1, 0),
+            transverse_extent=(1, 0),
+        )
+        ae_non_comp = ActiveEdge(
+            edge_id="bridge_slack",
+            src=1,
+            dst=2,
+            direction=(0, 1, 0),
+            min_length=2,
+            associated_rooms=frozenset({1, 2}),
+            associated_children=frozenset(),
+            allow_transverse_slack=True,
+            is_compacted=False,
+        )
+        inv = dataclasses.replace(base_inv, active_edges=(ae_comp, ae_non_comp))
+        formulation = ClusterFormulation(inventory=inv)
+
+        # Builder delegates compacted slack edge to get_corridor_envelope_box,
+        # while keeping non-compacted slack edge on get_corridor_interior_box.
+        comp_box = formulation.clearance_builder.get_corridor_interior_box(0)
+        assert str(comp_box[2]) == str(formulation.get_corridor_envelope_box(ae_comp, interior=True)[2])
+        assert str(comp_box[3]) == str(formulation.get_corridor_envelope_box(ae_comp, interior=True)[3])
+        non_comp_box = formulation.clearance_builder.get_corridor_interior_box(1)
+        assert str(non_comp_box[0]) == str(formulation.get_corridor_interior_box(ae_non_comp)[0])
+        assert str(non_comp_box[1]) == str(formulation.get_corridor_interior_box(ae_non_comp)[1])
+
+        # Room 1 at (0, 0, 0), room 2 at (10, 4, 0): sheared compacted interior covers x in [1, 8], y in [-1, 4].
+        # Child sub-box at (4, 4, 0) overlaps the dst-side transverse span (y=4);
+        # third-party parent room 30 at (5, 3, 0) lies inside the sheared transverse envelope off-line.
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (10, 4, 0), 30: (5, 3, 0)},
+            raw_child_offsets={"c_sib": (0, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols = detect_cluster_collisions(formulation, extraction)
+        assert any(
+            v.category == "corridor_child" and v.item_a == 0 and v.item_b == ("c_sib", 0)
+            for v in viols
+        )
+        assert any(
+            v.category == "corridor_room" and v.item_a == 0 and v.item_b == 30
+            for v in viols
+        )
+
+        grower = ExactCollisionCutGrower(inv, formulation.clearance_builder.spatial_dag)
+        assert grower.try_grow_cut("corridor_child", 0, ("c_sib", 0), extraction) is None

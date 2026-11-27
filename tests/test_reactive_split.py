@@ -50,6 +50,7 @@ from romutil.layout.milp.reactive_split import (
     diagnose_unresolvable_collision,
     generate_coordinate_threshold_partitions,
     get_child_interface_rooms,
+    is_split_pair_origin,
     is_splittable_child,
     solve_3d_deformation_diagnostic,
     split_child_along_direction,
@@ -59,6 +60,7 @@ from romutil.layout.milp.tree import HierarchicalTreeSolver
 from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import Direction
 from romutil.types import Coord3D, LayoutOptions, LayoutSolverError, Room, SolverStatus
+from tests.regressions.invariants import assert_zero_coordinate_collisions
 
 
 def _room(vnum: int) -> Room:
@@ -1191,3 +1193,67 @@ class TestDiagnosticsAndHybridTriggers:
         assert (c2050.x - c2057.x, c2050.y - c2057.y, c2050.z - c2057.z) == (0, 1, 0)
         assert (c2030.x - c2029.x, c2030.y - c2029.y, c2030.z - c2029.z) == (1, 0, 0)
         assert (c2050.x - c2048.x, c2050.y - c2048.y, c2050.z - c2048.z) == (5, 0, 0)
+
+    def test_owning_poles_bridge_child_eligible_and_reactive_shear_eliminated(self) -> None:
+        """BridgeCut children with metadata['owning_poles'] are recognized and reactively split to zero shear."""
+        graph = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 3, 10, 11, 12)},
+            edges=_bidir_edges(
+                [
+                    (1, 3, Direction.north, 3),
+                    (3, 2, Direction.east, 4),
+                    (1, 10, Direction.east, 1),
+                    (10, 11, Direction.north, 1),
+                    (11, 12, Direction.east, 1),
+                    (12, 2, Direction.north, 1),
+                ]
+            ),
+        )
+        c_own = SolveTreeNode(
+            node_id="c_own",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11, 12}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "bridge_edge": (1, 10),
+                "direction": int(Direction.east),
+                "weight": 1,
+                "cut_contract": BridgeCut((1, 10), int(Direction.east), 1),
+                "owning_poles": (1, 2),
+                "severed_bridge_edges": ((2, 12),),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root_own",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            children=(c_own,),
+            metadata={"severed_bridge_edges": ((2, 12),)},
+        )
+        c_own_sol = _node_sol(
+            "c_own",
+            {10: Coord3D(0, 0, 0), 11: Coord3D(0, 1, 0), 12: Coord3D(1, 1, 0)},
+        )
+        inv = inventory_cluster(root, {"c_own": c_own_sol}, graph)
+
+        assert is_split_pair_origin(c_own) is True
+        assert is_splittable_child(c_own, inv, {"c_own": c_own_sol}) is True
+
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+        opts = LayoutOptions(timeout_seconds=15)
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, opts)
+        assert set(tree_sol.node_solutions.keys()) == {"root_own", "c_own"}
+
+        assembled = HierarchicalLayoutAssembler().assemble(
+            tree=tree,
+            solution=tree_sol,
+            simplified=SimplifiedGraph(graph=graph),
+            options=opts,
+        )
+        assert assembled.diagnostics.status == SolverStatus.OPTIMAL
+        assert_zero_coordinate_collisions(assembled)
+
+        c = assembled.coordinates
+        # Both gateway connections to parent poles must have zero transverse shear
+        assert c[10].y == c[1].y and c[10].z == c[1].z and c[10].x > c[1].x
+        assert c[2].x == c[12].x and c[2].z == c[12].z and c[2].y > c[12].y

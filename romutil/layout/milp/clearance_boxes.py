@@ -703,6 +703,10 @@ class ExactCollisionCutGrower:
         dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
         t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
         dx, dy, _dz = ae.direction
+        if getattr(ae, "is_compacted", False) and (
+            (dx != 0 and p1[1] != p2[1]) or (dy != 0 and p1[0] != p2[0])
+        ):
+            return None
         if dx != 0:
             if dx > 0:
                 c_x0 = p1[0] + src_hi + 1 - cx
