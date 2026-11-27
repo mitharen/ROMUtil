@@ -35,6 +35,7 @@ from romutil.layout.milp.inventory import (
     inventory_cluster,
 )
 from romutil.layout.milp.normalization import normalize_cluster_solution
+from romutil.layout.milp.solver import LayoutInfeasibleError
 from romutil.layout.milp.reactive_split import (
     compute_split_lp_signature,
     compute_total_edge_length,
@@ -48,6 +49,7 @@ from romutil.layout.milp.reactive_split import (
     split_child_along_direction,
 )
 from romutil.layout.protocols import TreeSolver
+from romutil.layout.simplification.hallways import expand_corridor_coordinates
 from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import Direction, Room
 from romutil.types import Coord3D, LayoutOptions, LayoutSolverError, SolverStatus
@@ -365,6 +367,120 @@ _RAY_ALLOWED_DIRS: dict[tuple[int, int, int], tuple[str, ...]] = {
 }
 
 
+def _is_ray_blocked_by_solution(
+    node: SolveTreeNode,
+    node_sol: NodeSolution,
+    anchor: int,
+    origin: Coord3D,
+    ray_ext: tuple[int, int],
+    direction: tuple[int, int, int],
+    graph: LayoutGraph,
+    room_extents: Mapping[int, tuple[int, int]],
+) -> bool:
+    """Return True if an open cardinal ray from anchor along direction hits solved cluster geometry."""
+    for r_vnum, pt in node_sol.local_coordinates.items():
+        if r_vnum == anchor:
+            continue
+        r_lo, r_hi = room_extents.get(r_vnum, (0, 0))
+        r_box = (pt.x - r_lo, pt.x + r_hi, pt.y - r_lo, pt.y + r_hi, pt.z, pt.z)
+        if _ray_hits_box_with_extent(origin, ray_ext, direction, r_box):
+            return True
+
+    for edge in graph.edges:
+        if edge.cut:
+            continue
+        if (
+            edge.src in node.rooms
+            and edge.dst in node.rooms
+            and edge.src != anchor
+            and edge.dst != anchor
+        ):
+            p1 = node_sol.local_coordinates.get(edge.src)
+            p2 = node_sol.local_coordinates.get(edge.dst)
+            if p1 is not None and p2 is not None:
+                e_box = (
+                    min(p1.x, p2.x),
+                    max(p1.x, p2.x),
+                    min(p1.y, p2.y),
+                    max(p1.y, p2.y),
+                    min(p1.z, p2.z),
+                    max(p1.z, p2.z),
+                )
+                if _ray_hits_box_with_extent(origin, ray_ext, direction, e_box):
+                    return True
+
+    child_offsets = node_sol.metadata.get("child_offsets", {})
+    child_sub_boxes = node_sol.metadata.get("child_sub_boxes", {})
+    for cid, sbs in child_sub_boxes.items():
+        off = _as_coord3d(child_offsets.get(cid))
+        for sb in sbs:
+            sb_box = (
+                off.x + sb.min_x,
+                off.x + sb.max_x,
+                off.y + sb.min_y,
+                off.y + sb.max_y,
+                off.z + sb.min_z,
+                off.z + sb.max_z,
+            )
+            if _ray_hits_box_with_extent(origin, ray_ext, direction, sb_box):
+                return True
+
+    return False
+
+
+def _has_blocked_articulation_outward_ray(
+    node: SolveTreeNode,
+    node_sol: NodeSolution,
+    graph: LayoutGraph,
+    room_extents: Mapping[int, tuple[int, int]],
+) -> bool:
+    """Return True if an ArticulationPointCut child blocks an anchor outward ray or neighbor swath."""
+    contract = node.cut_contract
+    if not isinstance(contract, ArticulationPointCut):
+        return False
+    if not (bool(node.rooms) or len(node.children) > 1):
+        return False
+
+    anchor = contract.anchor_vnum
+    origin = get_child_coordinate(node_sol, anchor)
+    if origin is None:
+        return False
+
+    subtree_rooms = _collect_subtree_rooms(node)
+    a_lo, a_hi = room_extents.get(anchor, (0, 0))
+    for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
+        outward_nbrs: list[int] = []
+        for edge in graph.edges:
+            if edge.cut:
+                continue
+            if edge.src == anchor and edge.dst not in subtree_rooms:
+                if _safe_displacement(edge.direction) == d:
+                    outward_nbrs.append(edge.dst)
+            elif edge.dst == anchor and edge.src not in subtree_rooms:
+                ed = _safe_displacement(edge.direction)
+                if ed is not None and (-ed[0], -ed[1], -ed[2]) == d:
+                    outward_nbrs.append(edge.src)
+        if not outward_nbrs:
+            continue
+
+        max_nbr_lo = max(room_extents.get(nbr, (0, 0))[0] for nbr in outward_nbrs)
+        max_nbr_hi = max(room_extents.get(nbr, (0, 0))[1] for nbr in outward_nbrs)
+        eff_ext = (max(a_lo, max_nbr_lo), max(a_hi, max_nbr_hi))
+        if _is_ray_blocked_by_solution(
+            node=node,
+            node_sol=node_sol,
+            anchor=anchor,
+            origin=origin,
+            ray_ext=eff_ext,
+            direction=d,
+            graph=graph,
+            room_extents=room_extents,
+        ):
+            return True
+
+    return False
+
+
 def _try_resolve_articulation_ray_blockage(
     node: SolveTreeNode,
     node_sol: NodeSolution,
@@ -396,66 +512,21 @@ def _try_resolve_articulation_ray_blockage(
 
     _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
     anchor_ext = room_extents.get(anchor, (0, 0))
-    child_offsets = node_sol.metadata.get("child_offsets", {})
-    child_sub_boxes = node_sol.metadata.get("child_sub_boxes", {})
 
-    blocked_dirs: list[tuple[int, int, int]] = []
-    for d in out_dirs:
-        is_blocked = False
-        for r_vnum, pt in node_sol.local_coordinates.items():
-            if r_vnum == anchor:
-                continue
-            r_lo, r_hi = room_extents.get(r_vnum, (0, 0))
-            r_box = (pt.x - r_lo, pt.x + r_hi, pt.y - r_lo, pt.y + r_hi, pt.z, pt.z)
-            if _ray_hits_box_with_extent(origin, anchor_ext, d, r_box):
-                is_blocked = True
-                break
-
-        if not is_blocked:
-            for edge in graph.edges:
-                if edge.cut:
-                    continue
-                if (
-                    edge.src in node.rooms
-                    and edge.dst in node.rooms
-                    and edge.src != anchor
-                    and edge.dst != anchor
-                ):
-                    p1 = node_sol.local_coordinates.get(edge.src)
-                    p2 = node_sol.local_coordinates.get(edge.dst)
-                    if p1 is not None and p2 is not None:
-                        e_box = (
-                            min(p1.x, p2.x),
-                            max(p1.x, p2.x),
-                            min(p1.y, p2.y),
-                            max(p1.y, p2.y),
-                            min(p1.z, p2.z),
-                            max(p1.z, p2.z),
-                        )
-                        if _ray_hits_box_with_extent(origin, anchor_ext, d, e_box):
-                            is_blocked = True
-                            break
-
-        if not is_blocked:
-            for cid, sbs in child_sub_boxes.items():
-                off = _as_coord3d(child_offsets.get(cid))
-                for sb in sbs:
-                    sb_box = (
-                        off.x + sb.min_x,
-                        off.x + sb.max_x,
-                        off.y + sb.min_y,
-                        off.y + sb.max_y,
-                        off.z + sb.min_z,
-                        off.z + sb.max_z,
-                    )
-                    if _ray_hits_box_with_extent(origin, anchor_ext, d, sb_box):
-                        is_blocked = True
-                        break
-                if is_blocked:
-                    break
-
-        if is_blocked:
-            blocked_dirs.append(d)
+    blocked_dirs: list[tuple[int, int, int]] = [
+        d
+        for d in out_dirs
+        if _is_ray_blocked_by_solution(
+            node=node,
+            node_sol=node_sol,
+            anchor=anchor,
+            origin=origin,
+            ray_ext=anchor_ext,
+            direction=d,
+            graph=graph,
+            room_extents=room_extents,
+        )
+    ]
 
     if not blocked_dirs:
         return None
@@ -960,6 +1031,7 @@ def _resynthesize_split_child_solution(
                 or port_in_parent.get(bp)
                 or cur_all_in_parent.get(bp)
                 or all_coords_in_parent.get(bp)
+                or parent_sol.metadata.get("all_room_coordinates", {}).get(bp)
             )
             if raw_pt is not None:
                 merged_ports[bp] = _shift(raw_pt)
@@ -1001,6 +1073,176 @@ def _resynthesize_split_child_solution(
         return node_sol, node_origin, node_sub_boxes
 
     return _project_node(orig_child)
+
+
+def _resynthesize_unpacked_articulation_child(
+    art_child: SolveTreeNode,
+    unpacked_sol: NodeSolution,
+    solutions: Mapping[str, NodeSolution],
+    room_extents: Mapping[int, tuple[int, int]],
+    graph: LayoutGraph,
+) -> tuple[NodeSolution, Coord3D, tuple[BoundingBox3D, ...]]:
+    """Rebuild an unpacked ArticulationPointCut child's NodeSolution from its parent's solve."""
+    art_local_in_parent: dict[int, Coord3D] = {
+        r: unpacked_sol.local_coordinates[r]
+        for r in art_child.rooms
+        if r in unpacked_sol.local_coordinates
+    }
+    art_all_in_parent: dict[Any, Coord3D] = dict(art_local_in_parent)
+
+    unpacked_offsets = unpacked_sol.metadata.get("child_offsets", {})
+    unpacked_sbs = unpacked_sol.metadata.get("child_sub_boxes", {})
+    gc_offsets_in_parent: dict[str, Coord3D] = {}
+    gc_sub_boxes_map: dict[str, tuple[BoundingBox3D, ...]] = {}
+    gc_solutions: list[tuple[SolveTreeNode, NodeSolution, Coord3D]] = []
+
+    for gc in art_child.children:
+        gc_off = _as_coord3d(unpacked_offsets.get(gc.node_id))
+        gc_offsets_in_parent[gc.node_id] = gc_off
+        gc_sol = solutions.get(gc.node_id)
+        if gc.node_id in unpacked_sbs:
+            gc_sub_boxes_map[gc.node_id] = tuple(unpacked_sbs[gc.node_id])
+        elif gc_sol is not None and gc_sol.sub_boxes:
+            gc_sub_boxes_map[gc.node_id] = tuple(gc_sol.sub_boxes)
+        if gc_sol is not None:
+            gc_solutions.append((gc, gc_sol, gc_off))
+            for rv, pt in gc_sol.local_coordinates.items():
+                if rv not in art_child.rooms:
+                    art_all_in_parent.setdefault(
+                        rv, Coord3D(gc_off.x + pt.x, gc_off.y + pt.y, gc_off.z + pt.z)
+                    )
+            for key, pt in gc_sol.metadata.get("all_room_coordinates", {}).items():
+                if key not in art_child.rooms:
+                    art_all_in_parent.setdefault(
+                        key, Coord3D(gc_off.x + pt.x, gc_off.y + pt.y, gc_off.z + pt.z)
+                    )
+
+    for edge in getattr(graph, "edges", ()):
+        corr = edge.metadata.get("corridor") if edge.metadata else None
+        if corr and corr.intermediate_vnums:
+            if corr.start_vnum in art_all_in_parent and corr.end_vnum in art_all_in_parent:
+                exp = expand_corridor_coordinates(
+                    corr,
+                    art_all_in_parent[corr.start_vnum],
+                    art_all_in_parent[corr.end_vnum],
+                )
+                for vnum, pt in exp.items():
+                    art_all_in_parent.setdefault(vnum, pt)
+
+    bound_pts: list[Coord3D] = list(art_all_in_parent.values())
+    for _gc, gc_sol, gc_off in gc_solutions:
+        if gc_sol.bounding_box is not None:
+            bb = gc_sol.bounding_box
+            bound_pts.append(Coord3D(gc_off.x + bb.min_x, gc_off.y + bb.min_y, gc_off.z + bb.min_z))
+            bound_pts.append(Coord3D(gc_off.x + bb.max_x, gc_off.y + bb.max_y, gc_off.z + bb.max_z))
+
+    if bound_pts:
+        art_origin = Coord3D(
+            min(pt.x for pt in bound_pts),
+            min(pt.y for pt in bound_pts),
+            min(pt.z for pt in bound_pts),
+        )
+    else:
+        art_origin = Coord3D(0, 0, 0)
+
+    def _shift(pt: Coord3D) -> Coord3D:
+        return Coord3D(pt.x - art_origin.x, pt.y - art_origin.y, pt.z - art_origin.z)
+
+    unpacked_all_rooms = unpacked_sol.metadata.get("all_room_coordinates", {})
+
+    def _lookup_parent_coord(vnum: int) -> Coord3D | None:
+        for src_map in (
+            unpacked_sol.local_coordinates,
+            unpacked_sol.port_coordinates,
+            art_all_in_parent,
+            unpacked_all_rooms,
+        ):
+            if vnum in src_map:
+                return src_map[vnum]
+        return None
+
+    b_ports = get_child_boundary_ports(art_child)
+    art_port_coords: dict[int, Coord3D] = {}
+    raw_port_coords: dict[int, Coord3D] = {}
+    for bp in b_ports:
+        raw_pt = _lookup_parent_coord(bp)
+        if raw_pt is not None:
+            raw_port_coords[bp] = raw_pt
+            art_port_coords[bp] = _shift(raw_pt)
+
+    if raw_port_coords:
+        interior_endpoints = set(art_all_in_parent) - set(raw_port_coords)
+        corridor_endpoints = dict(art_all_in_parent)
+        corridor_endpoints.update(raw_port_coords)
+        for edge in getattr(graph, "edges", ()):
+            corr = edge.metadata.get("corridor") if edge.metadata else None
+            if corr and corr.intermediate_vnums:
+                if (
+                    corr.start_vnum in corridor_endpoints
+                    and corr.end_vnum in corridor_endpoints
+                    and (
+                        corr.start_vnum in interior_endpoints
+                        or corr.end_vnum in interior_endpoints
+                    )
+                ):
+                    exp = expand_corridor_coordinates(
+                        corr,
+                        corridor_endpoints[corr.start_vnum],
+                        corridor_endpoints[corr.end_vnum],
+                    )
+                    for vnum, pt in exp.items():
+                        art_all_in_parent.setdefault(vnum, pt)
+
+    shifted_local = {r: _shift(pt) for r, pt in art_local_in_parent.items()}
+    shifted_gc_offsets = {cid: _shift(pt) for cid, pt in gc_offsets_in_parent.items()}
+    shifted_all = {k: _shift(pt) for k, pt in art_all_in_parent.items()}
+
+    bp_coord_set: set[Coord3D] = set()
+    for bp, pt in art_port_coords.items():
+        bp_coord_set.update(_expand_room_cells(pt, room_extents.get(bp, (0, 0))))
+
+    interior_cells: set[Coord3D] = set()
+    for key, pt in shifted_all.items():
+        if key in art_port_coords:
+            continue
+        ext = room_extents.get(key, (0, 0)) if isinstance(key, int) else (0, 0)
+        for cell in _expand_room_cells(pt, ext):
+            if cell not in bp_coord_set:
+                interior_cells.add(cell)
+
+    for gc in art_child.children:
+        shifted_gc_off = shifted_gc_offsets.get(gc.node_id)
+        if shifted_gc_off is None:
+            continue
+        for sb in gc_sub_boxes_map.get(gc.node_id, ()):
+            for x in range(sb.min_x, sb.max_x + 1):
+                for y in range(sb.min_y, sb.max_y + 1):
+                    for z in range(sb.min_z, sb.max_z + 1):
+                        cell = Coord3D(shifted_gc_off.x + x, shifted_gc_off.y + y, shifted_gc_off.z + z)
+                        if cell not in bp_coord_set:
+                            interior_cells.add(cell)
+
+    if interior_cells:
+        art_sub_boxes = decompose_into_orthogonal_sub_boxes(interior_cells)
+    elif shifted_all:
+        art_sub_boxes = (BoundingBox3D.from_coordinates(shifted_all.values()),)
+    else:
+        art_sub_boxes = ()
+
+    rebuilt_art_sol = NodeSolution(
+        node_id=art_child.node_id,
+        local_coordinates=shifted_local,
+        port_coordinates=art_port_coords,
+        sub_boxes=(),
+        metadata={
+            "child_offsets": shifted_gc_offsets,
+            "status": _extract_status(unpacked_sol),
+            "child_sub_boxes": gc_sub_boxes_map,
+            "all_room_coordinates": shifted_all,
+            "port_coordinates": art_port_coords,
+        },
+    )
+    return rebuilt_art_sol, art_origin, art_sub_boxes
 
 
 class HierarchicalTreeSolver(TreeSolver):
@@ -1135,6 +1377,7 @@ class HierarchicalTreeSolver(TreeSolver):
             effective_children: list[SolveTreeNode] = []
             effective_child_solutions: dict[str, NodeSolution] = {}
             split_map: dict[str, tuple[SolveTreeNode, list[tuple[SolveTreeNode, NodeSolution]]]] = {}
+            piece_origin: dict[str, str] = {}
 
             for child in node.children:
                 pieces = _expand_child(child, child_solutions_map[child.node_id], g)
@@ -1143,6 +1386,7 @@ class HierarchicalTreeSolver(TreeSolver):
                 for p_node, p_sol in pieces:
                     effective_children.append(p_node)
                     effective_child_solutions[p_node.node_id] = p_sol
+                    piece_origin[p_node.node_id] = child.node_id
 
             def _has_any_splittable(
                 inv: Any,
@@ -1156,6 +1400,94 @@ class HierarchicalTreeSolver(TreeSolver):
 
             has_split_candidate = any(is_split_pair_origin(c) for c in effective_children)
             reactive_unpacked_ids: dict[str, set[str]] = collections.defaultdict(set)
+            unpacked_art_children: list[SolveTreeNode] = []
+
+            def _try_unpack_blocked_articulation_children(
+                cur_children: Sequence[SolveTreeNode],
+                cur_child_sols: Mapping[str, NodeSolution],
+            ) -> tuple[
+                SolveTreeNode,
+                NodeSolution,
+                list[SolveTreeNode],
+                dict[str, NodeSolution],
+                list[SolveTreeNode],
+            ] | None:
+                candidates = sorted(
+                    (
+                        orig_c
+                        for orig_c in node.children
+                        if orig_c.node_id in child_solutions_map
+                        and _has_blocked_articulation_outward_ray(
+                            orig_c, child_solutions_map[orig_c.node_id], g, resolved_extents
+                        )
+                    ),
+                    key=lambda c: (len(c.rooms) + len(c.children), c.node_id),
+                )
+                if not candidates:
+                    return None
+
+                unpacked_art: list[SolveTreeNode] = []
+                unpacked_rooms = set(node.rooms)
+                active_children = list(cur_children)
+                active_child_sols = dict(cur_child_sols)
+                active_severed: set[tuple[int, int]] = {
+                    (int(e[0]), int(e[1]))
+                    for e in node.metadata.get("severed_bridge_edges", ())
+                }
+
+                for orig_c in candidates:
+                    orig_id = orig_c.node_id
+                    kept_children: list[SolveTreeNode] = []
+                    for ac in active_children:
+                        if (
+                            ac.node_id == orig_id
+                            or piece_origin.get(ac.node_id) == orig_id
+                            or ac.metadata.get("reactive_split_origin") == orig_id
+                        ):
+                            active_child_sols.pop(ac.node_id, None)
+                        else:
+                            kept_children.append(ac)
+                    active_children = kept_children
+                    unpacked_art.append(orig_c)
+                    unpacked_rooms.update(orig_c.rooms)
+                    for gc in orig_c.children:
+                        active_children.append(gc)
+                        gc_sol = solutions.get(gc.node_id) or child_solutions_map.get(gc.node_id)
+                        if gc_sol is not None:
+                            active_child_sols[gc.node_id] = gc_sol
+                    for e_raw in orig_c.metadata.get("severed_bridge_edges", ()):
+                        active_severed.add((int(e_raw[0]), int(e_raw[1])))
+
+                    unpacked_meta = dict(node.metadata)
+                    if active_severed:
+                        unpacked_meta["severed_bridge_edges"] = tuple(sorted(active_severed))
+                    unpacked_node = SolveTreeNode(
+                        node_id=node.node_id,
+                        node_type=node.node_type,
+                        rooms=frozenset(unpacked_rooms),
+                        children=tuple(active_children),
+                        metadata=unpacked_meta,
+                    )
+                    try:
+                        unpacked_sol = solve_cluster(
+                            node=unpacked_node,
+                            child_solutions=active_child_sols,
+                            graph=g,
+                            options=options,
+                            solver_name=self.solver_name,
+                        )
+                        return (
+                            unpacked_node,
+                            unpacked_sol,
+                            active_children,
+                            active_child_sols,
+                            unpacked_art,
+                        )
+                    except (LayoutInfeasibleError, UnresolvableCollisionError):
+                        continue
+
+                return None
+
             init_inv = (
                 inventory_cluster(
                     node=replace(node, children=tuple(effective_children)) if split_map else node,
@@ -1174,15 +1506,36 @@ class HierarchicalTreeSolver(TreeSolver):
                     replace(node, children=tuple(effective_children)) if split_map else node
                 )
                 target_sols = effective_child_solutions if split_map else child_solutions_map
-                cluster_sol = solve_cluster(
-                    node=target_node,
-                    child_solutions=target_sols,
-                    graph=g,
-                    options=options,
-                    solver_name=self.solver_name,
-                )
+                try:
+                    cluster_sol = solve_cluster(
+                        node=target_node,
+                        child_solutions=target_sols,
+                        graph=g,
+                        options=options,
+                        solver_name=self.solver_name,
+                    )
+                except (LayoutInfeasibleError, UnresolvableCollisionError):
+                    unpack_res = _try_unpack_blocked_articulation_children(
+                        effective_children, effective_child_solutions
+                    )
+                    if unpack_res is None:
+                        raise
+                    (
+                        target_node,
+                        cluster_sol,
+                        active_children,
+                        active_child_sols,
+                        unpacked_art_children,
+                    ) = unpack_res
+                    effective_children[:] = active_children
+                    effective_child_solutions.clear()
+                    effective_child_solutions.update(active_child_sols)
+                    target_sols = effective_child_solutions
+                    for art_c in unpacked_art_children:
+                        split_map.pop(art_c.node_id, None)
+                        reactive_unpacked_ids.pop(art_c.node_id, None)
                 cluster_sol = _maybe_resolve_rays(target_node, cluster_sol, target_sols)
-                if not split_map:
+                if not split_map and not unpacked_art_children:
                     if cache_solution:
                         solutions[node.node_id] = cluster_sol
                     return cluster_sol
@@ -1275,8 +1628,10 @@ class HierarchicalTreeSolver(TreeSolver):
                         + effective_children[target_idx + 1 :]
                     )
                     effective_children[:] = updated_list
+                    root_piece_origin = piece_origin.get(target_cid, orig_root_id)
                     for pn, ps in new_pieces:
                         effective_child_solutions[pn.node_id] = ps
+                        piece_origin[pn.node_id] = root_piece_origin
 
                     for desc in unpacked_nodes:
                         reactive_unpacked_ids[orig_root_id].add(desc.node_id)
@@ -1353,6 +1708,7 @@ class HierarchicalTreeSolver(TreeSolver):
                     tuple[int, int, int],
                 ] | None = None
                 cluster_sol_opt: NodeSolution | None = None
+                unpacked_solve_node: SolveTreeNode | None = None
 
                 def _restore_best_valid_state() -> NodeSolution:
                     assert best_valid_state is not None
@@ -1416,7 +1772,48 @@ class HierarchicalTreeSolver(TreeSolver):
                         if best_valid_state is not None:
                             cluster_sol_opt = _restore_best_valid_state()
                             break
-                        raise
+                        unpack_res = _try_unpack_blocked_articulation_children(
+                            effective_children, effective_child_solutions
+                        )
+                        if unpack_res is None:
+                            raise
+                        (
+                            unpacked_solve_node,
+                            cluster_sol_opt,
+                            active_children,
+                            active_child_sols,
+                            unpacked_art_children,
+                        ) = unpack_res
+                        effective_children[:] = active_children
+                        effective_child_solutions.clear()
+                        effective_child_solutions.update(active_child_sols)
+                        for art_c in unpacked_art_children:
+                            split_map.pop(art_c.node_id, None)
+                            reactive_unpacked_ids.pop(art_c.node_id, None)
+                        break
+                    except LayoutInfeasibleError:
+                        if best_valid_state is not None:
+                            cluster_sol_opt = _restore_best_valid_state()
+                            break
+                        unpack_res = _try_unpack_blocked_articulation_children(
+                            effective_children, effective_child_solutions
+                        )
+                        if unpack_res is None:
+                            raise
+                        (
+                            unpacked_solve_node,
+                            cluster_sol_opt,
+                            active_children,
+                            active_child_sols,
+                            unpacked_art_children,
+                        ) = unpack_res
+                        effective_children[:] = active_children
+                        effective_child_solutions.clear()
+                        effective_child_solutions.update(active_child_sols)
+                        for art_c in unpacked_art_children:
+                            split_map.pop(art_c.node_id, None)
+                            reactive_unpacked_ids.pop(art_c.node_id, None)
+                        break
                     except LayoutSolverError:
                         if best_valid_state is not None:
                             cluster_sol_opt = _restore_best_valid_state()
@@ -1489,17 +1886,26 @@ class HierarchicalTreeSolver(TreeSolver):
                         break
 
                 assert cluster_sol_opt is not None
-                effective_node = replace(node, children=tuple(effective_children))
+                effective_node = (
+                    unpacked_solve_node
+                    if unpacked_solve_node is not None
+                    else replace(node, children=tuple(effective_children))
+                )
                 cluster_sol = _maybe_resolve_rays(
                     effective_node, cluster_sol_opt, effective_child_solutions
                 )
 
+                unpacked_art_ids = {art_c.node_id for art_c in unpacked_art_children}
                 reactive_pieces_by_orig: dict[str, list[tuple[SolveTreeNode, NodeSolution]]] = (
                     collections.defaultdict(list)
                 )
                 for p_n in effective_children:
                     orig_root_id = p_n.metadata.get("reactive_split_origin")
-                    if orig_root_id is not None and orig_root_id in orig_child_by_id:
+                    if (
+                        orig_root_id is not None
+                        and orig_root_id in orig_child_by_id
+                        and orig_root_id not in unpacked_art_ids
+                    ):
                         reactive_pieces_by_orig[str(orig_root_id)].append(
                             (p_n, effective_child_solutions[p_n.node_id])
                         )
@@ -1507,7 +1913,7 @@ class HierarchicalTreeSolver(TreeSolver):
                 for orig_cid, r_pieces in reactive_pieces_by_orig.items():
                     split_map[orig_cid] = (orig_child_by_id[orig_cid], r_pieces)
 
-                if not split_map:
+                if not split_map and not unpacked_art_children:
                     if cache_solution:
                         solutions[node.node_id] = cluster_sol
                     return cluster_sol
@@ -1515,6 +1921,21 @@ class HierarchicalTreeSolver(TreeSolver):
             updated_meta = dict(cluster_sol.metadata)
             updated_offsets = dict(updated_meta.get("child_offsets", {}))
             updated_sub_boxes = dict(updated_meta.get("child_sub_boxes", {}))
+
+            for art_child in unpacked_art_children:
+                rebuilt_art_sol, art_origin, art_sub_boxes = _resynthesize_unpacked_articulation_child(
+                    art_child=art_child,
+                    unpacked_sol=cluster_sol,
+                    solutions=solutions,
+                    room_extents=resolved_extents,
+                    graph=g,
+                )
+                solutions[art_child.node_id] = rebuilt_art_sol
+                for gc in art_child.children:
+                    updated_offsets.pop(gc.node_id, None)
+                    updated_sub_boxes.pop(gc.node_id, None)
+                updated_offsets[art_child.node_id] = art_origin
+                updated_sub_boxes[art_child.node_id] = art_sub_boxes
 
             for orig_cid, (orig_child, pieces) in split_map.items():
                 desc_out: dict[str, NodeSolution] = {}
@@ -1538,7 +1959,19 @@ class HierarchicalTreeSolver(TreeSolver):
 
             updated_meta["child_offsets"] = updated_offsets
             updated_meta["child_sub_boxes"] = updated_sub_boxes
-            resynthesized_parent = replace(cluster_sol, metadata=updated_meta)
+            if unpacked_art_children:
+                restricted_local = {
+                    r: pt
+                    for r, pt in cluster_sol.local_coordinates.items()
+                    if r in node.rooms
+                }
+                resynthesized_parent = replace(
+                    cluster_sol,
+                    local_coordinates=restricted_local,
+                    metadata=updated_meta,
+                )
+            else:
+                resynthesized_parent = replace(cluster_sol, metadata=updated_meta)
             if cache_solution:
                 solutions[node.node_id] = resynthesized_parent
             return resynthesized_parent

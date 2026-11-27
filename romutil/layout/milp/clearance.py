@@ -305,14 +305,19 @@ class ClearanceConstraintBuilder:
     def get_corridor_interior_box(self, item: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
         """Return 3D bounding box for active edge interior segment."""
         if isinstance(item, CorridorClearanceBox):
-            return self.formulation.get_corridor_interior_box(
-                self.formulation.inventory.active_edges[item.edge_index]
-            )
+            ae = self.formulation.inventory.active_edges[item.edge_index]
         elif isinstance(item, int):
-            return self.formulation.get_corridor_interior_box(
-                self.formulation.inventory.active_edges[item]
-            )
-        raise ValueError(f"Unknown corridor item reference: {item}")
+            ae = self.formulation.inventory.active_edges[item]
+        else:
+            raise ValueError(f"Unknown corridor item reference: {item}")
+
+        if (
+            getattr(ae, "is_compacted", False)
+            and getattr(ae, "allow_transverse_slack", False)
+            and hasattr(type(self.formulation), "get_corridor_envelope_box")
+        ):
+            return self.formulation.get_corridor_envelope_box(ae, interior=True)
+        return self.formulation.get_corridor_interior_box(ae)
 
     def get_corridor_room_box(self, item: Any) -> tuple[Any, Any, Any, Any, Any, Any]:
         """Return 3D interior box for corridor-vs-room separation, including transverse slack."""
@@ -735,6 +740,44 @@ def _corridor_interior_aabb(
     src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
     dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
     t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
+    if getattr(ae, "is_compacted", False):
+        if dx != 0:
+            x_min, x_max = (
+                (p1[0] + src_hi + 1, p2[0] - dst_lo - 1)
+                if dx > 0
+                else (p2[0] + dst_hi + 1, p1[0] - src_lo - 1)
+            )
+            return (
+                x_min,
+                x_max,
+                min(p1[1], p2[1]) - t_lo,
+                max(p1[1], p2[1]) + t_hi,
+                min(p1[2], p2[2]),
+                max(p1[2], p2[2]),
+            )
+        if dy != 0:
+            y_min, y_max = (
+                (p1[1] + src_hi + 1, p2[1] - dst_lo - 1)
+                if dy > 0
+                else (p2[1] + dst_hi + 1, p1[1] - src_lo - 1)
+            )
+            return (
+                min(p1[0], p2[0]) - t_lo,
+                max(p1[0], p2[0]) + t_hi,
+                y_min,
+                y_max,
+                min(p1[2], p2[2]),
+                max(p1[2], p2[2]),
+            )
+        z_min, z_max = (p1[2] + 1, p2[2] - 1) if dz > 0 else (p2[2] + 1, p1[2] - 1)
+        return (
+            min(p1[0], p2[0]) - t_lo,
+            max(p1[0], p2[0]) + t_hi,
+            min(p1[1], p2[1]) - t_lo,
+            max(p1[1], p2[1]) + t_hi,
+            z_min,
+            z_max,
+        )
     if dx > 0:
         return (p1[0] + src_hi + 1, p2[0] - dst_lo - 1, p1[1] - t_lo, p1[1] + t_hi, p1[2], p1[2])
     if dx < 0:
@@ -941,7 +984,8 @@ def detect_cluster_collisions(
             or (dy != 0 and p1[0] == p2[0] and p1[2] == p2[2])
             or (dz != 0 and p1[0] == p2[0] and p1[1] == p2[1])
         )
-        seg = None if is_aligned else Segment3D(Coord3D(*p1), Coord3D(*p2))
+        use_aabb = is_aligned or bool(getattr(ae, "is_compacted", False))
+        seg = None if use_aabb else Segment3D(Coord3D(*p1), Coord3D(*p2))
 
         for w in parent_rooms:
             if w in ae.associated_rooms:
@@ -958,7 +1002,7 @@ def detect_cluster_collisions(
                 continue
             wx, wy, wz = w_coord
             w_lo, w_hi = room_extents.get(w, (0, 0))
-            if is_aligned:
+            if use_aabb:
                 if (
                     c_min_z <= wz <= c_max_z
                     and max(c_min_x, wx - w_lo) <= min(c_max_x, wx + w_hi)

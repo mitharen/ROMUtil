@@ -117,6 +117,8 @@ def is_split_pair_origin(child: SolveTreeNode) -> bool:
         return True
     if child.metadata.get("cut_type") in (CutType.SPLIT_PAIR, "split_pair") or "poles" in child.metadata:
         return True
+    if child.metadata.get("owning_poles") is not None:
+        return True
     return False
 
 
@@ -1262,6 +1264,8 @@ def _build_piece_node(
     }
     if "forced_axis_alignments" in orig_child.metadata:
         meta["forced_axis_alignments"] = orig_child.metadata["forced_axis_alignments"]
+    if "owning_poles" in orig_child.metadata:
+        meta["owning_poles"] = orig_child.metadata["owning_poles"]
 
     node_type = TreeNodeType.RIGID_CLUSTER
 

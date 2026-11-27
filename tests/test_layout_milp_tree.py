@@ -33,18 +33,20 @@ from romutil.layout.milp.tree import (
     _child_attachment_rooms,
     _extract_status,
     _find_bridge_ray_blockers,
+    _has_blocked_articulation_outward_ray,
     _has_outward_exit_in_direction,
     _ray_continues_beyond_neighbor,
     _ray_hits_box,
     _ray_hits_box_with_extent,
     _resynthesize_split_child_solution,
+    _resynthesize_unpacked_articulation_child,
     _safe_displacement,
     _try_detach_articulation_ray_blocking_subchild,
     _try_resolve_articulation_ray_blockage,
     _try_split_ray_blocked_child,
 )
 from romutil.layout.protocols import TreeSolver
-from romutil.models import Direction, Exit, Room
+from romutil.models import Direction, Exit, Room, TERRAIN_SCALES_1_1_2, TerrainType
 from romutil.types import Coord3D, LayoutOptions, LayoutSolverError, SolverStatus
 from tests.regressions.invariants import assert_zero_coordinate_collisions
 
@@ -1781,3 +1783,150 @@ class TestDynamicBridgeRaySplit:
         mock_resolve.assert_called_once()
         called_node = mock_resolve.call_args.kwargs["node"]
         assert [c.node_id for c in called_node.children] == ["br_child__base", "br_child__wing"]
+
+    def test_reactive_unpack_enclosing_articulation_ring_for_scaled_courtyard_branch(self) -> None:
+        """Enclosing ArticulationPointCut ring is unpacked when a scaled outward branch needs interior space."""
+        rooms = {
+            v: _make_room(v)
+            for v in (1, 10, 11, 12, 13, 14, 15, 16, 20)
+        }
+        rooms[2] = Room(
+            vnum=2,
+            name="Scaled Courtyard",
+            description="",
+            terrain=TerrainType.FIELD,
+            exits=(),
+        )
+        # Closed 2-connected ring anchored at 1 enclosing a small West cavity, plus grandchild 20 on room 13
+        # and a scale=2 parent courtyard branch 2 departing West from anchor 1.
+        pairs = [
+            (1, 2, Direction.west),
+            (1, 10, Direction.north),
+            (10, 11, Direction.west),
+            (11, 12, Direction.west),
+            (12, 13, Direction.south),
+            (13, 14, Direction.south),
+            (14, 15, Direction.east),
+            (15, 16, Direction.east),
+            (16, 1, Direction.north),
+            (13, 20, Direction.west),
+        ]
+        edges = tuple(
+            edge
+            for u, v, d in pairs
+            for edge in (
+                LayoutEdge(src=u, dst=v, direction=d, weight=1),
+                LayoutEdge(src=v, dst=u, direction=d.invert(), weight=1),
+            )
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        gc = SolveTreeNode(
+            node_id="gc_west",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({20}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "bridge_edge": (13, 20),
+                "direction": int(Direction.west),
+                "weight": 1,
+                "anchor_vnum": 13,
+                "cut_contract": BridgeCut((13, 20), int(Direction.west), 1, 13),
+            },
+        )
+        ring_child = SolveTreeNode(
+            node_id="ap_ring",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({10, 11, 12, 13, 14, 15, 16}),
+            children=(gc,),
+            metadata={
+                "cut_type": CutType.ARTICULATION_POINT,
+                "anchor_vnum": 1,
+                "cut_contract": ArticulationPointCut(anchor_vnum=1),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root_palace",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+            children=(ring_child,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+        opts = LayoutOptions(timeout_seconds=15, terrain_scales=TERRAIN_SCALES_1_1_2)
+
+        # Direct helper guard checks
+        assert (
+            _has_blocked_articulation_outward_ray(
+                root,
+                NodeSolution("root_palace", {1: Coord3D(0, 0, 0)}),
+                graph,
+                {},
+            )
+            is False
+        )
+        empty_ap = SolveTreeNode(
+            node_id="empty_ap",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset(),
+            children=(gc,),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1)},
+        )
+        assert (
+            _has_blocked_articulation_outward_ray(
+                empty_ap,
+                NodeSolution("empty_ap", {}, port_coordinates={1: Coord3D(0, 0, 0)}),
+                graph,
+                {},
+            )
+            is False
+        )
+        assert (
+            _has_blocked_articulation_outward_ray(
+                ring_child,
+                NodeSolution("ap_ring", {10: Coord3D(0, 2, 0)}),
+                graph,
+                {},
+            )
+            is False
+        )
+
+        resynth_calls: list[str] = []
+        orig_resynth = _resynthesize_unpacked_articulation_child
+
+        def spy_resynth(*args: object, **kwargs: object):
+            resynth_calls.append(kwargs["art_child"].node_id)  # type: ignore[index]
+            return orig_resynth(*args, **kwargs)  # type: ignore[arg-type]
+
+        with patch(
+            "romutil.layout.milp.tree._resynthesize_unpacked_articulation_child",
+            side_effect=spy_resynth,
+        ):
+            sol = HierarchicalTreeSolver().solve_tree(tree, options=opts)
+
+        assert resynth_calls == ["ap_ring"]
+        assert set(sol.node_solutions.keys()) == {"gc_west", "ap_ring", "root_palace"}
+
+        root_sol = sol.node_solutions["root_palace"]
+        ring_sol = sol.node_solutions["ap_ring"]
+        gc_sol = sol.node_solutions["gc_west"]
+
+        # Disjoint room ownership across parent, unpacked child, and grandchild
+        assert set(root_sol.local_coordinates.keys()) == {1, 2}
+        assert set(ring_sol.local_coordinates.keys()) == {10, 11, 12, 13, 14, 15, 16}
+        assert set(gc_sol.local_coordinates.keys()) == {20}
+        assert set(root_sol.metadata["child_offsets"].keys()) == {"ap_ring"}
+        assert "ap_ring" in root_sol.metadata["child_sub_boxes"]
+        assert set(ring_sol.metadata["child_offsets"].keys()) == {"gc_west"}
+        assert 1 in ring_sol.port_coordinates
+
+        assembled = HierarchicalLayoutAssembler().assemble(
+            tree=tree,
+            solution=sol,
+            simplified=SimplifiedGraph(graph=graph),
+            options=opts,
+        )
+        assert assembled.diagnostics.status == SolverStatus.OPTIMAL
+        assert len(assembled.coordinates) == 10
+        assert_zero_coordinate_collisions(assembled)
+
+        c = assembled.coordinates
+        assert c[2].y == c[1].y and c[2].z == c[1].z and c[2].x < c[1].x
