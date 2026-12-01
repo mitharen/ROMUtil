@@ -24,6 +24,7 @@ SHOWCASE_AREAS = (
     "chapel.are",
     "midgaard.are",
     "moria.are",
+    "newthalos.are",
     "school.are",
     "sewer.are",
     "shire.are",
@@ -51,6 +52,7 @@ _MIDGAARD_REGION_FILES = (
     "arachnos.are",
     "marsh.are",
     "trollden.are",
+    "newthalos.are",
 )
 
 # Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales])
