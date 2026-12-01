@@ -5,6 +5,7 @@ Verifies end-to-end spatial layout invariants across authentic ROM area files:
 - Thalos (thalos.are): split-pair boundary port alignment, elevation, and exit shear.
 - Midgaard (midgaard.are): Main Street collinearity, Clan Road elevation, zero collisions.
 - Moria (moria.are): orthogonal bridge series elasticity, typed clearance, zero crossings.
+- New Thalos (newthalos.are): East Gate and Sultan's Palace Garden axis alignment and clearance.
 """
 
 from __future__ import annotations
@@ -235,3 +236,32 @@ class TestMidgaardHaonShireCompositeRegression:
         assert c1149.z == c1150.z, f"Expected z(1149) == z(1150), got {c1149} vs {c1150}"
         assert c1150.x > c1149.x, f"Expected x(1150) > x(1149), got {c1149} vs {c1150}"
         assert coords[3014].y == coords[3040].y
+
+
+class TestNewThalosRegression:
+    """Regression suite verifying gate alignment and corridor clearance for newthalos.are."""
+
+    def test_newthalos_standalone_east_gate_alignment_and_clearance(self) -> None:
+        """New Thalos solves with 257 rooms, axis-aligned East Gate and Palace Garden exits, and zero collisions."""
+        area = parse_file(FIXTURES_DIR / "newthalos.are")
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 257
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(graph, LayoutOptions(timeout_seconds=30))
+
+        assert layout.diagnostics.status in (SolverStatus.FEASIBLE, SolverStatus.OPTIMAL)
+        assert len(layout.coordinates) == 257
+        coords = layout.coordinates
+
+        # Invariant 1: Zero coordinate collisions across all 257 rooms
+        assert_zero_coordinate_collisions(layout)
+
+        # Invariant 2: Strict corridor non-penetration across all New Thalos rooms
+        assert_corridor_non_penetration(layout, graph)
+
+        # Invariant 3: East Gate (9531 <-> 9668) and Sultan's Palace Garden (9673 <-> 9678)
+        # are strictly axis-aligned with zero perpendicular shear
+        assert_axis_aligned_exits(layout, graph, [(9531, 9668), (9673, 9678)])
+        assert coords[9668].x > coords[9531].x
+        assert coords[9678].x < coords[9673].x
