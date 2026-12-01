@@ -2086,6 +2086,129 @@ class TestTransformHelpersAndEdgeCases:
         assert c_c.rooms == frozenset({6})
         assert c_d.rooms == frozenset({7})
 
+    def test_lca_subtree_adoption_when_owning_poles_span_parent_and_child(self) -> None:
+        """Bubbled split clusters are adopted at the lowest common ancestor subtree owning both poles."""
+        # Block root -> lca_parent (owns pole 1 directly, child pole_holder owns pole 2).
+        # Nested mid_container owns pole 1 in a direct room or sibling, or empty container:
+        # s_inner (poles (1, 2)) splits and bubbles past mid_container, then stops at lca_parent
+        # rather than climbing to outer_root because lca_parent's subtree owns both 1 and 2.
+        graph = _make_graph(
+            rooms=[100, 101, 1, 2, 10, 11, 20, 30],
+            edges=[
+                (100, 101, Direction.north),
+                (100, 1, Direction.east),
+                (101, 2, Direction.east),
+                # Direct pole-spanning sibling in pole_holder fixing X across {1, 2}
+                (1, 30, Direction.north),
+                (30, 2, Direction.north),
+                # Transverse S-node across {1, 2}: 1 -N-> 10 -E-> 11 -N-> 20 <-S- 2
+                (1, 10, Direction.north),
+                (10, 11, Direction.east),
+                (11, 20, Direction.north),
+                (2, 20, Direction.south),
+            ],
+        )
+        s_inner = SolveTreeNode(
+            node_id="s_inner",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({10, 11, 20}),
+            children=(),
+            metadata={"poles": (1, 2), "cut_type": CutType.SPLIT_PAIR},
+        )
+        # Intermediate container holds pole 1 in its own rooms, but NOT pole 2.
+        # Both split sub-nodes (carrying owning_poles=(1, 2)) must stay together and
+        # keep bubbling past mid_container rather than splitting across levels.
+        mid_container = SolveTreeNode(
+            node_id="mid_container",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset({1}),
+            children=(s_inner,),
+            metadata={"poles": (1, 2), "cut_type": CutType.SPLIT_PAIR},
+        )
+        pole_holder = SolveTreeNode(
+            node_id="pole_holder",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 30}),
+            children=(),
+            metadata={"poles": (1, 2), "cut_type": CutType.SPLIT_PAIR},
+        )
+        lca_parent = SolveTreeNode(
+            node_id="lca_parent",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset(),
+            children=(mid_container, pole_holder),
+            metadata={"poles": (100, 101), "cut_type": CutType.SPLIT_PAIR},
+        )
+        outer_root = SolveTreeNode(
+            node_id="outer_root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({100, 101}),
+            children=(lca_parent,),
+        )
+        tree = SolveTree(root=outer_root, components=(outer_root,), graph=graph)
+        transformed = TransverseSNodeSplitPass(graph).apply(tree)
+
+        root_res = transformed.root
+        assert [c.node_id for c in root_res.children] == ["lca_parent"]
+        lca_res = root_res.children[0]
+        lca_child_ids = {c.node_id for c in lca_res.children}
+        assert {"mid_container", "pole_holder", "s_inner_a", "s_inner_b"} == lca_child_ids
+        mid_res = next(c for c in lca_res.children if c.node_id == "mid_container")
+        assert mid_res.children == ()
+        assert lca_res.metadata.get("severed_bridge_edges") == ((10, 11),)
+
+    def test_lca_subtree_owning_node_lookup_when_poles_span_child_and_parent(self) -> None:
+        """Direct S-node under LCA parent owning one pole directly and one in a child finds owning_node=LCA."""
+        # Sibling s_direct sits directly under lca_parent (not block root), where lca_parent
+        # owns pole 1 directly and child pole_holder owns pole 2. Direct edge 1 -E-> 2 fixes Y.
+        graph = _make_graph(
+            rooms=[100, 101, 1, 2, 10, 11, 20],
+            edges=[
+                (100, 101, Direction.north),
+                (100, 1, Direction.east),
+                (101, 2, Direction.east),
+                (1, 2, Direction.east),
+                (1, 10, Direction.east),
+                (10, 11, Direction.north),
+                (11, 20, Direction.east),
+                (2, 20, Direction.west),
+            ],
+        )
+        s_direct = SolveTreeNode(
+            node_id="s_direct",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({10, 11, 20}),
+            children=(),
+            metadata={"poles": (1, 2), "cut_type": CutType.SPLIT_PAIR},
+        )
+        pole_holder = SolveTreeNode(
+            node_id="pole_holder",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2}),
+            children=(),
+        )
+        lca_parent = SolveTreeNode(
+            node_id="lca_parent",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset({1}),
+            children=(s_direct, pole_holder),
+            metadata={"poles": (100, 101), "cut_type": CutType.SPLIT_PAIR},
+        )
+        outer_root = SolveTreeNode(
+            node_id="outer_root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({100, 101}),
+            children=(lca_parent,),
+        )
+        tree = SolveTree(root=outer_root, components=(outer_root,), graph=graph)
+        transformed = TransverseSNodeSplitPass(graph).apply(tree)
+
+        root_res = transformed.root
+        assert [c.node_id for c in root_res.children] == ["lca_parent"]
+        lca_res = root_res.children[0]
+        assert {c.node_id for c in lca_res.children} == {"pole_holder", "s_direct_a", "s_direct_b"}
+        assert lca_res.metadata.get("severed_bridge_edges") == ((10, 11),)
+
 
 class TestUnifiedHierarchicalPipeline:
     """Verify SolveTree.seed, decomposition passes, and unified pipeline tree construction."""

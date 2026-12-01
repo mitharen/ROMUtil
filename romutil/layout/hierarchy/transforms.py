@@ -596,17 +596,25 @@ class TransverseSNodeSplitPass:
             updated_children.append(ch_processed)
             pending_bubbles.extend(ch_bubbles)
 
-        # Adopt any bubbled children whose articulation anchor is owned by this node
+        node_subtree_rooms: set[int] = set(node.rooms)
+        for uc in updated_children:
+            node_subtree_rooms.update(_collect_subtree_rooms(uc))
+
+        # Adopt any bubbled children whose owning poles or articulation anchor are owned here
         adopted: list[SolveTreeNode] = []
         still_bubbling: list[SolveTreeNode] = []
         for b in pending_bubbles:
             anchor = _get_anchor_vnum(b)
             owning_poles = b.metadata.get("owning_poles")
-            if (anchor is not None and anchor in node.rooms) or (
-                owning_poles is not None
-                and owning_poles[0] in node.rooms
-                and owning_poles[1] in node.rooms
-            ):
+            if owning_poles is not None:
+                if (
+                    owning_poles[0] in node_subtree_rooms
+                    and owning_poles[1] in node_subtree_rooms
+                ):
+                    adopted.append(b)
+                else:
+                    still_bubbling.append(b)
+            elif anchor is not None and anchor in node.rooms:
                 adopted.append(b)
             else:
                 still_bubbling.append(b)
@@ -619,6 +627,8 @@ class TransverseSNodeSplitPass:
             still_bubbling = []
 
         updated_children.extend(adopted)
+        for b in adopted:
+            node_subtree_rooms.update(_collect_subtree_rooms(b))
 
         final_children: list[SolveTreeNode] = []
         split_severed: set[tuple[int, int]] = set()
@@ -642,16 +652,17 @@ class TransverseSNodeSplitPass:
 
             p0, p1 = poles
 
-            # Identify the owning node: either the immediate parent or closest ancestor owning both poles
+            # Identify the owning node: either the immediate parent subtree or closest ancestor owning both poles
             owning_node: SolveTreeNode | None = None
-            if p0 in node.rooms and p1 in node.rooms:
+            if p0 in node_subtree_rooms and p1 in node_subtree_rooms:
                 owning_node = node
             else:
                 for i in range(len(ancestor_stack) - 1, -1, -1):
                     anc = ancestor_stack[i]
                     if anc.node_type == TreeNodeType.WORLD_ROOT:
                         break
-                    if p0 in anc.rooms and p1 in anc.rooms:
+                    anc_sub = _collect_subtree_rooms(anc)
+                    if p0 in anc_sub and p1 in anc_sub:
                         owning_node = anc
                         break
                     if _is_biconnected_block_root(anc, ancestor_stack[:i]):

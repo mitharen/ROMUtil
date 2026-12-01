@@ -428,6 +428,27 @@ def _is_ray_blocked_by_solution(
     return False
 
 
+def _collect_outward_neighbors_in_direction(
+    port_vnum: int,
+    direction: tuple[int, int, int],
+    subtree_rooms: set[int],
+    graph: LayoutGraph,
+) -> list[int]:
+    """Return uncut neighbor room IDs outside subtree_rooms connected along direction."""
+    outward_nbrs: list[int] = []
+    for edge in graph.edges:
+        if edge.cut:
+            continue
+        if edge.src == port_vnum and edge.dst not in subtree_rooms:
+            if _safe_displacement(edge.direction) == direction:
+                outward_nbrs.append(edge.dst)
+        elif edge.dst == port_vnum and edge.src not in subtree_rooms:
+            ed = _safe_displacement(edge.direction)
+            if ed is not None and (-ed[0], -ed[1], -ed[2]) == direction:
+                outward_nbrs.append(edge.src)
+    return outward_nbrs
+
+
 def _has_blocked_articulation_outward_ray(
     node: SolveTreeNode,
     node_sol: NodeSolution,
@@ -449,17 +470,7 @@ def _has_blocked_articulation_outward_ray(
     subtree_rooms = _collect_subtree_rooms(node)
     a_lo, a_hi = room_extents.get(anchor, (0, 0))
     for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
-        outward_nbrs: list[int] = []
-        for edge in graph.edges:
-            if edge.cut:
-                continue
-            if edge.src == anchor and edge.dst not in subtree_rooms:
-                if _safe_displacement(edge.direction) == d:
-                    outward_nbrs.append(edge.dst)
-            elif edge.dst == anchor and edge.src not in subtree_rooms:
-                ed = _safe_displacement(edge.direction)
-                if ed is not None and (-ed[0], -ed[1], -ed[2]) == d:
-                    outward_nbrs.append(edge.src)
+        outward_nbrs = _collect_outward_neighbors_in_direction(anchor, d, subtree_rooms, graph)
         if not outward_nbrs:
             continue
 
@@ -479,6 +490,118 @@ def _has_blocked_articulation_outward_ray(
             return True
 
     return False
+
+
+def _solve_with_open_ray_constraints(
+    node: SolveTreeNode,
+    child_solutions_map: Mapping[str, NodeSolution],
+    blocked_port_rays: Sequence[tuple[int, tuple[int, int, int], tuple[int, int]]],
+    graph: LayoutGraph,
+    options: LayoutOptions | None,
+    solver_name: str = "cbc",
+) -> NodeSolution | None:
+    """Re-solve a cluster with semi-infinite open-ray clearance constraints on blocked outward rays."""
+    inv = inventory_cluster(
+        node=node,
+        child_solutions=child_solutions_map,
+        graph=graph,
+        options=options,
+        boundary_ports=frozenset(get_child_boundary_ports(node)),
+    )
+    n_sub_boxes = sum(len(sbs) for sbs in inv.child_sub_boxes.values())
+    t_cluster = compute_adaptive_cluster_timeout(node, options, n_sub_boxes=n_sub_boxes)
+    form = formulate_cluster_model(inv, options)
+    active_rays = [
+        (p, d, ext) for (p, d, ext) in blocked_port_rays if p in form.local_rooms
+    ]
+    if not active_rays:
+        return None
+
+    def get_ray_box(
+        ray_spec: tuple[int, tuple[int, int, int], tuple[int, int]],
+    ) -> tuple[Any, Any, Any, Any, Any, Any]:
+        port, d, (eff_lo, eff_hi) = ray_spec
+        ax, ay, az = form.get_point(port)
+        p_lo, p_hi = inv.room_extents.get(port, (0, 0))
+        if d == (1, 0, 0):
+            return (ax + p_hi + 1, form.m_coord, ay - eff_lo, ay + eff_hi, az, az)
+        if d == (-1, 0, 0):
+            return (-form.m_coord, ax - p_lo - 1, ay - eff_lo, ay + eff_hi, az, az)
+        if d == (0, 1, 0):
+            return (ax - eff_lo, ax + eff_hi, ay + p_hi + 1, form.m_coord, az, az)
+        return (ax - eff_lo, ax + eff_hi, -form.m_coord, ay - p_lo - 1, az, az)
+
+    room_pairs = [
+        (u, ray_spec)
+        for u in form.local_rooms
+        for ray_spec in active_rays
+        if u != ray_spec[0]
+    ]
+    sb_pairs = [
+        ((sc.node_id, k), ray_spec)
+        for sc in inv.children
+        for k in range(len(inv.child_sub_boxes.get(sc.node_id, ())))
+        for ray_spec in active_rays
+    ]
+    corr_pairs = [
+        (idx, ray_spec)
+        for idx, ae in enumerate(inv.active_edges)
+        if sum(1 for c in ae.direction if c != 0) == 1
+        for ray_spec in active_rays
+        if ray_spec[0] not in ae.associated_rooms
+        and ae.src != ray_spec[0]
+        and ae.dst != ray_spec[0]
+    ]
+
+    add_disjunctive_box_separation(
+        model=form.model,
+        pairs=room_pairs,
+        get_box_a=form.get_room_box,
+        get_box_b=get_ray_box,
+        prefix="ray_room",
+        m_big=form.m_big,
+        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in room_pairs},
+    )
+    add_disjunctive_box_separation(
+        model=form.model,
+        pairs=sb_pairs,
+        get_box_a=form.get_child_sub_box,
+        get_box_b=get_ray_box,
+        prefix="ray_sb",
+        m_big=form.m_big,
+        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in sb_pairs},
+    )
+    add_disjunctive_box_separation(
+        model=form.model,
+        pairs=corr_pairs,
+        get_box_a=lambda idx: form.get_corridor_envelope_box(inv.active_edges[idx], interior=False),
+        get_box_b=get_ray_box,
+        prefix="ray_corr",
+        m_big=form.m_big,
+        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in corr_pairs},
+    )
+
+    try:
+        extraction = solve_cluster_with_cutting_planes(
+            formulation=form,
+            node=node,
+            options=options,
+            solver_name=solver_name,
+            total_cluster_budget=float(t_cluster),
+        )
+    except LayoutSolverError:
+        return None
+
+    return normalize_cluster_solution(
+        extraction=extraction,
+        node=node,
+        children=inv.children,
+        child_solutions=child_solutions_map,
+        child_sub_boxes=inv.child_sub_boxes,
+        active_edges=inv.active_edges,
+        graph=graph,
+        room_extents=inv.room_extents,
+    )
 
 
 def _try_resolve_articulation_ray_blockage(
@@ -513,8 +636,8 @@ def _try_resolve_articulation_ray_blockage(
     _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
     anchor_ext = room_extents.get(anchor, (0, 0))
 
-    blocked_dirs: list[tuple[int, int, int]] = [
-        d
+    blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = [
+        (anchor, d, anchor_ext)
         for d in out_dirs
         if _is_ray_blocked_by_solution(
             node=node,
@@ -528,99 +651,92 @@ def _try_resolve_articulation_ray_blockage(
         )
     ]
 
-    if not blocked_dirs:
+    if not blocked_port_rays:
         return None
 
-    inv = inventory_cluster(
+    return _solve_with_open_ray_constraints(
         node=node,
-        child_solutions=child_solutions_map,
+        child_solutions_map=child_solutions_map,
+        blocked_port_rays=blocked_port_rays,
         graph=graph,
         options=options,
-        boundary_ports=frozenset(get_child_boundary_ports(node)),
+        solver_name=solver_name,
     )
-    n_sub_boxes = sum(len(sbs) for sbs in inv.child_sub_boxes.values())
-    t_cluster = compute_adaptive_cluster_timeout(node, options, n_sub_boxes=n_sub_boxes)
-    form = formulate_cluster_model(inv, options)
-    if anchor not in form.local_rooms:
+
+
+def _try_resolve_severed_bridge_ray_blockage(
+    node: SolveTreeNode,
+    node_sol: NodeSolution,
+    child_solutions_map: Mapping[str, NodeSolution],
+    graph: LayoutGraph,
+    options: LayoutOptions | None,
+    solver_name: str = "cbc",
+) -> NodeSolution | None:
+    """Re-solve an anchorless BridgeCut or severed-bridge cluster with open outward-ray clearance."""
+    contract = node.cut_contract
+    if isinstance(contract, ArticulationPointCut):
+        return None
+    is_anchorless_bridge = isinstance(contract, BridgeCut) and contract.anchor_vnum is None
+    severed_edges = node.metadata.get("severed_bridge_edges", ())
+    if not is_anchorless_bridge and not severed_edges:
         return None
 
-    ax, ay, az = form.get_point(anchor)
-    lo, hi = inv.room_extents.get(anchor, (0, 0))
+    subtree_rooms = _collect_subtree_rooms(node)
+    candidate_ports: set[int] = set()
+    for raw_u, raw_v in severed_edges:
+        u, v = int(raw_u), int(raw_v)
+        if u in node.rooms and v not in subtree_rooms:
+            candidate_ports.add(u)
+        if v in node.rooms and u not in subtree_rooms:
+            candidate_ports.add(v)
+    if isinstance(contract, BridgeCut) and contract.anchor_vnum is None:
+        bu, bv = contract.bridge_edge
+        if bu in node.rooms and bv not in subtree_rooms:
+            candidate_ports.add(bu)
+        if bv in node.rooms and bu not in subtree_rooms:
+            candidate_ports.add(bv)
 
-    def get_ray_box(d: tuple[int, int, int]) -> tuple[Any, Any, Any, Any, Any, Any]:
-        if d == (1, 0, 0):
-            return (ax + hi + 1, form.m_coord, ay - lo, ay + hi, az, az)
-        if d == (-1, 0, 0):
-            return (-form.m_coord, ax - lo - 1, ay - lo, ay + hi, az, az)
-        if d == (0, 1, 0):
-            return (ax - lo, ax + hi, ay + hi + 1, form.m_coord, az, az)
-        return (ax - lo, ax + hi, -form.m_coord, ay - lo - 1, az, az)
-
-    room_pairs = [(u, d) for u in form.local_rooms if u != anchor for d in blocked_dirs]
-    sb_pairs = [
-        ((sc.node_id, k), d)
-        for sc in inv.children
-        for k in range(len(inv.child_sub_boxes.get(sc.node_id, ())))
-        for d in blocked_dirs
-    ]
-    corr_pairs = [
-        (idx, d)
-        for idx, ae in enumerate(inv.active_edges)
-        if anchor not in ae.associated_rooms
-        and ae.src != anchor
-        and ae.dst != anchor
-        and sum(1 for c in ae.direction if c != 0) == 1
-        for d in blocked_dirs
-    ]
-
-    add_disjunctive_box_separation(
-        model=form.model,
-        pairs=room_pairs,
-        get_box_a=form.get_room_box,
-        get_box_b=get_ray_box,
-        prefix="ray_room",
-        m_big=form.m_big,
-        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1]] for pair in room_pairs},
-    )
-    add_disjunctive_box_separation(
-        model=form.model,
-        pairs=sb_pairs,
-        get_box_a=form.get_child_sub_box,
-        get_box_b=get_ray_box,
-        prefix="ray_sb",
-        m_big=form.m_big,
-        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1]] for pair in sb_pairs},
-    )
-    add_disjunctive_box_separation(
-        model=form.model,
-        pairs=corr_pairs,
-        get_box_a=lambda idx: form.get_corridor_envelope_box(inv.active_edges[idx], interior=False),
-        get_box_b=get_ray_box,
-        prefix="ray_corr",
-        m_big=form.m_big,
-        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1]] for pair in corr_pairs},
-    )
-
-    try:
-        extraction = solve_cluster_with_cutting_planes(
-            formulation=form,
-            node=node,
-            options=options,
-            solver_name=solver_name,
-            total_cluster_budget=float(t_cluster),
-        )
-    except LayoutSolverError:
+    if not candidate_ports:
         return None
 
-    return normalize_cluster_solution(
-        extraction=extraction,
+    _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
+    blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = []
+    for port in sorted(candidate_ports):
+        origin = get_child_coordinate(node_sol, port)
+        if origin is None:
+            continue
+        p_lo, p_hi = room_extents.get(port, (0, 0))
+        for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
+            outward_nbrs = _collect_outward_neighbors_in_direction(
+                port, d, subtree_rooms, graph
+            )
+            if not outward_nbrs:
+                continue
+            max_nbr_lo = max(room_extents.get(nbr, (0, 0))[0] for nbr in outward_nbrs)
+            max_nbr_hi = max(room_extents.get(nbr, (0, 0))[1] for nbr in outward_nbrs)
+            eff_ext = (max(p_lo, max_nbr_lo), max(p_hi, max_nbr_hi))
+            if _is_ray_blocked_by_solution(
+                node=node,
+                node_sol=node_sol,
+                anchor=port,
+                origin=origin,
+                ray_ext=eff_ext,
+                direction=d,
+                graph=graph,
+                room_extents=room_extents,
+            ):
+                blocked_port_rays.append((port, d, eff_ext))
+
+    if not blocked_port_rays:
+        return None
+
+    return _solve_with_open_ray_constraints(
         node=node,
-        children=inv.children,
-        child_solutions=child_solutions_map,
-        child_sub_boxes=inv.child_sub_boxes,
-        active_edges=inv.active_edges,
+        child_solutions_map=child_solutions_map,
+        blocked_port_rays=blocked_port_rays,
         graph=graph,
-        room_extents=inv.room_extents,
+        options=options,
+        solver_name=solver_name,
     )
 
 
@@ -1350,6 +1466,20 @@ class HierarchicalTreeSolver(TreeSolver):
             ) -> NodeSolution:
                 if isinstance(target_node.cut_contract, ArticulationPointCut):
                     resolved = _try_resolve_articulation_ray_blockage(
+                        node=target_node,
+                        node_sol=sol,
+                        child_solutions_map=c_sols,
+                        graph=g,
+                        options=options,
+                        solver_name=self.solver_name,
+                    )
+                    if resolved is not None:
+                        return resolved
+                elif (
+                    isinstance(target_node.cut_contract, BridgeCut)
+                    and target_node.cut_contract.anchor_vnum is None
+                ) or target_node.metadata.get("severed_bridge_edges"):
+                    resolved = _try_resolve_severed_bridge_ray_blockage(
                         node=target_node,
                         node_sol=sol,
                         child_solutions_map=c_sols,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from romutil.layout.simplification.hallways import (
     HallwayCompactor,
     expand_corridor_coordinates,
+    uncompact_forced_crossing_corridors,
 )
 from romutil.layout.simplification.warps import (
     ChainedSimplifier,
@@ -20,4 +21,5 @@ __all__ = [
     "direction_to_displacement",
     "expand_corridor_coordinates",
     "is_euclidean_satisfiable",
+    "uncompact_forced_crossing_corridors",
 ]

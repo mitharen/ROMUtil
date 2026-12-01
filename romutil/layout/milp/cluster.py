@@ -886,6 +886,10 @@ def solve_cluster_with_cutting_planes(
                             phase = ClusterSolvePhase.DONE
                             break
                         raise
+                    if stage1_shear_cap_active and pass_timeout >= 30:
+                        if _escalate_transverse_slack(proven_infeasible=False):
+                            pass_timeout = min(pass_timeout, max(1, int(round(rem))))
+                            continue
                     next_timeout = min(max(1, int(round(rem))), max(pass_timeout * 2, 30))
                     if pass_timeout >= int(round(rem)) or next_timeout <= pass_timeout:
                         if _escalate_transverse_slack(proven_infeasible=False):
