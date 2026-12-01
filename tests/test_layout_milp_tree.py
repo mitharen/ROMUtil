@@ -43,6 +43,7 @@ from romutil.layout.milp.tree import (
     _safe_displacement,
     _try_detach_articulation_ray_blocking_subchild,
     _try_resolve_articulation_ray_blockage,
+    _try_resolve_severed_bridge_ray_blockage,
     _try_split_ray_blocked_child,
 )
 from romutil.layout.protocols import TreeSolver
@@ -1930,3 +1931,197 @@ class TestDynamicBridgeRaySplit:
 
         c = assembled.coordinates
         assert c[2].y == c[1].y and c[2].z == c[1].z and c[2].x < c[1].x
+
+    def test_resolve_severed_bridge_ray_blockage_guards_and_scaled_swath(self) -> None:
+        """Severed-bridge and anchorless BridgeCut ports clear blocked outward rays including 1:1:2 neighbor swaths."""
+        # Guard 1: ArticulationPointCut returns None
+        ap_node = SolveTreeNode(
+            node_id="ap_guard",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({2, 3}),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1)},
+        )
+        assert (
+            _try_resolve_severed_bridge_ray_blockage(
+                ap_node,
+                NodeSolution("ap_guard", {2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)}),
+                {},
+                LayoutGraph(rooms={1: _make_room(1), 2: _make_room(2), 3: _make_room(3)}, edges=()),
+                None,
+            )
+            is None
+        )
+
+        # Guard 2: Normal rigid cluster without anchorless BridgeCut or severed_bridge_edges returns None
+        plain_node = SolveTreeNode(
+            node_id="plain",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+        )
+        assert (
+            _try_resolve_severed_bridge_ray_blockage(
+                plain_node,
+                NodeSolution("plain", {1: Coord3D(0, 0, 0)}),
+                {},
+                LayoutGraph(rooms={1: _make_room(1)}, edges=()),
+                None,
+            )
+            is None
+        )
+
+        # Guard 3: severed_bridge_edges wholly internal to subtree returns None
+        internal_sb = SolveTreeNode(
+            node_id="int_sb",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+            metadata={"severed_bridge_edges": ((1, 2),)},
+        )
+        assert (
+            _try_resolve_severed_bridge_ray_blockage(
+                internal_sb,
+                NodeSolution("int_sb", {1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)}),
+                {},
+                LayoutGraph(rooms={1: _make_room(1), 2: _make_room(2)}, edges=()),
+                None,
+            )
+            is None
+        )
+
+        # 1:1:2 neighbor extent swath test:
+        # Port 1 (INSIDE scale=1, ext=(1, 0)) has outward East edge 1 -> 10 where 10 is FIELD (scale=2, ext=(2, 1)).
+        # Node path: 1 -S-> 2 -E-> 3 -E-> 4 -N-> 5 -N-> 6 (no direct East blockage from 1's own (1, 0) extent
+        # if room 4 sits at (4, 11) with scale=1 ext=(1, 0), wait: 4 at y=11 has footprint y in [10, 11],
+        # while 1 at (0, 10) has own extent y in [9, 10]. Wait: room 5 at (4, 12) has footprint y in [11, 12],
+        # which misses 1's (1, 0) extent [9, 10] yet hits neighbor 10's (2, 1) swath y in [8, 11]!).
+        rooms_swath = {
+            1: Room(vnum=1, name="Port1", description="", terrain=TerrainType.INSIDE, exits=()),
+            2: Room(vnum=2, name="R2", description="", terrain=TerrainType.INSIDE, exits=()),
+            3: Room(vnum=3, name="R3", description="", terrain=TerrainType.INSIDE, exits=()),
+            4: Room(vnum=4, name="R4", description="", terrain=TerrainType.INSIDE, exits=()),
+            10: Room(vnum=10, name="Field10", description="", terrain=TerrainType.FIELD, exits=()),
+        }
+        g_swath = LayoutGraph(
+            rooms=rooms_swath,
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.east, weight=1),
+                LayoutEdge(src=1, dst=2, direction=Direction.south, weight=1),
+                LayoutEdge(src=2, dst=3, direction=Direction.east, weight=1),
+                LayoutEdge(src=3, dst=4, direction=Direction.north, weight=1),
+            ),
+        )
+        # Anchorless BridgeCut (10, 1) (anchor_vnum=None) with 1 in node.rooms and 10 outside subtree.
+        sb_node = SolveTreeNode(
+            node_id="sb_swath",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "bridge_edge": (10, 1),
+                "direction": int(Direction.west),
+                "weight": 1,
+                "cut_contract": BridgeCut(
+                    bridge_edge=(10, 1),
+                    direction=int(Direction.west),
+                    weight=1,
+                    anchor_vnum=None,
+                ),
+            },
+        )
+        opts_112 = LayoutOptions(timeout_seconds=10, terrain_scales=TERRAIN_SCALES_1_1_2)
+        # Room 1 at (0, 10) has y in [9, 10].
+        # Room 4 at (4, 12) has y in [11, 12] -> strictly above 1's [9, 10], yet intersects
+        # neighbor 10's effective East swath [10 - 2, 10 + 1] = [8, 11] at y=11!
+        blocked_swath_sol = NodeSolution(
+            "sb_swath",
+            {
+                1: Coord3D(0, 10, 0),
+                2: Coord3D(0, 6, 0),
+                3: Coord3D(4, 6, 0),
+                4: Coord3D(4, 12, 0),
+            },
+        )
+        # LayoutSolverError during open-ray re-solve falls back gracefully to None
+        with patch(
+            "romutil.layout.milp.tree.solve_cluster_with_cutting_planes",
+            side_effect=LayoutSolverError("Simulated timeout"),
+        ):
+            assert (
+                _try_resolve_severed_bridge_ray_blockage(
+                    sb_node, blocked_swath_sol, {}, g_swath, opts_112
+                )
+                is None
+            )
+
+        resolved_swath = _try_resolve_severed_bridge_ray_blockage(
+            sb_node, blocked_swath_sol, {}, g_swath, opts_112
+        )
+        assert resolved_swath is not None
+        p1 = resolved_swath.local_coordinates[1]
+        p4 = resolved_swath.local_coordinates[4]
+        # Room 4 (scale=1 -> y in [p4.y - 1, p4.y]) must no longer overlap East swath y in [p1.y - 2, p1.y + 1]
+        # when East of port 1.
+        assert not (
+            p4.x > p1.x and p4.y >= p1.y - 2 and (p4.y - 1) <= p1.y + 1
+        )
+
+        # Already-clear layout returns None without solving
+        assert (
+            _try_resolve_severed_bridge_ray_blockage(
+                sb_node, resolved_swath, {}, g_swath, opts_112
+            )
+            is None
+        )
+
+    def test_maybe_resolve_rays_invokes_severed_bridge_resolution_in_solve_tree(self) -> None:
+        """HierarchicalTreeSolver._maybe_resolve_rays invokes _try_resolve_severed_bridge_ray_blockage on severed_bridge_edges clusters."""
+        # Cluster {1, 2, 3, 4} with severed_bridge_edges=((1, 10),) where 1 -E-> 10 leaves subtree.
+        # Initial mocked solve_cluster places 4 directly East of 1, blocking ray (1 -> East).
+        # _maybe_resolve_rays detects the blockage and re-solves cleanly via _try_resolve_severed_bridge_ray_blockage.
+        g = LayoutGraph(
+            rooms={v: _make_room(v) for v in (1, 2, 3, 4, 10)},
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.east, weight=1),
+                LayoutEdge(src=1, dst=2, direction=Direction.north, weight=1),
+                LayoutEdge(src=2, dst=3, direction=Direction.east, weight=1),
+                LayoutEdge(src=3, dst=4, direction=Direction.south, weight=1),
+            ),
+        )
+        sb_node = SolveTreeNode(
+            node_id="sb_tree_node",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4}),
+            metadata={"severed_bridge_edges": ((1, 10),)},
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10}),
+            children=(sb_node,),
+            metadata={"severed_bridge_edges": ((1, 10),)},
+        )
+        tree = SolveTree(root=root, components=(root,), graph=g)
+
+        blocked_child_sol = NodeSolution(
+            "sb_tree_node",
+            {
+                1: Coord3D(0, 0, 0),
+                2: Coord3D(0, 1, 0),
+                3: Coord3D(1, 1, 0),
+                4: Coord3D(1, 0, 0),
+            },
+        )
+        root_sol = NodeSolution("root", {10: Coord3D(0, 0, 0)})
+
+        with patch(
+            "romutil.layout.milp.tree.solve_cluster",
+            side_effect=[blocked_child_sol, root_sol],
+        ):
+            tree_sol = HierarchicalTreeSolver().solve_tree(
+                tree, LayoutOptions(timeout_seconds=10)
+            )
+
+        sb_sol = tree_sol.node_solutions["sb_tree_node"]
+        c1 = sb_sol.local_coordinates[1]
+        for r_vnum in (2, 3, 4):
+            cr = sb_sol.local_coordinates[r_vnum]
+            assert not (cr.x > c1.x and cr.y == c1.y and cr.z == c1.z)

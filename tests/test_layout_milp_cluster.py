@@ -7913,3 +7913,89 @@ class TestAdaptivePhase1PolishAndConvergenceBudget:
 
         assert _capture_pre_unit_convergence_budget(n_rooms=52) == pytest.approx(120.0)
         assert _capture_pre_unit_convergence_budget(n_rooms=50) == pytest.approx(60.0)
+
+    def test_stage1_shear_cap_released_early_on_30s_retry_solver_error_staying_in_stage1(
+        self,
+    ) -> None:
+        """Intermediate >=30s LayoutSolverError releases transverse_slack_ub early while keeping horizontal slack locked in Stage 1."""
+        from romutil.layout.milp.cluster import SolvedClusterExtraction, solve_cluster_with_cutting_planes
+
+        node, form = TestLargeClusterBoundedStage1AndIterativePolish._build_large_mixed_slack_formulation(
+            n_rooms=22,
+            w_transverse=1_000_000.0,
+        )
+        coords = {1: (0, 0, 0), 2: (1, 0, 1), **{r: (r - 1, 0, 1) for r in range(3, 23)}}
+        coll_ext = SolvedClusterExtraction(coords, {}, SolverStatus.FEASIBLE)
+        clean_ext = SolvedClusterExtraction(coords, {}, SolverStatus.OPTIMAL)
+        phys_viol = ClearanceViolation(category="parent_room", item_a=1, item_b=3)
+
+        sp_hx, sm_hx = form._edge_transverse_slack[("e_horiz", "y")]
+        sp_vx, sm_vx = form._edge_transverse_slack[("e_vert", "x")]
+
+        observations: list[tuple[int, bool, bool, bool]] = []
+        solve_step = 0
+
+        def mock_solve(*args: Any, **kwargs: Any) -> SolvedClusterExtraction:
+            nonlocal solve_step
+            solve_step += 1
+            t_out = int(kwargs["options"].timeout_seconds)
+            has_ub = hasattr(form.model, "transverse_slack_ub")
+            horiz_locked = bool(sp_hx.fixed and sm_hx.fixed)
+            vert_unlocked = bool((not sp_vx.fixed) and (not sm_vx.fixed))
+            observations.append((t_out, has_ub, horiz_locked, vert_unlocked))
+
+            if solve_step == 1:
+                # Stage 0 infeasible -> escalates to Stage 1 with temporary shear cap
+                raise LayoutInfeasibleError("Stage 0 infeasible")
+            if solve_step == 2:
+                # Stage 1 capped pass returns colliding extraction
+                return coll_ext
+            if solve_step == 3:
+                # Iteration 1 at pass_timeout=8 -> doubles to 30s (cap still active)
+                raise LayoutSolverError("8s intermediate stall")
+            if solve_step == 4:
+                # Iteration 1 retry at pass_timeout=30 -> releases shear cap early, stays in Stage 1
+                raise LayoutSolverError("30s capped retry timeout")
+            if solve_step == 5:
+                # Stage 1 retry at 30s with cap cleared and horizontal slack STILL locked
+                sp_vx.set_value(1.0)
+                sm_vx.set_value(0.0)
+                return clean_ext
+            return clean_ext
+
+        det_step = 0
+
+        def mock_detect(*args: Any, **kwargs: Any) -> list[ClearanceViolation]:
+            nonlocal det_step
+            det_step += 1
+            return [phys_viol] if det_step == 1 else []
+
+        with (
+            patch("time.monotonic", side_effect=[float(i) * 5.0 for i in range(15)]),
+            patch.object(form.clearance_builder, "inject_clearance_cuts", return_value=1),
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=mock_solve),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_detect),
+        ):
+            ext = solve_cluster_with_cutting_planes(
+                formulation=form,
+                node=node,
+                options=LayoutOptions(timeout_seconds=15),
+                total_cluster_budget=180.0,
+            )
+
+        assert ext is clean_ext
+        # Step 1: Stage 0 (175s, no ub, horiz locked, vert locked)
+        # Step 2: Stage 1 (175s, ub active, horiz locked, vert unlocked)
+        # Step 3: Iter 1 (8s, ub active, horiz locked, vert unlocked)
+        # Step 4: Iter 1 retry (30s, ub active, horiz locked, vert unlocked) -> triggers early ub release
+        # Step 5: Iter 1 retry (30s, ub CLEARED, horiz STILL locked, vert unlocked)
+        # Step 6: Convergence polish (horiz STILL locked)
+        assert observations[:5] == [
+            (175, False, True, False),
+            (175, True, True, True),
+            (8, True, True, True),
+            (30, True, True, True),
+            (30, False, True, True),
+        ]
+        assert not hasattr(form.model, "transverse_slack_ub")
+        assert not hasattr(form.model, "horizontal_transverse_slack_lb")

@@ -116,6 +116,232 @@ def expand_corridor_coordinates(
     return expanded
 
 
+def uncompact_forced_crossing_corridors(
+    original_graph: LayoutGraph,
+    simplified: SimplifiedGraph,
+) -> SimplifiedGraph:
+    """Restore compacted planar corridors forced to cross orthogonal rows or columns."""
+    if not simplified.corridors:
+        return simplified
+
+    from romutil.layout.simplification.warps import direction_to_displacement
+
+    rooms = simplified.graph.rooms
+    g_z = nx.Graph()
+    g_z.add_nodes_from(rooms)
+    g_row = nx.Graph()
+    g_col = nx.Graph()
+
+    dg_x = nx.DiGraph()
+    dg_x.add_nodes_from(rooms)
+    dg_y = nx.DiGraph()
+    dg_y.add_nodes_from(rooms)
+
+    strict_x_edges: list[tuple[int, int]] = []
+    strict_y_edges: list[tuple[int, int]] = []
+
+    h_compacted: list[tuple[int, int, LayoutEdge]] = []
+    v_compacted: list[tuple[int, int, LayoutEdge]] = []
+    seen_h: set[tuple[int, int]] = set()
+    seen_v: set[tuple[int, int]] = set()
+
+    for edge in simplified.graph.edges:
+        if edge.cut or edge.src == edge.dst:
+            continue
+        if edge.src not in rooms or edge.dst not in rooms:
+            continue
+        try:
+            dx, dy, dz = direction_to_displacement(edge.direction)
+        except ValueError:
+            continue
+        if dz != 0:
+            continue
+
+        g_z.add_edge(edge.src, edge.dst)
+
+        if dx > 0:
+            dg_x.add_edge(edge.src, edge.dst)
+            strict_x_edges.append((edge.src, edge.dst))
+        elif dx < 0:
+            dg_x.add_edge(edge.dst, edge.src)
+            strict_x_edges.append((edge.dst, edge.src))
+        elif dy != 0:
+            dg_x.add_edge(edge.src, edge.dst)
+            dg_x.add_edge(edge.dst, edge.src)
+
+        if dy > 0:
+            dg_y.add_edge(edge.src, edge.dst)
+            strict_y_edges.append((edge.src, edge.dst))
+        elif dy < 0:
+            dg_y.add_edge(edge.dst, edge.src)
+            strict_y_edges.append((edge.dst, edge.src))
+        elif dx != 0:
+            dg_y.add_edge(edge.src, edge.dst)
+            dg_y.add_edge(edge.dst, edge.src)
+
+        is_compacted = bool(edge.metadata.get("is_compacted"))
+        pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
+        if dy == 0 and dx != 0:
+            g_row.add_edge(edge.src, edge.dst)
+            if is_compacted and pair not in seen_h:
+                seen_h.add(pair)
+                u_min_x = edge.src if dx > 0 else edge.dst
+                v_max_x = edge.dst if dx > 0 else edge.src
+                h_compacted.append((u_min_x, v_max_x, edge))
+        elif dx == 0 and dy != 0:
+            g_col.add_edge(edge.src, edge.dst)
+            if is_compacted and pair not in seen_v:
+                seen_v.add(pair)
+                u_min_y = edge.src if dy > 0 else edge.dst
+                v_max_y = edge.dst if dy > 0 else edge.src
+                v_compacted.append((u_min_y, v_max_y, edge))
+
+    if not h_compacted and not v_compacted:
+        return simplified
+
+    cond_x = nx.condensation(dg_x)
+    map_x: dict[int, int] = cond_x.graph["mapping"]
+    cond_y = nx.condensation(dg_y)
+    map_y: dict[int, int] = cond_y.graph["mapping"]
+
+    # Residual-warp guard: do not uncompact while strict-axis cycles remain.
+    if any(map_x[u] == map_x[v] for u, v in strict_x_edges):
+        return simplified
+    if any(map_y[u] == map_y[v] for u, v in strict_y_edges):
+        return simplified
+
+    desc_x: dict[int, set[int]] = {s: set(nx.descendants(cond_x, s)) for s in cond_x.nodes()}
+    anc_x: dict[int, set[int]] = {s: set(nx.ancestors(cond_x, s)) for s in cond_x.nodes()}
+    desc_y: dict[int, set[int]] = {s: set(nx.descendants(cond_y, s)) for s in cond_y.nodes()}
+    anc_y: dict[int, set[int]] = {s: set(nx.ancestors(cond_y, s)) for s in cond_y.nodes()}
+
+    def le_x(a: int, b: int) -> bool:
+        sa, sb = map_x[a], map_x[b]
+        return sa == sb or sb in desc_x[sa]
+
+    def le_y(a: int, b: int) -> bool:
+        sa, sb = map_y[a], map_y[b]
+        return sa == sb or sb in desc_y[sa]
+
+    z_comp_of: dict[int, int] = {}
+    for z_idx, z_comp in enumerate(nx.connected_components(g_z)):
+        for node in z_comp:
+            z_comp_of[node] = z_idx
+
+    rows_by_z: dict[int, list[tuple[set[int], list[tuple[int, int, LayoutEdge]]]]] = (
+        collections.defaultdict(list)
+    )
+    for r_comp in nx.connected_components(g_row):
+        if len(r_comp) < 2:
+            continue
+        r_nodes = set(r_comp)
+        r_compacted = [item for item in h_compacted if item[0] in r_nodes and item[1] in r_nodes]
+        r_rep = next(iter(r_nodes))
+        rows_by_z[z_comp_of[r_rep]].append((r_nodes, r_compacted))
+
+    cols_by_z: dict[int, list[tuple[set[int], list[tuple[int, int, LayoutEdge]]]]] = (
+        collections.defaultdict(list)
+    )
+    for c_comp in nx.connected_components(g_col):
+        if len(c_comp) < 2:
+            continue
+        c_nodes = set(c_comp)
+        c_compacted = [item for item in v_compacted if item[0] in c_nodes and item[1] in c_nodes]
+        c_rep = next(iter(c_nodes))
+        cols_by_z[z_comp_of[c_rep]].append((c_nodes, c_compacted))
+
+    to_uncompact: set[tuple[int, int]] = set()
+    for z_idx, rows in rows_by_z.items():
+        cols = cols_by_z.get(z_idx)
+        if not cols:
+            continue
+        for r_nodes, r_compacted in rows:
+            r_rep = next(iter(r_nodes))
+            r_y_scc = map_y[r_rep]
+            r_xs = {map_x[n] for n in r_nodes}
+            r_y_anc = anc_y[r_y_scc]
+            r_y_desc = desc_y[r_y_scc]
+            for c_nodes, c_compacted in cols:
+                if not r_compacted and not c_compacted:
+                    continue
+                if r_nodes & c_nodes:
+                    continue
+                c_rep = next(iter(c_nodes))
+                c_x_scc = map_x[c_rep]
+                c_ys = {map_y[n] for n in c_nodes}
+                if (
+                    bool(r_xs & anc_x[c_x_scc])
+                    and bool(r_xs & desc_x[c_x_scc])
+                    and bool(c_ys & r_y_anc)
+                    and bool(c_ys & r_y_desc)
+                ):
+                    for u, v, e in r_compacted:
+                        if not le_x(v, c_rep) and not le_x(c_rep, u):
+                            to_uncompact.add((min(e.src, e.dst), max(e.src, e.dst)))
+                    for u, v, e in c_compacted:
+                        if not le_y(v, r_rep) and not le_y(r_rep, u):
+                            to_uncompact.add((min(e.src, e.dst), max(e.src, e.dst)))
+
+    if not to_uncompact:
+        return simplified
+
+    selected_corridors: list[CorridorSegment] = []
+    remaining_corridors: list[CorridorSegment] = []
+    for corr in simplified.corridors:
+        corr_pair = (min(corr.start_vnum, corr.end_vnum), max(corr.start_vnum, corr.end_vnum))
+        if corr_pair in to_uncompact:
+            selected_corridors.append(corr)
+        else:
+            remaining_corridors.append(corr)
+
+    if not selected_corridors:
+        return simplified
+
+    selected_pairs = {
+        (min(c.start_vnum, c.end_vnum), max(c.start_vnum, c.end_vnum))
+        for c in selected_corridors
+    }
+    restored_inter = {
+        v for c in selected_corridors for v in c.intermediate_vnums
+    }
+
+    restored_rooms = dict(rooms)
+    for v in restored_inter:
+        if v in original_graph.rooms:
+            restored_rooms[v] = original_graph.rooms[v]
+
+    severed_keys = {
+        (s.src, s.dst, int(s.direction)) for s in simplified.severed_chords
+    }
+    kept_edges = [
+        e
+        for e in simplified.graph.edges
+        if not (
+            bool(e.metadata.get("is_compacted"))
+            and (min(e.src, e.dst), max(e.src, e.dst)) in selected_pairs
+        )
+    ]
+    restored_edges = [
+        orig_e
+        for orig_e in original_graph.edges
+        if (orig_e.src in restored_inter or orig_e.dst in restored_inter)
+        and (orig_e.src, orig_e.dst, int(orig_e.direction)) not in severed_keys
+    ]
+
+    remaining_corridors.sort(key=lambda c: (c.start_vnum, c.end_vnum))
+    updated_graph = LayoutGraph(
+        rooms=restored_rooms,
+        edges=tuple(kept_edges + restored_edges),
+        coord_unit=simplified.graph.coord_unit,
+        virtual_rooms=simplified.graph.virtual_rooms,
+    )
+    return SimplifiedGraph(
+        graph=updated_graph,
+        corridors=tuple(remaining_corridors),
+        severed_chords=simplified.severed_chords,
+    )
+
+
 class HallwayCompactor:
     """Graph simplifier collapsing degree-2 collinear hallways into macro-edges."""
 

@@ -6,6 +6,7 @@ import pytest
 
 from romutil.layout import (
     BoundingBox3D,
+    ChainedSimplifier,
     CorridorSegment,
     GraphSimplifier,
     HallwayCompactor,
@@ -20,9 +21,11 @@ from romutil.layout import (
     TreeBuilder,
     TreeSolution,
     TreeSolver,
+    WarpSeverer,
     expand_corridor_coordinates,
 )
-from romutil.models import AreaHeader, DEFAULT_TERRAIN_SCALES, Exit, Room, TerrainType, UNIFORM_TERRAIN_SCALES
+from romutil.layout.simplification import uncompact_forced_crossing_corridors
+from romutil.models import AreaHeader, DEFAULT_TERRAIN_SCALES, Direction, Exit, Room, TerrainType, UNIFORM_TERRAIN_SCALES
 from romutil.types import (
     Coord3D,
     LayoutOptions,
@@ -652,3 +655,154 @@ class TestHallwayCompactorVirtualRooms:
         assert simplified.corridors == ()
         assert simplified.graph.coord_unit == 2
         assert simplified.graph.virtual_rooms == frozenset({9000})
+
+
+class TestForcedCrossingUncompaction:
+    """Verify uncompact_forced_crossing_corridors and ChainedSimplifier integration."""
+
+    @staticmethod
+    def _bidir_edges(pairs: list[tuple[int, int, Direction]]) -> tuple[LayoutEdge, ...]:
+        edges: list[LayoutEdge] = []
+        for u, v, d in pairs:
+            edges.append(LayoutEdge(src=u, dst=v, direction=int(d), weight=1))
+            edges.append(LayoutEdge(src=v, dst=u, direction=int(d.invert()), weight=1))
+        return tuple(edges)
+
+    def test_chained_simplifier_uncompacts_forced_crossing_leaving_non_straddling_compacted(
+        self,
+    ) -> None:
+        """Forced row-column crossing corridors uncompact while non-straddling segments stay compacted."""
+        # Row R: 1 -E-> [101] -E-> 2 -E-> [30] -E-> 3
+        # Col C: 10 -N-> [11] -N-> 12
+        # Cross constraints force x(1) < x(C) < x(2) < x(3) and y(10) < y(R) < y(12):
+        # - 1 -S-> 40 -E-> 10 puts 1 West of C and 10 South of R
+        # - 10 -S-> 21 -E-> 20 -N-> 2 puts C West of 2
+        # - 2 -N-> 50 -W-> 12 puts 12 North of R
+        # Thus 1<->2 and 10<->12 straddle the crossing, whereas 2<->3 lies strictly East of C.
+        pairs = [
+            (1, 101, Direction.east),
+            (101, 2, Direction.east),
+            (2, 30, Direction.east),
+            (30, 3, Direction.east),
+            (10, 11, Direction.north),
+            (11, 12, Direction.north),
+            (1, 40, Direction.south),
+            (40, 10, Direction.east),
+            (10, 21, Direction.south),
+            (21, 20, Direction.east),
+            (20, 2, Direction.north),
+            (2, 50, Direction.north),
+            (50, 12, Direction.west),
+        ]
+        all_vnums = {1, 2, 3, 10, 11, 12, 20, 21, 30, 40, 50, 101, 900}
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=1, terrain=TerrainType.CITY)
+            for v in all_vnums
+        }
+        lg = LayoutGraph(
+            rooms=rooms,
+            edges=self._bidir_edges(pairs),
+            virtual_rooms=frozenset({900}),
+        )
+
+        opts = LayoutOptions(terrain_scales=DEFAULT_TERRAIN_SCALES)
+        res = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(lg, opts)
+
+        assert res.graph.coord_unit == 2
+        assert res.graph.virtual_rooms == frozenset({900})
+        assert res.severed_chords == ()
+
+        # Crossing segments (1<->[101]<->2 and 10<->[11]<->12) are restored
+        assert 101 in res.graph.rooms
+        assert 11 in res.graph.rooms
+        active_pairs = {(e.src, e.dst) for e in res.graph.edges if not e.cut}
+        assert (1, 101) in active_pairs and (101, 2) in active_pairs
+        assert (10, 11) in active_pairs and (11, 12) in active_pairs
+        assert not any(
+            e.metadata.get("is_compacted") and {e.src, e.dst} in ({1, 2}, {10, 12})
+            for e in res.graph.edges
+        )
+
+        # Non-straddling segment (2<->[30]<->3) remains compacted
+        assert 30 not in res.graph.rooms
+        assert len(res.corridors) == 1
+        assert res.corridors[0].start_vnum == 2
+        assert res.corridors[0].end_vnum == 3
+        assert res.corridors[0].intermediate_vnums == (30,)
+
+    def test_uncompact_forced_crossing_noop_on_non_crossing_and_empty_corridors(self) -> None:
+        """Planar graphs without forced crossings or without compacted corridors return unchanged."""
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (1, 2, 3, 4, 5)
+        }
+        # Horizontal compacted corridor 1 <-> [2] <-> 3, plus parallel column 4 <-> 5 to the North
+        lg = LayoutGraph(
+            rooms=rooms,
+            edges=self._bidir_edges(
+                [
+                    (1, 2, Direction.east),
+                    (2, 3, Direction.east),
+                    (3, 4, Direction.north),
+                    (4, 5, Direction.north),
+                ]
+            ),
+        )
+        compacted = HallwayCompactor().simplify(lg, LayoutOptions())
+        assert len(compacted.corridors) == 2
+        assert uncompact_forced_crossing_corridors(lg, compacted) is compacted
+
+        # Empty corridors early exit
+        plain = SimplifiedGraph(graph=lg)
+        assert uncompact_forced_crossing_corridors(lg, plain) is plain
+
+    def test_uncompact_forced_crossing_residual_warp_guard_noop(self) -> None:
+        """Residual strict-axis SCC cycle aborts uncompaction and returns simplified unchanged."""
+        # Construct a synthetic SimplifiedGraph with a crossing row and column PLUS a strict-X warp cycle
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (1, 2, 10, 12, 20, 21, 40, 50)
+        }
+        corr = CorridorSegment(
+            start_vnum=1,
+            end_vnum=2,
+            direction=int(Direction.east),
+            intermediate_vnums=(101,),
+        )
+        edges = list(
+            self._bidir_edges(
+                [
+                    (10, 12, Direction.north),
+                    (1, 40, Direction.south),
+                    (40, 10, Direction.east),
+                    (10, 21, Direction.south),
+                    (21, 20, Direction.east),
+                    (20, 2, Direction.north),
+                    (2, 50, Direction.north),
+                    (50, 12, Direction.west),
+                ]
+            )
+        )
+        # Compacted crossing horizontal corridor 1 -> 2 plus a strict-X warp edge 2 -E-> 1
+        edges.append(
+            LayoutEdge(
+                src=1,
+                dst=2,
+                direction=int(Direction.east),
+                weight=2,
+                metadata={"corridor": corr, "is_corridor": True, "is_compacted": True},
+            )
+        )
+        edges.append(LayoutEdge(src=2, dst=1, direction=int(Direction.east), weight=1))
+
+        orig_rooms = {
+            **rooms,
+            101: Room(vnum=101, name="R101", description="", sector=0, terrain=TerrainType.INSIDE),
+        }
+        orig_graph = LayoutGraph(rooms=orig_rooms, edges=tuple(edges))
+        simp = SimplifiedGraph(
+            graph=LayoutGraph(rooms=rooms, edges=tuple(edges)),
+            corridors=(corr,),
+        )
+
+        assert uncompact_forced_crossing_corridors(orig_graph, simp) is simp

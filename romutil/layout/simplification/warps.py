@@ -16,6 +16,7 @@ from romutil.layout.ir import (
     SimplifiedGraph,
 )
 from romutil.layout.protocols import GraphSimplifier
+from romutil.layout.simplification.hallways import uncompact_forced_crossing_corridors
 from romutil.models import Direction
 from romutil.types import LayoutOptions
 
@@ -649,8 +650,11 @@ class ChainedSimplifier:
             all_corridors.extend(simplified.corridors)
             all_severed.extend(simplified.severed_chords)
 
-        return SimplifiedGraph(
-            graph=current_graph,
-            corridors=tuple(all_corridors),
-            severed_chords=tuple(all_severed),
+        return uncompact_forced_crossing_corridors(
+            graph,
+            SimplifiedGraph(
+                graph=current_graph,
+                corridors=tuple(all_corridors),
+                severed_chords=tuple(all_severed),
+            ),
         )
