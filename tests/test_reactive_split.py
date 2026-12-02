@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -36,6 +37,7 @@ from romutil.layout.milp.inventory import (
     ChildChildAlignment,
     ClusterInventory,
     GatewayCutHandler,
+    InterChildBridgeHandler,
     get_child_contract_interface_rooms,
     inventory_cluster,
 )
@@ -1257,3 +1259,224 @@ class TestDiagnosticsAndHybridTriggers:
         # Both gateway connections to parent poles must have zero transverse shear
         assert c[10].y == c[1].y and c[10].z == c[1].z and c[10].x > c[1].x
         assert c[2].x == c[12].x and c[2].z == c[12].z and c[2].y > c[12].y
+
+    def test_sibling_reactive_split_bridge_external_port_not_hijacked(self) -> None:
+        """Sibling reactive-split BridgeCut pieces must not hijack gateway or inter-child edges via external port_coordinates."""
+        graph = LayoutGraph(
+            rooms={v: _room(v) for v in (9510, 9535, 9586)},
+            edges=_bidir_edges(
+                [
+                    (9510, 9535, Direction.south, 1),
+                    (9535, 9586, Direction.south, 1),
+                ]
+            ),
+        )
+        # List rs_S (external anchor 9535) before rs_T (owns 9535, external anchor 9510)
+        rs_s = SolveTreeNode(
+            node_id="rs_S",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({9586}),
+            children=(),
+            metadata={
+                **_bridge_meta(9535, 9586, Direction.south),
+                "reactive_split_origin": "orig",
+            },
+        )
+        rs_t = SolveTreeNode(
+            node_id="rs_T",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({9535}),
+            children=(),
+            metadata={
+                **_bridge_meta(9510, 9535, Direction.south),
+                "reactive_split_origin": "orig",
+            },
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({9510}),
+            children=(rs_s, rs_t),
+            metadata={},
+        )
+        sols = {
+            "rs_S": _node_sol("rs_S", {9586: Coord3D(0, 0, 0)}, {9535: Coord3D(0, 1, 0)}),
+            "rs_T": _node_sol("rs_T", {9535: Coord3D(0, 0, 0)}, {9510: Coord3D(0, 1, 0)}),
+        }
+
+        inv = inventory_cluster(node=parent, child_solutions=sols, graph=graph, options=LayoutOptions())
+        edge_ids = {ae.edge_id for ae in inv.active_edges}
+        assert "gw_rs_T_9510_9535" in edge_ids
+        assert "gw_rs_S_9510_9535" not in edge_ids
+
+        ccb_edges = [ae for ae in inv.active_edges if ae.edge_id == "ccb_rs_T_rs_S_9535_9586"]
+        assert len(ccb_edges) == 1
+        assert ccb_edges[0].allow_transverse_slack is False
+
+    def test_external_ports_excluded_while_descendant_rooms_owned_and_corridors_ignored(self) -> None:
+        """External boundary_ports/port_coordinates are excluded across handlers while composite descendants stay owned."""
+        graph = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 10, 11, 20, 30)},
+            edges=_bidir_edges(
+                [
+                    (1, 11, Direction.east, 1),
+                    (1, 20, Direction.north, 1),
+                    (11, 20, Direction.east, 1),
+                    (20, 30, Direction.east, 1),
+                ]
+            ),
+        )
+
+        # 1. GatewayCutHandler.process_articulation_points
+        desc_ap = SolveTreeNode(
+            node_id="desc_ap",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({11}),
+        )
+        comp_ap = SolveTreeNode(
+            node_id="comp_ap",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10}),
+            children=(desc_ap,),
+            metadata={**_ap_meta(1), "boundary_ports": (11, 20)},
+        )
+        sol_comp_ap = NodeSolution(
+            node_id="comp_ap",
+            local_coordinates={10: Coord3D(0, 0, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 20: Coord3D(0, 1, 0)},
+            metadata={
+                "all_room_coordinates": {
+                    10: Coord3D(0, 0, 0),
+                    11: Coord3D(1, 0, 0),
+                    "corridor_10_11_1": Coord3D(0, 0, 0),  # type: ignore[dict-item]
+                },
+                "port_coordinates": {1: Coord3D(-1, 0, 0), 20: Coord3D(0, 1, 0)},
+            },
+        )
+        parent_ap = SolveTreeNode(
+            node_id="parent_ap",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(comp_ap,),
+        )
+        gw_ap = GatewayCutHandler(
+            node=parent_ap,
+            child_solutions={"comp_ap": sol_comp_ap},
+            graph=graph,
+            all_local_rooms=frozenset({1}),
+        )
+        art_edges, _, _, _ = gw_ap.process_articulation_points(aligned_children=set())
+        art_ids = {ae.edge_id for ae in art_edges}
+        assert "gw_comp_ap_1_11" in art_ids
+        assert "gw_comp_ap_1_20" not in art_ids
+
+        # 2. GatewayCutHandler._process_severed_gateway_edges
+        comp_sev = SolveTreeNode(
+            node_id="comp_sev",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10}),
+            children=(desc_ap,),
+            metadata={
+                "boundary_ports": (11, 20),
+                "severed_bridge_edges": ((1, 11), (1, 20)),
+            },
+        )
+        parent_sev = SolveTreeNode(
+            node_id="parent_sev",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(comp_sev,),
+            metadata={"severed_bridge_edges": ((1, 11), (1, 20))},
+        )
+        gw_sev = GatewayCutHandler(
+            node=parent_sev,
+            child_solutions={"comp_sev": sol_comp_ap},
+            graph=graph,
+            all_local_rooms=frozenset({1}),
+        )
+        sev_edges, _, _ = gw_sev._process_severed_gateway_edges()
+        sev_ids = {ae.edge_id for ae in sev_edges}
+        assert "gw_comp_sev_1_11" in sev_ids
+        assert "gw_comp_sev_1_20" not in sev_ids
+
+        # 3. InterChildBridgeHandler.process (comp_ap listed first with external port 20)
+        child_20 = SolveTreeNode(
+            node_id="c20",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({20}),
+            metadata={"boundary_ports": (11,)},
+        )
+        sol_20 = _node_sol(
+            "c20",
+            {20: Coord3D(0, 0, 0)},
+            {11: Coord3D(-1, 0, 0)},
+            all_coords={20: Coord3D(0, 0, 0), "corridor_20_30_1": Coord3D(1, 0, 0)},  # type: ignore[dict-item]
+        )
+        child_30 = SolveTreeNode(
+            node_id="c30",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({30}),
+        )
+        sol_30 = _node_sol("c30", {30: Coord3D(0, 0, 0)})
+        parent_icb = SolveTreeNode(
+            node_id="parent_icb",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(comp_ap, child_20, child_30),
+        )
+        icb = InterChildBridgeHandler(
+            node=parent_icb,
+            child_solutions={"comp_ap": sol_comp_ap, "c20": sol_20, "c30": sol_30},
+            graph=graph,
+            all_local_rooms=frozenset({1}),
+        )
+        icb_res = icb.process(aligned_children={"comp_ap"}, equated_children=set())
+        icb_ids = {ae.edge_id for ae in icb_res.active_edges}
+        assert "ccb_comp_ap_c20_11_20" in icb_ids
+        assert "ccb_c20_c30_20_30" in icb_ids
+        assert "ccb_comp_ap_c30_20_30" not in icb_ids
+
+        # 4. Legacy MagicMock child with cut_contract=None and metadata poles/anchor_vnum
+        mock_poles = MagicMock(spec=SolveTreeNode)
+        mock_poles.node_id = "mock_poles"
+        mock_poles.cut_contract = None
+        mock_poles.cut_type = CutType.SPLIT_PAIR
+        mock_poles.metadata = {"poles": ("11", "99")}
+        mock_poles.rooms = frozenset({10})
+        mock_poles.children = ()
+        sol_mock_poles = _node_sol("mock_poles", {10: Coord3D(0, 0, 0), 11: Coord3D(1, 0, 0)})
+        parent_mock_poles = SolveTreeNode(
+            node_id="parent_mock_poles",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(mock_poles, child_20),
+        )
+        icb_poles_res = InterChildBridgeHandler(
+            node=parent_mock_poles,
+            child_solutions={"mock_poles": sol_mock_poles, "c20": sol_20},
+            graph=graph,
+            all_local_rooms=frozenset({1}),
+        ).process(aligned_children={"mock_poles"}, equated_children=set())
+        assert icb_poles_res.active_edges == ()
+
+        mock_anc = MagicMock(spec=SolveTreeNode)
+        mock_anc.node_id = "mock_anc"
+        mock_anc.cut_contract = None
+        mock_anc.cut_type = CutType.ARTICULATION_POINT
+        mock_anc.metadata = {"anchor_vnum": "20"}
+        mock_anc.rooms = frozenset({10})
+        mock_anc.children = ()
+        sol_mock_anc = _node_sol("mock_anc", {10: Coord3D(0, 0, 0)}, {20: Coord3D(1, 0, 0)})
+        parent_mock_anc = SolveTreeNode(
+            node_id="parent_mock_anc",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(mock_anc, child_30),
+        )
+        icb_anc_res = InterChildBridgeHandler(
+            node=parent_mock_anc,
+            child_solutions={"mock_anc": sol_mock_anc, "c30": sol_30},
+            graph=graph,
+            all_local_rooms=frozenset({1}),
+        ).process(aligned_children={"mock_anc"}, equated_children=set())
+        assert icb_anc_res.active_edges == ()

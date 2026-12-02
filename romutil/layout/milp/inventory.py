@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
+from typing import Collection, Mapping, Sequence
 
 from romutil.layout.geometry import BoundingBox3D, decompose_into_orthogonal_sub_boxes
 from romutil.layout.ir import (
@@ -65,6 +65,85 @@ def get_all_child_coordinates(c_sol: NodeSolution) -> Mapping[int, Coord3D]:
     if "all_room_coordinates" in c_sol.metadata:
         coords.update(c_sol.metadata["all_room_coordinates"])
     return coords
+
+
+def _get_child_owned_rooms(child: SolveTreeNode, c_sol: NodeSolution) -> set[int]:
+    """Return integer room IDs owned by a child or its descendants."""
+    local_coords = getattr(c_sol, "local_coordinates", None)
+    owned_rooms: set[int] = (
+        {r for r in local_coords if isinstance(r, int)}
+        if isinstance(local_coords, Mapping)
+        else set()
+    )
+    meta = getattr(c_sol, "metadata", None)
+    all_room_coords = (
+        meta.get("all_room_coordinates", {}) if meta is not None and hasattr(meta, "get") else {}
+    )
+    if isinstance(all_room_coords, Mapping):
+        owned_rooms.update(r for r in all_room_coords if isinstance(r, int))
+
+    stack: list[SolveTreeNode] = [child]
+    visited: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        cur_id = id(cur)
+        if cur_id in visited:
+            continue
+        visited.add(cur_id)
+        cur_rooms = getattr(cur, "rooms", None)
+        if isinstance(cur_rooms, (set, frozenset, tuple, list)):
+            owned_rooms.update(r for r in cur_rooms if isinstance(r, int))
+        cur_children = getattr(cur, "children", None)
+        if isinstance(cur_children, (tuple, list, set, frozenset)):
+            stack.extend(cur_children)
+
+    return owned_rooms
+
+
+def _get_child_external_ports(
+    child: SolveTreeNode,
+    c_sol: NodeSolution,
+    *,
+    all_child_owned_rooms: Collection[int] | None = None,
+) -> set[int]:
+    """Return non-owned external boundary ports referenced by a child or its solution."""
+    owned_rooms = _get_child_owned_rooms(child, c_sol)
+
+    contract_external: set[int] = set()
+    contract = getattr(child, "cut_contract", None)
+    if isinstance(contract, SplitPairCut):
+        poles = getattr(contract, "poles", None)
+        if isinstance(poles, (tuple, list)):
+            contract_external.update(int(p) for p in poles if isinstance(p, (int, str)))
+    elif isinstance(contract, (ArticulationPointCut, BridgeCut)):
+        anc = getattr(contract, "anchor_vnum", None)
+        if isinstance(anc, (int, str)) and int(anc) not in owned_rooms:
+            contract_external.add(int(anc))
+    elif contract is None:
+        child_meta = getattr(child, "metadata", None)
+        if isinstance(child_meta, Mapping):
+            raw_poles = child_meta.get("poles")
+            if isinstance(raw_poles, (tuple, list)) and len(raw_poles) == 2:
+                for p in raw_poles:
+                    if isinstance(p, (int, str)):
+                        contract_external.add(int(p))
+            raw_anc = child_meta.get("anchor_vnum")
+            if isinstance(raw_anc, (int, str)) and int(raw_anc) not in owned_rooms:
+                contract_external.add(int(raw_anc))
+
+    ports: set[int] = set(get_child_boundary_ports(child))
+    port_coords = getattr(c_sol, "port_coordinates", None)
+    if isinstance(port_coords, Mapping) and port_coords:
+        ports.update(p for p in port_coords if isinstance(p, int))
+    meta = getattr(c_sol, "metadata", None)
+    meta_ports = meta.get("port_coordinates", {}) if meta is not None and hasattr(meta, "get") else {}
+    if isinstance(meta_ports, Mapping):
+        ports.update(p for p in meta_ports if isinstance(p, int))
+
+    non_owned_ports = ports - owned_rooms
+    if all_child_owned_rooms is None:
+        return non_owned_ports | contract_external
+    return contract_external | (non_owned_ports & set(all_child_owned_rooms))
 
 
 @dataclass(frozen=True)
@@ -878,7 +957,12 @@ class GatewayCutHandler:
                     ports.add(int(raw_a))
 
             c_all_coords = get_all_child_coordinates(c_sol)
-            child_rooms = {r for r in c_all_coords if r not in self.room_set}
+            ext_ports = _get_child_external_ports(child, c_sol)
+            child_rooms = {
+                r
+                for r in c_all_coords
+                if isinstance(r, int) and r not in self.room_set and r not in ext_ports
+            }
 
             for a in sorted(ports):
                 if a in self.room_set:
@@ -992,7 +1076,12 @@ class GatewayCutHandler:
             if not c_sol:
                 continue
             c_all_coords = get_all_child_coordinates(c_sol)
-            child_rooms = {r for r in c_all_coords if r not in self.room_set}
+            ext_ports = _get_child_external_ports(child, c_sol)
+            child_rooms = {
+                r
+                for r in c_all_coords
+                if isinstance(r, int) and r not in self.room_set and r not in ext_ports
+            }
 
             contract = child.cut_contract
             if isinstance(contract, BridgeCut):
@@ -1115,18 +1204,11 @@ class GatewayCutHandler:
             if not c_sol:
                 continue
             c_all_coords = get_all_child_coordinates(c_sol)
-            ext_anchors: set[int] = set()
-            contract = child.cut_contract
-            if isinstance(contract, SplitPairCut):
-                ext_anchors.update(contract.poles)
-            elif isinstance(contract, (ArticulationPointCut, BridgeCut)):
-                anc = getattr(contract, "anchor_vnum", None)
-                if anc is not None and anc not in c_sol.local_coordinates:
-                    ext_anchors.add(int(anc))
+            ext_ports = _get_child_external_ports(child, c_sol)
             child_owned[child.node_id] = {
                 r
                 for r in c_all_coords
-                if r not in self.room_set and r not in ext_anchors
+                if isinstance(r, int) and r not in self.room_set and r not in ext_ports
             }
 
         for edge in self.graph.edges:
@@ -1273,6 +1355,12 @@ class InterChildBridgeHandler:
 
         # Build map of available interface coordinates for each child (excluding parent and external port rooms)
         parent_rooms = set(self.all_local_rooms)
+        all_child_owned_rooms: set[int] = set()
+        for child in self.children:
+            c_sol = self.child_solutions.get(child.node_id)
+            if c_sol:
+                all_child_owned_rooms.update(_get_child_owned_rooms(child, c_sol))
+
         child_coords: dict[str, dict[int, Coord3D]] = {}
         for child in self.children:
             cid = child.node_id
@@ -1280,16 +1368,13 @@ class InterChildBridgeHandler:
             if not c_sol:
                 continue
             coords: Mapping[int, Coord3D] = get_all_child_coordinates(c_sol)
-            ext_anchors: set[int] = set()
-            contract = child.cut_contract
-            if isinstance(contract, (ArticulationPointCut, BridgeCut)):
-                anc = getattr(contract, "anchor_vnum", None)
-                if anc is not None and anc not in c_sol.local_coordinates:
-                    ext_anchors.add(int(anc))
+            ext_ports = _get_child_external_ports(
+                child, c_sol, all_child_owned_rooms=all_child_owned_rooms
+            )
             child_coords[cid] = {
                 r: pt
                 for r, pt in coords.items()
-                if r not in parent_rooms and r not in ext_anchors
+                if isinstance(r, int) and r not in parent_rooms and r not in ext_ports
             }
 
         # 1. 1-cut BridgeCut contracts between sibling children

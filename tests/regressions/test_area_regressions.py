@@ -265,3 +265,11 @@ class TestNewThalosRegression:
         assert_axis_aligned_exits(layout, graph, [(9531, 9668), (9673, 9678)])
         assert coords[9668].x > coords[9531].x
         assert coords[9678].x < coords[9673].x
+
+        # Invariant 4: Ishtar River (9586 <-> 9585 -> 9584) and Boat Ramp (9535 -> 9543 -> 9586)
+        # align cleanly with zero planar shear south of the Southern Gate (9511)
+        assert_axis_aligned_exits(
+            layout, graph, [(9586, 9585), (9585, 9584), (9535, 9543), (9543, 9586)]
+        )
+        assert coords[9585].x > coords[9586].x
+        assert coords[9586].y < coords[9511].y
