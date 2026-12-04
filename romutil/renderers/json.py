@@ -40,6 +40,22 @@ def _serialize_flags(val: Any) -> Any:
     return str(val)
 
 
+def _build_level_entry(
+    min_level: int | None,
+    max_level: int | None,
+    label: str | None,
+) -> dict[str, Any]:
+    """Build a compact level range dictionary omitting None fields."""
+    entry: dict[str, Any] = {}
+    if min_level is not None:
+        entry["min_level"] = int(min_level)
+    if max_level is not None:
+        entry["max_level"] = int(max_level)
+    if label is not None:
+        entry["label"] = str(label)
+    return entry
+
+
 def build_area_json(
     graph: WorldGraph,
     layout: SolvedLayout,
@@ -60,12 +76,18 @@ def build_area_json(
     if resolved_bounds is None and isinstance(options, dict):
         resolved_bounds = options.get("bounds")
 
-    # Determine area name and filename
+    # Determine area name, filename, and level range metadata
     area_name = ""
     area_file = ""
+    area_min_level: int | None = None
+    area_max_level: int | None = None
+    area_level_label: str | None = None
     if graph.header:
         area_name = graph.header.name
         area_file = graph.header.filename
+        area_min_level = getattr(graph.header, "min_level", None)
+        area_max_level = getattr(graph.header, "max_level", None)
+        area_level_label = getattr(graph.header, "level_range_label", None)
 
     # Calculate bounding box from layout coordinates
     if resolved_bounds is not None:
@@ -184,6 +206,7 @@ def build_area_json(
     room_scales = getattr(layout, "room_scales", {}) or {}
 
     rooms_data = []
+    area_levels: dict[str, dict[str, Any]] = {}
     for r in sorted_rooms:
         vnum = int(r.vnum)
         coord = layout.coordinates.get(vnum)
@@ -290,6 +313,28 @@ def build_area_json(
         if r_file is not None:
             room_dict["area_file"] = str(r_file)
 
+        r_min_lvl = getattr(r, "area_min_level", None)
+        r_max_lvl = getattr(r, "area_max_level", None)
+        r_lvl_label = getattr(r, "area_level_label", None)
+        if r_min_lvl is None and r_max_lvl is None and r_lvl_label is None:
+            r_min_lvl = area_min_level
+            r_max_lvl = area_max_level
+            r_lvl_label = area_level_label
+
+        if r_min_lvl is not None:
+            room_dict["area_min_level"] = int(r_min_lvl)
+        if r_max_lvl is not None:
+            room_dict["area_max_level"] = int(r_max_lvl)
+        if r_lvl_label is not None:
+            room_dict["area_level_label"] = str(r_lvl_label)
+
+        if r_area is not None and (
+            r_min_lvl is not None or r_max_lvl is not None or r_lvl_label is not None
+        ):
+            a_key = str(r_area)
+            if a_key not in area_levels:
+                area_levels[a_key] = _build_level_entry(r_min_lvl, r_max_lvl, r_lvl_label)
+
         rooms_data.append(room_dict)
 
     # Build top-level mobiles dictionary
@@ -367,16 +412,34 @@ def build_area_json(
                     "equipment": mob_equipment.get(item["vnum"], []),
                 }
 
-    return {
-        "area": {
-            "name": area_name,
-            "file": area_file,
-        },
+    if not area_levels and area_name and (
+        area_min_level is not None or area_max_level is not None or area_level_label is not None
+    ):
+        area_levels[str(area_name)] = _build_level_entry(
+            area_min_level, area_max_level, area_level_label
+        )
+
+    area_dict: dict[str, Any] = {
+        "name": area_name,
+        "file": area_file,
+    }
+    if area_min_level is not None:
+        area_dict["min_level"] = int(area_min_level)
+    if area_max_level is not None:
+        area_dict["max_level"] = int(area_max_level)
+    if area_level_label is not None:
+        area_dict["level_range_label"] = str(area_level_label)
+
+    payload: dict[str, Any] = {
+        "area": area_dict,
         "coord_unit": coord_unit,
         "bounds": computed_bounds,
         "rooms": rooms_data,
         "mobiles": mobiles_data,
     }
+    if area_levels:
+        payload["area_levels"] = area_levels
+    return payload
 
 
 def export_json(data: Dict[str, Any], filepath: Union[str, Path], indent: int = 2) -> Path:

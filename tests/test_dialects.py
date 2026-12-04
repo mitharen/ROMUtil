@@ -1337,3 +1337,239 @@ S
         assert '"terrain_type": "air"' in html
         assert '"terrain_type": "underwater"' in html
         assert '"terrain_type": "lava"' in html
+
+
+class TestAreaLevelRangeExtraction:
+    """Validate multi-dialect area level range parsing, propagation, and merge preservation."""
+
+    @pytest.mark.parametrize(
+        "raw_text,expected",
+        [
+            ("{ 5 20} Mahatma Arachnos", (5, 20, "5-20")),
+            ("{ 1  5} Hatchet Mud School", (1, 5, "1-5")),
+            ("{ 5-50} Generic Olympus", (5, 50, "5-50")),
+            ("{ 5 - 50 } Generic Olympus", (5, 50, "5-50")),
+            ("{10..30} Explorer", (10, 30, "10-30")),
+            ("{ 30 10 } Reversed", (10, 30, "10-30")),
+            ("{ 0 10 } Newbie", (0, 10, "0-10")),
+            ("{ 50 } High Keep", (50, 50, "50")),
+            ("{ All } Diku Midgaard", (None, None, "All")),
+            ("{all} Common", (None, None, "All")),
+            ("@@W{ 10 30 } Kline Citadel of Ack@@N", (10, 30, "10-30")),
+            ("{None } Immortals", (None, None, None)),
+            ("{}", (None, None, None)),
+            ("{ -5 10 }", (None, None, None)),
+            ("{ abc }", (None, None, None)),
+            ("No braces 5 20", (None, None, None)),
+            ("", (None, None, None)),
+            (None, (None, None, None)),
+        ],
+    )
+    def test_parse_area_level_range_variants(self, raw_text, expected):
+        from romutil.models import parse_area_level_range
+        from romutil.parser import _extract_dialect_area_level_range
+
+        assert parse_area_level_range(raw_text) == expected
+        assert _extract_dialect_area_level_range("") == (None, None, None)
+
+    def test_dialect_parsers_extract_area_level_ranges_without_altering_builder(self):
+        # 1. ROM 2.4 baseline fixture
+        rom_area = Parser().parse((FIXTURES_DIR / "rom24.are").read_text(encoding="utf-8"))
+        assert rom_area.header is not None
+        assert rom_area.header.builder == "{ 5 20 } Alander ROM Bastion"
+        assert rom_area.header.min_level == 5
+        assert rom_area.header.max_level == 20
+        assert rom_area.header.level_range_label == "5-20"
+        assert all(
+            r.area_min_level == 5 and r.area_max_level == 20 and r.area_level_label == "5-20"
+            for r in rom_area.rooms
+        )
+
+        # 2. QuickMUD real areas: { All }, { 1  5}, { 5 50}
+        areas_dir = Path(__file__).parent / "fixtures" / "areas"
+        midgaard = Parser().parse((areas_dir / "midgaard.are").read_text(encoding="latin-1"))
+        assert midgaard.header is not None
+        assert midgaard.header.min_level is None
+        assert midgaard.header.max_level is None
+        assert midgaard.header.level_range_label == "All"
+        assert all(
+            r.area_min_level is None and r.area_max_level is None and r.area_level_label == "All"
+            for r in midgaard.rooms
+        )
+
+        school = Parser().parse((areas_dir / "school.are").read_text(encoding="latin-1"))
+        assert school.header is not None
+        assert (school.header.min_level, school.header.max_level, school.header.level_range_label) == (1, 5, "1-5")
+
+        # 3. Merc 2.1/2.2 inline and single-line #AREA headers
+        merc_area = Parser().parse((FIXTURES_DIR / "merc22.are").read_text(encoding="utf-8"))
+        assert merc_area.header is not None
+        assert merc_area.header.builder == "Kahn"
+        assert (merc_area.header.min_level, merc_area.header.max_level, merc_area.header.level_range_label) == (1, 15, "1-15")
+
+        merc_single_line = """#AREA
+{ 10-25 } Author Single Line~
+#ROOMS
+#10
+Gate~
+Desc~
+0 0 1
+S
+#0
+#$
+"""
+        merc_sl_area = Parser().parse(merc_single_line)
+        assert merc_sl_area.header is not None
+        assert merc_sl_area.header.builder == "Author"
+        assert (merc_sl_area.header.min_level, merc_sl_area.header.max_level, merc_sl_area.header.level_range_label) == (10, 25, "10-25")
+
+        # 4. SMAUG #RANGES and SmaugFUSS Ranges
+        smaug_area = Parser().parse((FIXTURES_DIR / "smaug.are").read_text(encoding="utf-8"))
+        assert smaug_area.header is not None
+        assert smaug_area.header.builder == "Altrag"
+        assert (smaug_area.header.min_level, smaug_area.header.max_level, smaug_area.header.level_range_label) == (1, 50, "1-50")
+
+        smaug_unset_ranges = """#AREA Unset Ranges~
+#AUTHOR Altrag~
+#RANGES 0 0 0 0
+#ROOMDATA
+#50
+Hall~
+Desc~
+0 0 0
+S
+#0
+#$
+"""
+        smaug_unset = Parser().parse(smaug_unset_ranges)
+        assert smaug_unset.header is not None
+        assert (smaug_unset.header.min_level, smaug_unset.header.max_level, smaug_unset.header.level_range_label) == (None, None, None)
+
+        # 5. Envy #AREADATA with Credits and Ranges
+        envy_credits = """#AREADATA
+Name Envy Credits~
+Author Kahn~
+Credits { 12 24 } Kahn~
+VNUMs 300 305
+End
+#ROOMDATA
+#300
+Chamber~
+Desc~
+0 0 1
+S
+#0
+#$
+"""
+        envy_c_area = Parser().parse(envy_credits)
+        assert envy_c_area.header is not None
+        assert (envy_c_area.header.min_level, envy_c_area.header.max_level, envy_c_area.header.level_range_label) == (12, 24, "12-24")
+
+        envy_ranges = """#AREADATA
+Name Envy Ranges~
+Author Kahn~
+VNUMs 300 305
+Ranges 15 30
+End
+#ROOMDATA
+#300
+Chamber~
+Desc~
+0 0 1
+S
+#0
+#$
+"""
+        envy_r_area = Parser().parse(envy_ranges)
+        assert envy_r_area.header is not None
+        assert (envy_r_area.header.min_level, envy_r_area.header.max_level, envy_r_area.header.level_range_label) == (15, 30, "15-30")
+
+        # 6. ACK!MUD I tag and L fallback with @@ colour tokens
+        ack_area = Parser().parse((FIXTURES_DIR / "ackmud.are").read_text(encoding="utf-8"))
+        assert ack_area.header is not None
+        assert ack_area.header.builder == "Kline"
+        assert (ack_area.header.min_level, ack_area.header.max_level, ack_area.header.level_range_label) == (10, 30, "10-30")
+
+        ack_l_fallback = """#AREA
+Q 1
+K Goblin Cave~
+L @@W{ 5 15 } Caves@@N~
+I 0 0
+V 7000 7050
+#ROOMS
+#7000
+Cave Mouth~
+Desc~
+0 0 1
+S
+#0
+#$
+"""
+        ack_l_area = Parser().parse(ack_l_fallback)
+        assert ack_l_area.header is not None
+        assert ack_l_area.header.builder == "{ 5 15 } Caves"
+        assert (ack_l_area.header.min_level, ack_l_area.header.max_level, ack_l_area.header.level_range_label) == (5, 15, "5-15")
+
+        # 7. ROM {None } leaves level range None
+        rom_none = """#AREA
+none.are~
+Immortal Zone~
+{None } Admin Immortal Zone~
+1 5
+#ROOMS
+#1
+Sanctum~
+Desc~
+0 0 0
+S
+#0
+#$
+"""
+        none_area = Parser().parse(rom_none)
+        assert none_area.header is not None
+        assert (none_area.header.min_level, none_area.header.max_level, none_area.header.level_range_label) == (None, None, None)
+
+    def test_merge_areas_and_world_graph_preserve_area_levels(self):
+        areas_dir = Path(__file__).parent / "fixtures" / "areas"
+        midgaard = Parser().parse((areas_dir / "midgaard.are").read_text(encoding="latin-1"))
+        rom_area = Parser().parse((FIXTURES_DIR / "rom24.are").read_text(encoding="utf-8"))
+        envy_unrated = Parser().parse((FIXTURES_DIR / "envy20.are").read_text(encoding="utf-8"))
+
+        # Manual AreaData whose Room lacks explicit level fields inherits from AreaHeader in merge_areas
+        manual_hdr = AreaHeader(
+            filename="manual.are",
+            name="Manual Keep",
+            builder="Tester",
+            vnum_min=990,
+            vnum_max=990,
+            min_level=35,
+            max_level=50,
+            level_range_label="35-50",
+        )
+        manual_area = AreaData(
+            header=manual_hdr,
+            rooms=(Room(vnum=990, name="Keep Gate", description="Gate"),),
+        )
+
+        merged = merge_areas([midgaard, rom_area, envy_unrated, manual_area], title="Composite Realms")
+        graph = WorldGraph.from_area_data(merged)
+
+        # Midgaard keeps "All" without borrowing numeric bounds from other areas
+        assert graph.rooms[3001].area_min_level is None
+        assert graph.rooms[3001].area_max_level is None
+        assert graph.rooms[3001].area_level_label == "All"
+
+        # ROM keeps 5-20
+        assert graph.rooms[100].area_min_level == 5
+        assert graph.rooms[100].area_max_level == 20
+        assert graph.rooms[100].area_level_label == "5-20"
+
+        # Unrated Envy keeps None
+        assert graph.rooms[300].area_min_level is None
+        assert graph.rooms[300].area_max_level is None
+        assert graph.rooms[300].area_level_label is None
+
+        # Manual area inherits from its AreaHeader
+        assert graph.rooms[990].area_min_level == 35
+        assert graph.rooms[990].area_max_level == 50
+        assert graph.rooms[990].area_level_label == "35-50"

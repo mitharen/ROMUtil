@@ -440,6 +440,12 @@
       filter: drop-shadow(0 0 10px #38bdf8) !important;
     }
 
+    .room-group.level-highlighted .room-box {
+      stroke: #38bdf8 !important;
+      stroke-width: 3.5px !important;
+      filter: drop-shadow(0 0 10px #38bdf8) !important;
+    }
+
     .legend-item {
       display: flex;
       align-items: center;
@@ -1138,7 +1144,8 @@
 
       #search-input,
       #pf-start,
-      #pf-dst {
+      #pf-dst,
+      #level-filter-input {
         font-size: 16px;
       }
 
@@ -1272,6 +1279,7 @@
             <button type="button" class="color-pill active" id="btn-color-floor" data-color-mode="floor" aria-pressed="true" title="Color rooms by elevation floor (Z)">Floor</button>
             <button type="button" class="color-pill" id="btn-color-mode" data-color-mode="zone" aria-pressed="false" title="Color rooms by zone / area" style="display: none;">Zone</button>
             <button type="button" class="color-pill" id="btn-color-terrain" data-color-mode="terrain" aria-pressed="false" title="Color rooms by terrain / sector type">Terrain</button>
+            <button type="button" class="color-pill" id="btn-color-level" data-color-mode="level" aria-pressed="false" title="Color rooms by suggested area level range" style="display: none;">Level</button>
           </div>
         </div>
         <button id="btn-toggle-mobs" class="btn-active" title="Toggle Mob Overlay">Mobs</button>
@@ -1455,6 +1463,22 @@
           <div id="terrain-legend-list" style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px;"></div>
         </div>
 
+        <div class="card" id="card-level-legend" style="display: none;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <h3 style="margin: 0;">Area Level Legend</h3>
+            <button type="button" id="btn-level-legend-all" style="padding: 2px 8px; font-size: 0.75rem;">Toggle All</button>
+          </div>
+          <div class="legend-help" style="font-size: 0.72rem; color: var(--text-muted); margin-bottom: 6px;">
+            Click any tier to toggle visibility &bull; Hover to highlight
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
+            <label for="level-filter-input" style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600; white-space: nowrap;">Player Lv:</label>
+            <input type="number" id="level-filter-input" min="1" max="200" placeholder="Any" style="flex: 1; min-width: 0; padding: 4px 8px; font-size: 0.8rem; background-color: var(--bg-primary); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 4px;">
+            <button type="button" id="btn-level-filter-clear" style="padding: 4px 8px; font-size: 0.75rem;">Clear</button>
+          </div>
+          <div id="level-legend-list" style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px;"></div>
+        </div>
+
         <div class="card" id="card-zone-legend" style="display: none;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
             <h3 style="margin: 0;">Zones / Areas</h3>
@@ -1550,25 +1574,202 @@ __JSON_DATA__
       ).sort();
       const isMultiArea = distinctAreas.length > 1;
 
-      // Deterministic distinct palette for zones / areas
+      // Deterministic distinct 18-color dark-theme palette for zones / areas
       const zonePalette = [
         '#0284c7', // Sky Blue
-        '#7c3aed', // Purple
         '#ea580c', // Orange
         '#059669', // Emerald
         '#e11d48', // Rose
+        '#7c3aed', // Purple
         '#d97706', // Amber
         '#0891b2', // Cyan
-        '#9333ea', // Violet
+        '#c026d3', // Fuchsia
         '#16a34a', // Green
+        '#2563eb', // Royal Blue
+        '#dc2626', // Crimson
+        '#65a30d', // Lime
         '#db2777', // Pink
         '#4f46e5', // Indigo
-        '#65a30d', // Lime
+        '#0d9488', // Teal
+        '#9333ea', // Violet
+        '#a16207', // Bronze
+        '#475569', // Slate
       ];
-      const zoneColors = new Map();
-      distinctAreas.forEach((name, idx) => {
-        zoneColors.set(name, zonePalette[idx % zonePalette.length]);
+
+      const hardNeighbors = new Map();
+      const softNeighbors = new Map();
+      distinctAreas.forEach(name => {
+        hardNeighbors.set(name, new Set());
+        softNeighbors.set(name, new Set());
       });
+
+      rooms.forEach(r => {
+        const srcArea = r.area_name;
+        if (!srcArea || !hardNeighbors.has(srcArea)) return;
+        (r.exits || []).forEach(ex => {
+          const dstRoom = roomMap.get(ex.dst);
+          if (!dstRoom || !dstRoom.area_name) return;
+          const dstArea = dstRoom.area_name;
+          if (dstArea !== srcArea && hardNeighbors.has(dstArea)) {
+            hardNeighbors.get(srcArea).add(dstArea);
+            hardNeighbors.get(dstArea).add(srcArea);
+          }
+        });
+      });
+
+      const areaBoxes = new Map();
+      const bboxPad = 4 * (Number(mapData.coord_unit) || 1);
+      rooms.forEach(r => {
+        const areaName = r.area_name;
+        if (!areaName || !hardNeighbors.has(areaName) || !r.coords) return;
+        const x = Number(r.coords.x) || 0;
+        const y = Number(r.coords.y) || 0;
+        let box = areaBoxes.get(areaName);
+        if (!box) {
+          box = { minX: x, maxX: x, minY: y, maxY: y };
+          areaBoxes.set(areaName, box);
+        } else {
+          if (x < box.minX) box.minX = x;
+          if (x > box.maxX) box.maxX = x;
+          if (y < box.minY) box.minY = y;
+          if (y > box.maxY) box.maxY = y;
+        }
+      });
+
+      for (let i = 0; i < distinctAreas.length; i++) {
+        const a1 = distinctAreas[i];
+        const b1 = areaBoxes.get(a1);
+        if (!b1) continue;
+        for (let j = i + 1; j < distinctAreas.length; j++) {
+          const a2 = distinctAreas[j];
+          const b2 = areaBoxes.get(a2);
+          if (!b2) continue;
+          const overlapX = (b1.minX - bboxPad) <= (b2.maxX + bboxPad) && (b2.minX - bboxPad) <= (b1.maxX + bboxPad);
+          const overlapY = (b1.minY - bboxPad) <= (b2.maxY + bboxPad) && (b2.minY - bboxPad) <= (b1.maxY + bboxPad);
+          if (overlapX && overlapY && !hardNeighbors.get(a1).has(a2)) {
+            softNeighbors.get(a1).add(a2);
+            softNeighbors.get(a2).add(a1);
+          }
+        }
+      }
+
+      function parseHexRgb(hex) {
+        const clean = String(hex || '').replace('#', '');
+        if (clean.length !== 6) return [0, 0, 0];
+        return [
+          parseInt(clean.slice(0, 2), 16) || 0,
+          parseInt(clean.slice(2, 4), 16) || 0,
+          parseInt(clean.slice(4, 6), 16) || 0,
+        ];
+      }
+
+      function colorDistance(hexA, hexB) {
+        const [r1, g1, b1] = parseHexRgb(hexA);
+        const [r2, g2, b2] = parseHexRgb(hexB);
+        const rMean = (r1 + r2) / 2;
+        const dr = r1 - r2;
+        const dg = g1 - g2;
+        const db = b1 - b2;
+        return Math.sqrt(
+          (2 + rMean / 256) * dr * dr +
+          4 * dg * dg +
+          (2 + (255 - rMean) / 256) * db * db
+        );
+      }
+
+      const zoneColors = new Map();
+      (function assignZoneColors() {
+        const uncolored = new Set(distinctAreas);
+        const areaColorIdx = new Map();
+        const paletteUsage = new Array(zonePalette.length).fill(0);
+
+        while (uncolored.size > 0) {
+          let chosenArea = null;
+          let bestNodeKey = null;
+
+          uncolored.forEach(areaName => {
+            const hardSet = hardNeighbors.get(areaName);
+            const softSet = softNeighbors.get(areaName);
+            const hardSatColors = new Set();
+            hardSet.forEach(nb => {
+              if (areaColorIdx.has(nb)) hardSatColors.add(areaColorIdx.get(nb));
+            });
+            const softSatColors = new Set();
+            softSet.forEach(nb => {
+              if (areaColorIdx.has(nb)) softSatColors.add(areaColorIdx.get(nb));
+            });
+            const nodeKey = [hardSatColors.size, hardSet.size, softSatColors.size, softSet.size];
+            if (chosenArea === null) {
+              chosenArea = areaName;
+              bestNodeKey = nodeKey;
+            } else {
+              for (let k = 0; k < nodeKey.length; k++) {
+                if (nodeKey[k] !== bestNodeKey[k]) {
+                  if (nodeKey[k] > bestNodeKey[k]) {
+                    chosenArea = areaName;
+                    bestNodeKey = nodeKey;
+                  }
+                  break;
+                }
+              }
+            }
+          });
+
+          const coloredHard = [];
+          hardNeighbors.get(chosenArea).forEach(nb => {
+            if (areaColorIdx.has(nb)) coloredHard.push(zonePalette[areaColorIdx.get(nb)]);
+          });
+          const coloredSoft = [];
+          softNeighbors.get(chosenArea).forEach(nb => {
+            if (areaColorIdx.has(nb)) coloredSoft.push(zonePalette[areaColorIdx.get(nb)]);
+          });
+
+          let bestIdx = 0;
+          let bestScore = null;
+          for (let pIdx = 0; pIdx < zonePalette.length; pIdx++) {
+            const candHex = zonePalette[pIdx];
+            let exactHardCollisions = 0;
+            let minDistToColoredHard = coloredHard.length > 0 ? Infinity : 0;
+            for (let i = 0; i < coloredHard.length; i++) {
+              const nbHex = coloredHard[i];
+              if (nbHex === candHex) exactHardCollisions++;
+              const dist = colorDistance(candHex, nbHex);
+              if (dist < minDistToColoredHard) minDistToColoredHard = dist;
+            }
+            let minDistToColoredSoft = coloredSoft.length > 0 ? Infinity : 0;
+            for (let i = 0; i < coloredSoft.length; i++) {
+              const dist = colorDistance(candHex, coloredSoft[i]);
+              if (dist < minDistToColoredSoft) minDistToColoredSoft = dist;
+            }
+            const score = [
+              exactHardCollisions,
+              -minDistToColoredHard,
+              -minDistToColoredSoft,
+              paletteUsage[pIdx],
+              pIdx,
+            ];
+            if (bestScore === null) {
+              bestScore = score;
+              bestIdx = pIdx;
+            } else {
+              for (let k = 0; k < score.length; k++) {
+                if (score[k] !== bestScore[k]) {
+                  if (score[k] < bestScore[k]) {
+                    bestScore = score;
+                    bestIdx = pIdx;
+                  }
+                  break;
+                }
+              }
+            }
+          }
+
+          areaColorIdx.set(chosenArea, bestIdx);
+          paletteUsage[bestIdx]++;
+          zoneColors.set(chosenArea, zonePalette[bestIdx]);
+          uncolored.delete(chosenArea);
+        }
+      })();
       function getZoneColor(areaName) {
         if (!areaName) return '#64748b';
         return zoneColors.get(areaName) || '#64748b';
@@ -1642,14 +1843,132 @@ __JSON_DATA__
         return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
       });
 
-      // Filter state: Set of active Z levels, active zones, and active terrains
+      // Area level range metadata and tier classification
+      function normalizeLevelInfo(raw) {
+        if (!raw) return null;
+        const rawMin = raw.min_level !== undefined ? raw.min_level : raw.area_min_level;
+        const rawMax = raw.max_level !== undefined ? raw.max_level : raw.area_max_level;
+        const minLvl = (rawMin !== undefined && rawMin !== null && Number.isFinite(Number(rawMin))) ? Number(rawMin) : null;
+        const maxLvl = (rawMax !== undefined && rawMax !== null && Number.isFinite(Number(rawMax))) ? Number(rawMax) : null;
+        const rawLabel = raw.label !== undefined ? raw.label : (raw.area_level_label !== undefined ? raw.area_level_label : raw.level_range_label);
+        let label = null;
+        if (rawLabel !== undefined && rawLabel !== null && String(rawLabel).trim()) {
+          label = String(rawLabel).trim();
+        } else if (minLvl !== null && maxLvl !== null) {
+          label = minLvl === maxLvl ? String(minLvl) : (minLvl + '-' + maxLvl);
+        }
+        if (minLvl === null && maxLvl === null && label === null) return null;
+        return { min_level: minLvl, max_level: maxLvl, label: label };
+      }
+
+      const areaLevelMap = new Map();
+      if (mapData.area_levels && typeof mapData.area_levels === 'object') {
+        Object.entries(mapData.area_levels).forEach(([areaName, info]) => {
+          const normalized = normalizeLevelInfo(info);
+          if (normalized) {
+            areaLevelMap.set(areaName, normalized);
+          }
+        });
+      }
+      if (mapData.area && mapData.area.name && !areaLevelMap.has(mapData.area.name)) {
+        const headerLevel = normalizeLevelInfo(mapData.area);
+        if (headerLevel) {
+          areaLevelMap.set(mapData.area.name, headerLevel);
+        }
+      }
+      rooms.forEach(r => {
+        if (r.area_name && !areaLevelMap.has(r.area_name)) {
+          const roomLevel = normalizeLevelInfo(r);
+          if (roomLevel) {
+            areaLevelMap.set(r.area_name, roomLevel);
+          }
+        }
+      });
+
+      function getRoomLevelInfo(room) {
+        if (!room) return null;
+        const direct = normalizeLevelInfo(room);
+        if (direct) return direct;
+        if (room.area_name && areaLevelMap.has(room.area_name)) {
+          return areaLevelMap.get(room.area_name);
+        }
+        return normalizeLevelInfo(mapData.area);
+      }
+
+      const hasAreaLevels = rooms.some(r => Boolean(getRoomLevelInfo(r)));
+
+      const LEVEL_TIERS = {
+        all:      { name: 'All Levels', color: '#38bdf8' },
+        low:      { name: 'Lv 1-10',    color: '#22c55e' },
+        low_mid:  { name: 'Lv 11-20',   color: '#eab308' },
+        mid_high: { name: 'Lv 21-30',   color: '#f97316' },
+        high:     { name: 'Lv 31-45',   color: '#ef4444' },
+        endgame:  { name: 'Lv 46+',     color: '#a855f7' },
+        unrated:  { name: 'Unrated',    color: '#64748b' },
+      };
+      const LEVEL_TIER_ORDER = Object.keys(LEVEL_TIERS);
+
+      function getRoomLevelTier(room) {
+        const info = getRoomLevelInfo(room);
+        if (!info) return 'unrated';
+        const lo = info.min_level;
+        const hi = info.max_level;
+        if (lo === null && hi === null) {
+          if (info.label && info.label.toLowerCase() === 'all') {
+            return 'all';
+          }
+          return 'unrated';
+        }
+        const effLo = lo !== null ? lo : hi;
+        const effHi = hi !== null ? hi : lo;
+        const mid = (effLo + effHi) / 2;
+        if (mid <= 10) return 'low';
+        if (mid <= 20) return 'low_mid';
+        if (mid <= 30) return 'mid_high';
+        if (mid <= 45) return 'high';
+        return 'endgame';
+      }
+
+      function getLevelTierColor(tierKey) {
+        const def = LEVEL_TIERS[tierKey];
+        return def ? def.color : LEVEL_TIERS.unrated.color;
+      }
+
+      function matchesPlayerLevel(room, lvl) {
+        if (lvl === null || lvl === undefined || !Number.isFinite(lvl)) return true;
+        const info = getRoomLevelInfo(room);
+        if (!info) return false;
+        if (info.min_level === null && info.max_level === null) {
+          return Boolean(info.label && info.label.toLowerCase() === 'all');
+        }
+        const effLo = info.min_level !== null ? info.min_level : info.max_level;
+        const effHi = info.max_level !== null ? info.max_level : info.min_level;
+        return lvl >= effLo && lvl <= effHi;
+      }
+
+      function formatAreaLevelText(info) {
+        if (!info || !info.label) return '';
+        return info.label.toLowerCase() === 'all' ? 'All Levels' : ('Lv ' + info.label);
+      }
+
+      const levelCounts = new Map();
+      rooms.forEach(r => {
+        const tier = getRoomLevelTier(r);
+        levelCounts.set(tier, (levelCounts.get(tier) || 0) + 1);
+      });
+      const distinctLevelTiers = LEVEL_TIER_ORDER.filter(t => (levelCounts.get(t) || 0) > 0);
+
+      // Filter state: Set of active Z levels, active zones, active terrains, and active level tiers
       const zValues = Array.from(new Set(rooms.map(r => r.coords.z))).sort((a, b) => a - b);
       const activeFloors = new Set(zValues);
       const activeZones = new Set(distinctAreas);
       const activeTerrains = new Set(distinctTerrains);
-      let colorMode = 'floor'; // 'floor' | 'zone' | 'terrain'
+      const activeLevelTiers = new Set(distinctLevelTiers);
+      let playerLevelFilter = null;
+      let colorMode = 'floor'; // 'floor' | 'zone' | 'terrain' | 'level'
       let highlightedZone = null;
       let highlightedTerrain = null;
+      let highlightedLevelTier = null;
 
       const floorPillList = document.getElementById('floor-pill-list');
       const btnFloorAll = document.getElementById('btn-floor-all');
@@ -1666,9 +1985,15 @@ __JSON_DATA__
       const btnColorFloor = document.getElementById('btn-color-floor');
       const btnColorMode = document.getElementById('btn-color-mode');
       const btnColorTerrain = document.getElementById('btn-color-terrain');
+      const btnColorLevel = document.getElementById('btn-color-level');
       const cardTerrainLegend = document.getElementById('card-terrain-legend');
       const terrainLegendList = document.getElementById('terrain-legend-list');
       const btnTerrainLegendAll = document.getElementById('btn-terrain-legend-all');
+      const cardLevelLegend = document.getElementById('card-level-legend');
+      const levelLegendList = document.getElementById('level-legend-list');
+      const btnLevelLegendAll = document.getElementById('btn-level-legend-all');
+      const levelFilterInput = document.getElementById('level-filter-input');
+      const btnLevelFilterClear = document.getElementById('btn-level-filter-clear');
 
       // Populate floor pills and interactive elevation legend
       zValues.forEach(z => {
@@ -1709,6 +2034,9 @@ __JSON_DATA__
         if (mode === 'zone' && !isMultiArea) {
           mode = 'floor';
         }
+        if (mode === 'level' && !hasAreaLevels) {
+          mode = 'floor';
+        }
         colorMode = mode;
 
         if (btnColorFloor) {
@@ -1726,13 +2054,27 @@ __JSON_DATA__
           btnColorTerrain.classList.toggle('active', isTerrain);
           btnColorTerrain.setAttribute('aria-pressed', String(isTerrain));
         }
+        if (btnColorLevel) {
+          const isLevel = mode === 'level';
+          btnColorLevel.classList.toggle('active', isLevel);
+          btnColorLevel.setAttribute('aria-pressed', String(isLevel));
+        }
         if (cardTerrainLegend) {
           cardTerrainLegend.style.display = mode === 'terrain' ? 'block' : 'none';
+        }
+        if (cardLevelLegend) {
+          cardLevelLegend.style.display = mode === 'level' ? 'block' : 'none';
         }
 
         if (mode !== 'terrain') {
           distinctTerrains.forEach(t => activeTerrains.add(t));
           clearTerrainHighlight();
+        }
+        if (mode !== 'level') {
+          distinctLevelTiers.forEach(t => activeLevelTiers.add(t));
+          playerLevelFilter = null;
+          if (levelFilterInput) levelFilterInput.value = '';
+          clearLevelHighlight();
         }
 
         updateRoomVisualStyles();
@@ -1744,6 +2086,52 @@ __JSON_DATA__
       }
       if (btnColorTerrain) {
         btnColorTerrain.addEventListener('click', () => setColorMode('terrain'));
+      }
+      if (hasAreaLevels && btnColorLevel) {
+        btnColorLevel.style.display = 'inline-flex';
+        btnColorLevel.addEventListener('click', () => setColorMode('level'));
+      }
+
+      // Populate interactive level tier legend
+      if (hasAreaLevels && levelLegendList) {
+        distinctLevelTiers.forEach(tierKey => {
+          const count = levelCounts.get(tierKey) || 0;
+          const def = LEVEL_TIERS[tierKey] || LEVEL_TIERS.unrated;
+          const leg = document.createElement('div');
+          leg.className = 'legend-item active';
+          leg.setAttribute('data-level-tier', tierKey);
+          leg.title = 'Click to toggle ' + def.name + ' (' + count + ' rooms) | Hover to highlight';
+          leg.innerHTML = '<span class="legend-swatch" style="background-color: ' + def.color + ';"></span>' +
+            '<span style="flex:1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">' + escapeHtml(def.name) + '</span>' +
+            '<span style="font-size: 0.72rem; color: var(--text-muted);">' + count + '</span>';
+          leg.addEventListener('click', () => toggleLevelTier(tierKey));
+          leg.addEventListener('mouseenter', () => highlightLevelTier(tierKey));
+          leg.addEventListener('mouseleave', () => clearLevelHighlight());
+          levelLegendList.appendChild(leg);
+        });
+      }
+
+      if (btnLevelLegendAll) {
+        btnLevelLegendAll.addEventListener('click', toggleAllLevelTiers);
+      }
+      if (levelFilterInput) {
+        levelFilterInput.addEventListener('input', () => {
+          const raw = levelFilterInput.value.trim();
+          if (!raw) {
+            playerLevelFilter = null;
+          } else {
+            const parsed = parseInt(raw, 10);
+            playerLevelFilter = Number.isFinite(parsed) ? parsed : null;
+          }
+          applyFloorFilter();
+        });
+      }
+      if (btnLevelFilterClear) {
+        btnLevelFilterClear.addEventListener('click', () => {
+          if (levelFilterInput) levelFilterInput.value = '';
+          playerLevelFilter = null;
+          applyFloorFilter();
+        });
       }
 
       // Populate interactive terrain legend
@@ -1802,12 +2190,15 @@ __JSON_DATA__
           }
 
           if (zoneLegendList) {
+            const areaLvl = areaLevelMap.get(areaName);
+            const lvlBadgeText = formatAreaLevelText(areaLvl);
             const leg = document.createElement('div');
             leg.className = 'legend-item active';
             leg.setAttribute('data-area', areaName);
-            leg.title = 'Click to toggle ' + areaName + ' | Hover to highlight';
+            leg.title = 'Click to toggle ' + areaName + (lvlBadgeText ? ' (' + lvlBadgeText + ')' : '') + ' | Hover to highlight';
             leg.innerHTML = '<span class="legend-swatch" style="background-color: ' + color + ';"></span>' +
-              '<span style="flex:1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">' + areaName + '</span>' +
+              '<span style="flex:1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">' + escapeHtml(areaName) + '</span>' +
+              (lvlBadgeText ? '<span style="font-size: 0.7rem; color: var(--accent); margin-right: 4px; white-space: nowrap;">' + escapeHtml(lvlBadgeText) + '</span>' : '') +
               '<span style="font-size: 0.72rem; color: var(--text-muted);">' + count + '</span>';
             leg.addEventListener('click', () => toggleZone(areaName));
             leg.addEventListener('mouseenter', () => highlightZone(areaName));
@@ -1914,6 +2305,42 @@ __JSON_DATA__
         roomGroups.forEach(g => g.classList.remove('terrain-highlighted'));
       }
 
+      function toggleLevelTier(tierKey) {
+        if (activeLevelTiers.has(tierKey)) {
+          activeLevelTiers.delete(tierKey);
+        } else {
+          activeLevelTiers.add(tierKey);
+        }
+        applyFloorFilter();
+      }
+
+      function toggleAllLevelTiers() {
+        if (activeLevelTiers.size === distinctLevelTiers.length) {
+          activeLevelTiers.clear();
+        } else {
+          distinctLevelTiers.forEach(t => activeLevelTiers.add(t));
+        }
+        applyFloorFilter();
+      }
+
+      function highlightLevelTier(tierKey) {
+        highlightedLevelTier = tierKey;
+        roomGroups.forEach((g, vnum) => {
+          const r = roomMap.get(vnum);
+          if (!r) return;
+          if (getRoomLevelTier(r) === tierKey) {
+            g.classList.add('level-highlighted');
+          } else {
+            g.classList.remove('level-highlighted');
+          }
+        });
+      }
+
+      function clearLevelHighlight() {
+        highlightedLevelTier = null;
+        roomGroups.forEach(g => g.classList.remove('level-highlighted'));
+      }
+
       function updateRoomVisualStyles() {
         roomGroups.forEach((g, vnum) => {
           const r = roomMap.get(vnum);
@@ -1923,6 +2350,9 @@ __JSON_DATA__
 
           if (colorMode === 'terrain') {
             rect.setAttribute('fill', getTerrainColor(getRoomTerrainKey(r)));
+            g.style.setProperty('--zone-color', isMultiArea ? getZoneColor(r.area_name) : '#0f172a');
+          } else if (colorMode === 'level') {
+            rect.setAttribute('fill', getLevelTierColor(getRoomLevelTier(r)));
             g.style.setProperty('--zone-color', isMultiArea ? getZoneColor(r.area_name) : '#0f172a');
           } else if (isMultiArea) {
             const zColor = getZoneColor(r.area_name);
@@ -1990,6 +2420,13 @@ __JSON_DATA__
           item.classList.toggle('dimmed', !isActive);
         });
 
+        document.querySelectorAll('#level-legend-list .legend-item[data-level-tier]').forEach(item => {
+          const tierKey = item.getAttribute('data-level-tier');
+          const isActive = activeLevelTiers.has(tierKey);
+          item.classList.toggle('active', isActive);
+          item.classList.toggle('dimmed', !isActive);
+        });
+
         elevationLayers.forEach(({ layer }, z) => {
           const isVisible = activeFloors.has(z);
           layer.classList.toggle('dimmed', !isVisible);
@@ -2001,7 +2438,8 @@ __JSON_DATA__
           const floorVis = activeFloors.has(z);
           const zoneVis = !isMultiArea || (r && activeZones.has(r.area_name));
           const terrainVis = colorMode !== 'terrain' || (r && activeTerrains.has(getRoomTerrainKey(r)));
-          const isVisible = floorVis && zoneVis && terrainVis;
+          const levelVis = colorMode !== 'level' || (r && activeLevelTiers.has(getRoomLevelTier(r)) && matchesPlayerLevel(r, playerLevelFilter));
+          const isVisible = floorVis && zoneVis && terrainVis && levelVis;
           g.classList.toggle('dimmed', !isVisible);
         });
 
@@ -2018,7 +2456,9 @@ __JSON_DATA__
           const dstZoneVis = !isMultiArea || (dstRoom && activeZones.has(dstRoom.area_name));
           const srcTerrainVis = colorMode !== 'terrain' || (srcRoom && activeTerrains.has(getRoomTerrainKey(srcRoom)));
           const dstTerrainVis = colorMode !== 'terrain' || (dstRoom && activeTerrains.has(getRoomTerrainKey(dstRoom)));
-          const isVisible = (activeFloors.has(srcZ) || activeFloors.has(dstZ)) && (srcZoneVis || dstZoneVis) && (srcTerrainVis || dstTerrainVis);
+          const srcLevelVis = colorMode !== 'level' || (srcRoom && activeLevelTiers.has(getRoomLevelTier(srcRoom)) && matchesPlayerLevel(srcRoom, playerLevelFilter));
+          const dstLevelVis = colorMode !== 'level' || (dstRoom && activeLevelTiers.has(getRoomLevelTier(dstRoom)) && matchesPlayerLevel(dstRoom, playerLevelFilter));
+          const isVisible = (activeFloors.has(srcZ) || activeFloors.has(dstZ)) && (srcZoneVis || dstZoneVis) && (srcTerrainVis || dstTerrainVis) && (srcLevelVis || dstLevelVis);
           line.classList.toggle('dimmed', !isVisible);
         });
 
@@ -2307,6 +2747,7 @@ __JSON_DATA__
         g.setAttribute('data-z', r.coords.z);
         g.setAttribute('data-sector', getRoomSector(r));
         g.setAttribute('data-terrain', getRoomTerrainKey(r));
+        g.setAttribute('data-level-tier', getRoomLevelTier(r));
         if (r.area_name) {
           g.setAttribute('data-area', r.area_name);
         }
@@ -2758,11 +3199,20 @@ __JSON_DATA__
         const areaRow = document.getElementById('card-room-area-row');
         const areaElem = document.getElementById('card-room-area');
         if (areaRow && areaElem) {
+          const roomLvlInfo = getRoomLevelInfo(room);
+          const roomLvlText = formatAreaLevelText(roomLvlInfo);
           if (room.area_name) {
             let areaLabel = room.area_name;
             if (room.area_file) {
               areaLabel += ' (' + room.area_file + ')';
             }
+            if (roomLvlText) {
+              areaLabel += ' [' + roomLvlText + ']';
+            }
+            areaElem.textContent = areaLabel;
+            areaRow.style.display = 'block';
+          } else if (roomLvlText) {
+            let areaLabel = roomLvlText;
             areaElem.textContent = areaLabel;
             areaRow.style.display = 'block';
           } else {
@@ -3950,10 +4400,13 @@ __JSON_DATA__
           const isFloorActive = activeFloors.has(r.coords.z);
           const isZoneActive = !isMultiArea || activeZones.has(r.area_name);
           const isTerrainActive = colorMode !== 'terrain' || activeTerrains.has(getRoomTerrainKey(r));
-          const isActive = isFloorActive && isZoneActive && isTerrainActive;
+          const isLevelActive = colorMode !== 'level' || (activeLevelTiers.has(getRoomLevelTier(r)) && matchesPlayerLevel(r, playerLevelFilter));
+          const isActive = isFloorActive && isZoneActive && isTerrainActive && isLevelActive;
           if (isActive) {
             if (colorMode === 'terrain') {
               miniCtx.fillStyle = getTerrainColor(getRoomTerrainKey(r));
+            } else if (colorMode === 'level') {
+              miniCtx.fillStyle = getLevelTierColor(getRoomLevelTier(r));
             } else {
               miniCtx.fillStyle = (isMultiArea && colorMode === 'zone') ? getZoneColor(r.area_name) : getRoomColor(r.coords.z);
             }
@@ -4093,6 +4546,9 @@ __JSON_DATA__
       });
 
       // Initial fit & render
+      if (isMultiArea) {
+        setColorMode('zone');
+      }
       resetView();
       const initialHashVnum = parseHashVnum();
       if (initialHashVnum !== null && roomMap.has(initialHashVnum)) {

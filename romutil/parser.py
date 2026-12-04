@@ -20,6 +20,7 @@ from romutil.models import (
     Special,
     merge_areas,
     normalize_room_terrain,
+    parse_area_level_range,
     resolve_dialect,
 )
 
@@ -118,6 +119,77 @@ def sanitize_ackmud_colour(text: str) -> str:
 
     # Restore literal @
     return cleaned.replace(escaped_marker, '@')
+
+
+def _extract_dialect_area_level_range(buffer: str) -> tuple[int | None, int | None, str | None]:
+    """Extract suggested area level range from raw multi-dialect header/section text."""
+    if not buffer or not buffer.strip():
+        return (None, None, None)
+
+    # 1. SMAUG top-level #RANGES section (<soft_min> <soft_max> ...)
+    m_ranges = re.search(r'(?m)^#RANGES\b[ \t]*(?:\r?\n(?![ \t]*#))?([^\n#]*)', buffer)
+    if m_ranges:
+        nums = [int(tok) for tok in re.findall(r'-?\d+', m_ranges.group(1))]
+        if len(nums) >= 2:
+            lo, hi = nums[0], nums[1]
+            if 0 <= lo <= hi and hi > 0:
+                return (lo, hi, f"{lo}-{hi}")
+
+    # 2. Envy / SmaugFUSS #AREADATA / #FUSSAREA ... End blocks
+    for block_match in re.finditer(r'(?ms)^#(?:FUSSAREA|AREADATA)\b[ \t]*\n(.*?)\nEnd\b', buffer):
+        body = block_match.group(1)
+        m_ad_ranges = re.search(r'(?mi)^\s*Ranges\s+(-?\d+)\s+(-?\d+)', body)
+        if m_ad_ranges:
+            lo, hi = int(m_ad_ranges.group(1)), int(m_ad_ranges.group(2))
+            if 0 <= lo <= hi and hi > 0:
+                return (lo, hi, f"{lo}-{hi}")
+        m_ad_credits = re.search(r'(?mi)^\s*Credits\s+([^\n]+)', body)
+        if m_ad_credits:
+            parsed_credits = parse_area_level_range(m_ad_credits.group(1))
+            if parsed_credits != (None, None, None):
+                return parsed_credits
+
+    # 3. #AREA section: ACK!MUD tagged header, Merc single-line/inline, or ROM/Anatolia multi-line
+    m_area = re.search(r'(?ms)^#AREA\b(.*?)(?=\r?\n#[A-Z$]|\Z)', buffer)
+    if m_area:
+        area_body = m_area.group(1)
+        lines = [line.strip() for line in area_body.splitlines() if line.strip()]
+        tags: dict[str, str] = {}
+        for line in lines:
+            if line.startswith('*') or line in ('End', 'E'):
+                continue
+            m_tag = re.match(r'^([A-Za-z])\s+(.*)', line)
+            if m_tag:
+                tag_char = m_tag.group(1).upper()
+                if tag_char not in tags:
+                    tags[tag_char] = m_tag.group(2).strip()
+
+        ack_chars = {'K', 'V', 'Q', 'O', 'L', 'N', 'I', 'X', 'F', 'U', 'R', 'W', 'M', 'S'}
+        matched_ack = ack_chars.intersection(tags.keys())
+        if matched_ack and ('K' in tags or 'V' in tags or 'Q' in tags or len(matched_ack) >= 2):
+            if 'I' in tags:
+                i_nums = [int(tok) for tok in re.findall(r'-?\d+', tags['I'])]
+                if len(i_nums) >= 2:
+                    lo, hi = i_nums[0], i_nums[1]
+                    if 0 <= lo <= hi and hi > 0:
+                        return (lo, hi, f"{lo}-{hi}")
+            if 'L' in tags:
+                parsed_l = parse_area_level_range(tags['L'])
+                if parsed_l != (None, None, None):
+                    return parsed_l
+            return (None, None, None)
+
+        tilde_strings = re.findall(r'([^~]*)~', area_body)
+        if len(tilde_strings) >= 3:
+            parsed_rom = parse_area_level_range(tilde_strings[2])
+            if parsed_rom != (None, None, None):
+                return parsed_rom
+        elif len(tilde_strings) == 1:
+            parsed_merc = parse_area_level_range(tilde_strings[0])
+            if parsed_merc != (None, None, None):
+                return parsed_merc
+
+    return (None, None, None)
 
 
 def normalize_dialect_buffer(buffer: str) -> str:
@@ -660,7 +732,11 @@ class Parser:
                     exits=r.exits,
                     extras=r.extras,
                     area_name=r.area_name or header.name,
+                    area_file=r.area_file,
                     terrain=r.terrain,
+                    area_min_level=r.area_min_level,
+                    area_max_level=r.area_max_level,
+                    area_level_label=r.area_level_label,
                 )
                 for r in rooms
             ]
@@ -1084,8 +1160,94 @@ class Parser:
         resolved = resolve_dialect(dialect) if dialect is not None else detect_dialect(buffer)
         self._active_dialect = resolved
         try:
+            level_range = _extract_dialect_area_level_range(buffer)
             normalized = normalize_dialect_buffer(buffer)
-            return self.parser.parse(normalized, lexer=self.lexer, debug=False)
+            area_data = self.parser.parse(normalized, lexer=self.lexer, debug=False)
+            if isinstance(area_data, AreaData):
+                min_lvl, max_lvl, lvl_label = level_range
+                header = area_data.header
+                if (
+                    header is not None
+                    and header.min_level is None
+                    and header.max_level is None
+                    and header.level_range_label is None
+                    and level_range != (None, None, None)
+                ):
+                    header = AreaHeader(
+                        filename=header.filename,
+                        name=header.name,
+                        builder=header.builder,
+                        vnum_min=header.vnum_min,
+                        vnum_max=header.vnum_max,
+                        min_level=min_lvl,
+                        max_level=max_lvl,
+                        level_range_label=lvl_label,
+                    )
+                if header is not None and (
+                    header.min_level is not None
+                    or header.max_level is not None
+                    or header.level_range_label is not None
+                ):
+                    updated_rooms = tuple(
+                        Room(
+                            vnum=r.vnum,
+                            name=r.name,
+                            description=r.description,
+                            room_flags=r.room_flags,
+                            sector=r.sector,
+                            exits=r.exits,
+                            extras=r.extras,
+                            area_name=r.area_name,
+                            area_file=r.area_file,
+                            terrain=r.terrain,
+                            area_min_level=(
+                                r.area_min_level
+                                if (
+                                    r.area_min_level is not None
+                                    or r.area_max_level is not None
+                                    or r.area_level_label is not None
+                                )
+                                else header.min_level
+                            ),
+                            area_max_level=(
+                                r.area_max_level
+                                if (
+                                    r.area_min_level is not None
+                                    or r.area_max_level is not None
+                                    or r.area_level_label is not None
+                                )
+                                else header.max_level
+                            ),
+                            area_level_label=(
+                                r.area_level_label
+                                if (
+                                    r.area_min_level is not None
+                                    or r.area_max_level is not None
+                                    or r.area_level_label is not None
+                                )
+                                else header.level_range_label
+                            ),
+                        )
+                        for r in area_data.rooms
+                    )
+                else:
+                    updated_rooms = area_data.rooms
+                if header is not area_data.header or updated_rooms is not area_data.rooms:
+                    area_data = AreaData(
+                        header=header,
+                        rooms=updated_rooms,
+                        mobiles=area_data.mobiles,
+                        objects=area_data.objects,
+                        resets=area_data.resets,
+                        shops=area_data.shops,
+                        specials=area_data.specials,
+                        helps=area_data.helps,
+                        socials=area_data.socials,
+                        reset_message=area_data.reset_message,
+                        flag=area_data.flag,
+                        dialect=area_data.dialect,
+                    )
+            return area_data
         finally:
             self._active_dialect = AreaDialect.ROM
 

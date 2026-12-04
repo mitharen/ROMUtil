@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import enum
+import re
 from typing import Any, Mapping, Sequence
 
 
@@ -370,6 +371,45 @@ def compute_room_footprints(
     return resolved_unit, room_scales, room_extents
 
 
+def parse_area_level_range(text: str | None) -> tuple[int | None, int | None, str | None]:
+    """Parse an area level range specification from credits or header text.
+
+    Strips ACK!MUD colour tokens and inspects the first ``{ ... }`` block for:
+    - Two non-negative integers (e.g. ``{ 5 20}``, ``{ 5-50}``, ``{10..30}``)
+    - A single integer (e.g. ``{ 50 }``)
+    - ``all`` (case-insensitive, e.g. ``{ All }``)
+    Returns ``(min_level, max_level, label)`` or ``(None, None, None)``.
+    """
+    if not text:
+        return (None, None, None)
+
+    cleaned = re.sub(r"@@.", "", str(text))
+    brace_match = re.search(r"\{([^}]*)\}", cleaned)
+    if not brace_match:
+        return (None, None, None)
+
+    inner = brace_match.group(1).strip()
+    if not inner:
+        return (None, None, None)
+
+    pair_match = re.fullmatch(r"(\d+)\s*(?:(?:-|\.\.)\s*|\s+)(\d+)", inner)
+    if pair_match:
+        a = int(pair_match.group(1))
+        b = int(pair_match.group(2))
+        lo, hi = min(a, b), max(a, b)
+        return (lo, hi, f"{lo}-{hi}")
+
+    single_match = re.fullmatch(r"(\d+)", inner)
+    if single_match:
+        val = int(single_match.group(1))
+        return (val, val, str(val))
+
+    if inner.lower() == "all":
+        return (None, None, "All")
+
+    return (None, None, None)
+
+
 @dataclass(frozen=True)
 class AreaHeader:
     filename: str
@@ -377,6 +417,9 @@ class AreaHeader:
     builder: str
     vnum_min: int
     vnum_max: int
+    min_level: int | None = None
+    max_level: int | None = None
+    level_range_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -407,6 +450,9 @@ class Room:
     area_name: str | None = None
     area_file: str | None = None
     terrain: TerrainType | None = None
+    area_min_level: int | None = None
+    area_max_level: int | None = None
+    area_level_label: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.exits, tuple):
@@ -585,13 +631,30 @@ def merge_areas(areas: Sequence[AreaData], title: str | None = None) -> AreaData
     for area in areas:
         source_area_name = area.header.name if area.header and area.header.name else None
         source_area_file = area.header.filename if area.header and area.header.filename else None
+        source_min_level = getattr(area.header, "min_level", None) if area.header else None
+        source_max_level = getattr(area.header, "max_level", None) if area.header else None
+        source_level_label = getattr(area.header, "level_range_label", None) if area.header else None
         for room in area.rooms:
             if room.vnum in seen_room_vnums:
                 continue
             seen_room_vnums.add(room.vnum)
             r_area = room.area_name or source_area_name
             r_file = getattr(room, 'area_file', None) or source_area_file
-            if room.area_name != r_area or getattr(room, 'area_file', None) != r_file:
+            has_room_level = (
+                getattr(room, 'area_min_level', None) is not None
+                or getattr(room, 'area_max_level', None) is not None
+                or getattr(room, 'area_level_label', None) is not None
+            )
+            r_min_lvl = room.area_min_level if has_room_level else source_min_level
+            r_max_lvl = room.area_max_level if has_room_level else source_max_level
+            r_lvl_label = room.area_level_label if has_room_level else source_level_label
+            if (
+                room.area_name != r_area
+                or getattr(room, 'area_file', None) != r_file
+                or getattr(room, 'area_min_level', None) != r_min_lvl
+                or getattr(room, 'area_max_level', None) != r_max_lvl
+                or getattr(room, 'area_level_label', None) != r_lvl_label
+            ):
                 room = Room(
                     vnum=room.vnum,
                     name=room.name,
@@ -603,6 +666,9 @@ def merge_areas(areas: Sequence[AreaData], title: str | None = None) -> AreaData
                     area_name=r_area,
                     area_file=r_file,
                     terrain=room.terrain,
+                    area_min_level=r_min_lvl,
+                    area_max_level=r_max_lvl,
+                    area_level_label=r_lvl_label,
                 )
             merged_rooms.append(room)
 
@@ -664,12 +730,16 @@ def merge_areas(areas: Sequence[AreaData], title: str | None = None) -> AreaData
         v_min = 0
         v_max = 0
 
+    single_header = areas[0].header if len(areas) == 1 else None
     header = AreaHeader(
         filename=merged_filename,
         name=merged_title,
         builder=merged_builder,
         vnum_min=v_min,
         vnum_max=v_max,
+        min_level=getattr(single_header, "min_level", None) if single_header else None,
+        max_level=getattr(single_header, "max_level", None) if single_header else None,
+        level_range_label=getattr(single_header, "level_range_label", None) if single_header else None,
     )
 
     dialects = {getattr(a, "dialect", AreaDialect.ROM) for a in areas}
@@ -721,6 +791,7 @@ __all__ = [
     "get_terrain_scale",
     "merge_areas",
     "normalize_sector",
+    "parse_area_level_range",
     "parse_terrain_scales",
     "resolve_dialect",
     "scale_to_extent",
