@@ -703,3 +703,72 @@ class TestClearanceCutPriorityAndLimits:
 
         grower = ExactCollisionCutGrower(inv, formulation.clearance_builder.spatial_dag)
         assert grower.try_grow_cut("corridor_child", 0, ("c_sib", 0), extraction) is None
+
+
+class TestCorridorBoundaryPortClearance:
+    """Tests for Category-4 corridor_room separation against external boundary ports."""
+
+    def test_boundary_port_overlapping_compacted_corridor_detected_and_separated(
+        self,
+    ) -> None:
+        """External boundary ports overlapping third-party compacted corridors are detected and separated."""
+        from romutil.models import TERRAIN_SCALES_1_1_2, TerrainType
+
+        rooms = {
+            10: Room(vnum=10, name="R10", description="", terrain=TerrainType.INSIDE),
+            20: Room(vnum=20, name="R20", description="", terrain=TerrainType.INSIDE),
+            1561: Room(vnum=1561, name="Port1561", description="", terrain=TerrainType.CITY),
+        }
+        edges = (
+            LayoutEdge(src=10, dst=20, direction=int(Direction.east), weight=6),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges, coord_unit=2)
+        node = SolveTreeNode(
+            node_id="p_port_corr",
+            node_type="leaf",
+            rooms=frozenset({10, 20}),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1561)},
+        )
+        opts = LayoutOptions(terrain_scales=TERRAIN_SCALES_1_1_2)
+        inv = inventory_cluster(node=node, child_solutions={}, graph=graph, options=opts)
+        ae_comp = ActiveEdge(
+            edge_id="corr_10_20",
+            src=10,
+            dst=20,
+            direction=(1, 0, 0),
+            min_length=6,
+            associated_rooms=frozenset({10, 20}),
+            associated_children=frozenset(),
+            is_compacted=True,
+            src_extent=(0, 0),
+            dst_extent=(0, 0),
+            transverse_extent=(0, 0),
+        )
+        inv = dataclasses.replace(inv, active_edges=(ae_comp,))
+        formulation = ClusterFormulation(inventory=inv, options=opts)
+
+        # Verify add_corridor_room_separation registers the external boundary port 1561
+        formulation.clearance_builder.add_corridor_room_separation()
+        assert ("corridor_room", 0, 1561) in formulation.clearance_builder.separated_pairs
+        assert hasattr(formulation.model, "corridor_room_br")
+
+        # Verify detect_cluster_collisions flags scale-2 port 1561 overlapping interior of corr_10_20
+        # 10 at (0, 0, 0), 20 at (8, 0, 0): interior covers x in [1, 7], y=0, z=0.
+        # Port 1561 has terrain CITY (scale=2, extent=(1, 0)), so placing port 1561 at (4, 1, 0)
+        # covers x in [3, 4], y in [0, 1], colliding at y=0.
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={10: (0, 0, 0), 20: (8, 0, 0)},
+            raw_port_coords={1561: (4, 1, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        form_cuts = ClusterFormulation(inventory=inv, options=opts)
+        viols = detect_cluster_collisions(form_cuts, extraction)
+        port_viols = [
+            v for v in viols if v.category == "corridor_room" and v.item_a == 0 and v.item_b == 1561
+        ]
+        assert len(port_viols) == 1
+
+        cuts = form_cuts.clearance_builder.inject_clearance_cuts(viols)
+        assert cuts == 1
+        assert ("corridor_room", 0, 1561) in form_cuts.clearance_builder.separated_pairs
