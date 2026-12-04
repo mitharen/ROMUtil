@@ -16,6 +16,12 @@ from romutil.layout.ir import (
     SolveTreeNode,
     SplitPairCut,
     TreeNodeType,
+    WarpRampChord,
+)
+from romutil.layout.positional_dag import (
+    AXIS_NAMES,
+    NodeRef,
+    PositionalConstraintDAG,
 )
 from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import compute_room_footprints, scale_to_extent
@@ -40,6 +46,38 @@ class ActiveEdge:
     src_extent: tuple[int, int] = (0, 0)
     dst_extent: tuple[int, int] = (0, 0)
     transverse_extent: tuple[int, int] = (0, 0)
+    warp_ramp_axis: int | None = None
+
+
+@dataclass(frozen=True)
+class SoftAttractionEdge:
+    """Soft L1 attraction edge emitted when warp-ramp primary ordering conflicts with Stage 0."""
+
+    edge_id: str
+    src: EndpointRef
+    dst: EndpointRef
+    associated_rooms: frozenset[int] = frozenset()
+    associated_children: frozenset[str] = frozenset()
+
+
+def resolve_endpoint_node_offset_from_solutions(
+    ref: EndpointRef,
+    child_solutions: Mapping[str, NodeSolution] | None,
+) -> tuple[NodeRef, tuple[int, int, int]]:
+    """Map an endpoint reference to its base DAG node and 3D integer coordinate offset."""
+    if isinstance(ref, int):
+        return ref, (0, 0, 0)
+
+    cid, v = ref
+    if child_solutions and cid in child_solutions:
+        c_sol = child_solutions[cid]
+        loc = get_child_coordinate(c_sol, v)
+        if loc is None and hasattr(c_sol, "local_coordinates") and v in c_sol.local_coordinates:
+            loc = c_sol.local_coordinates[v]
+        if loc is not None:
+            return cid, (int(loc.x), int(loc.y), int(loc.z))
+
+    return cid, (0, 0, 0)
 
 
 def get_child_coordinate(c_sol: NodeSolution, vnum: int) -> Coord3D | None:
@@ -210,6 +248,7 @@ class ClusterInventory:
     coord_unit: int = 1
     room_scales: Mapping[int, int] = field(default_factory=dict)
     room_extents: Mapping[int, tuple[int, int]] = field(default_factory=dict)
+    soft_attraction_edges: tuple[SoftAttractionEdge, ...] = ()
 
 
 def get_child_boundary_ports(child: SolveTreeNode) -> set[int]:
@@ -1721,6 +1760,174 @@ def _finalize_active_edges(
     return tuple(finalized)
 
 
+def _build_warp_ramp_edges(
+    *,
+    node: SolveTreeNode,
+    all_local_rooms: frozenset[int],
+    children: Sequence[SolveTreeNode],
+    child_solutions: Mapping[str, NodeSolution],
+    child_alignments: Sequence[ChildChildAlignment],
+    existing_active_edges: Sequence[ActiveEdge],
+    room_extents: Mapping[int, tuple[int, int]],
+    seen_edges: set[frozenset[int]],
+) -> tuple[tuple[ActiveEdge, ...], tuple[SoftAttractionEdge, ...]]:
+    """Convert LCA warp-ramp chords into warp-ramp ActiveEdges or soft L1 attraction edges."""
+    raw_chords = node.metadata.get("warp_ramp_chords", ())
+    chords = [c for c in raw_chords if isinstance(c, WarpRampChord)]
+    if not chords:
+        return (), ()
+
+    all_child_owned: set[int] = set()
+    child_owned_by_cid: dict[str, set[int]] = {}
+    for child in children:
+        c_sol = child_solutions.get(child.node_id)
+        if c_sol is not None:
+            owned = _get_child_owned_rooms(child, c_sol)
+            child_owned_by_cid[child.node_id] = owned
+            all_child_owned.update(owned)
+
+    room_to_child: dict[int, str] = {}
+    for child in children:
+        cid = child.node_id
+        c_sol = child_solutions.get(cid)
+        if c_sol is None:
+            continue
+        ext_ports = _get_child_external_ports(
+            child, c_sol, all_child_owned_rooms=all_child_owned
+        )
+        c_coords = get_all_child_coordinates(c_sol)
+        for r in child_owned_by_cid.get(cid, ()):
+            if r not in all_local_rooms and r not in ext_ports and r in c_coords:
+                room_to_child.setdefault(r, cid)
+
+    def _map_endpoint(room_vnum: int) -> tuple[EndpointRef, str | None] | None:
+        if room_vnum in all_local_rooms:
+            return room_vnum, None
+        cid = room_to_child.get(room_vnum)
+        if cid is not None:
+            return (cid, room_vnum), cid
+        return None
+
+    stage0_dag = PositionalConstraintDAG()
+    for c_align in child_alignments:
+        for axis, attr in enumerate(AXIS_NAMES):
+            w = int(getattr(c_align.base_coord, attr)) - int(
+                getattr(c_align.target_coord, attr)
+            )
+            stage0_dag.add_equality(
+                axis, c_align.base_child_id, c_align.target_child_id, w
+            )
+
+    for ae in existing_active_edges:
+        sn, so = resolve_endpoint_node_offset_from_solutions(ae.src, child_solutions)
+        dn, do = resolve_endpoint_node_offset_from_solutions(ae.dst, child_solutions)
+        for axis, d_val in enumerate(ae.direction):
+            if d_val > 0:
+                stage0_dag.add_edge(
+                    axis, sn, dn, ae.min_length * d_val + so[axis] - do[axis]
+                )
+            elif d_val < 0:
+                stage0_dag.add_edge(
+                    axis, dn, sn, ae.min_length * (-d_val) + do[axis] - so[axis]
+                )
+            elif ae.warp_ramp_axis != axis:
+                stage0_dag.add_equality(axis, sn, dn, so[axis] - do[axis])
+
+    warp_edges: list[ActiveEdge] = []
+    soft_edges: list[SoftAttractionEdge] = []
+
+    for chord in chords:
+        if chord.src == chord.dst:
+            continue
+        pair = frozenset({chord.src, chord.dst})
+        if pair in seen_edges:
+            continue
+        mapped_src = _map_endpoint(chord.src)
+        mapped_dst = _map_endpoint(chord.dst)
+        if mapped_src is None or mapped_dst is None:
+            continue
+        ep_src, src_cid = mapped_src
+        ep_dst, dst_cid = mapped_dst
+        if src_cid is not None and src_cid == dst_cid:
+            continue
+        try:
+            disp = direction_to_displacement(chord.direction)
+        except ValueError:
+            continue
+
+        src_ext = room_extents.get(chord.src, (0, 0))
+        dst_ext = room_extents.get(chord.dst, (0, 0))
+        min_len = (
+            max(chord.weight, src_ext[1] + dst_ext[0] + 1)
+            if (disp[0] != 0 or disp[1] != 0)
+            else max(chord.weight, 1)
+        )
+        assoc_rooms = frozenset(
+            r for r in (chord.src, chord.dst) if r in all_local_rooms
+        )
+        assoc_children = frozenset(
+            cid for cid in (src_cid, dst_cid) if cid is not None
+        )
+
+        sn, so = resolve_endpoint_node_offset_from_solutions(ep_src, child_solutions)
+        dn, do = resolve_endpoint_node_offset_from_solutions(ep_dst, child_solutions)
+        warp_axis = chord.warp_ramp_axis
+        compatible = (
+            warp_axis in (0, 1, 2)
+            and disp[warp_axis] == 0
+            and any(d != 0 for d in disp)
+        )
+        pending_edges: list[tuple[int, NodeRef, NodeRef, int]] = []
+        if compatible:
+            for axis, d_val in enumerate(disp):
+                if d_val == 0:
+                    continue
+                if d_val > 0:
+                    u_dag, v_dag = sn, dn
+                    w = min_len * d_val + so[axis] - do[axis]
+                else:
+                    u_dag, v_dag = dn, sn
+                    w = min_len * (-d_val) + do[axis] - so[axis]
+                if not stage0_dag.can_add_edge(axis, u_dag, v_dag, w):
+                    compatible = False
+                    break
+                pending_edges.append((axis, u_dag, v_dag, w))
+
+        seen_edges.add(pair)
+        if compatible:
+            for axis, u_dag, v_dag, w in pending_edges:
+                stage0_dag.add_edge(axis, u_dag, v_dag, w)
+            warp_edges.append(
+                ActiveEdge(
+                    edge_id=f"wr_{chord.src}_{chord.dst}",
+                    src=ep_src,
+                    dst=ep_dst,
+                    direction=disp,
+                    min_length=min_len,
+                    associated_rooms=assoc_rooms,
+                    associated_children=assoc_children,
+                    allow_transverse_slack=True,
+                    is_compacted=chord.is_compacted,
+                    src_extent=src_ext,
+                    dst_extent=dst_ext,
+                    transverse_extent=chord.transverse_extent,
+                    warp_ramp_axis=warp_axis,
+                )
+            )
+        else:
+            soft_edges.append(
+                SoftAttractionEdge(
+                    edge_id=f"soft_{chord.src}_{chord.dst}",
+                    src=ep_src,
+                    dst=ep_dst,
+                    associated_rooms=assoc_rooms,
+                    associated_children=assoc_children,
+                )
+            )
+
+    return tuple(warp_edges), tuple(soft_edges)
+
+
 def inventory_cluster(
     node: SolveTreeNode,
     child_solutions: Mapping[str, NodeSolution],
@@ -1865,6 +2072,18 @@ def inventory_cluster(
     ]
     active_edges = _finalize_active_edges(raw_active_edges, graph, room_extents)
 
+    warp_active_edges, soft_attraction_edges = _build_warp_ramp_edges(
+        node=node,
+        all_local_rooms=all_local_rooms,
+        children=children,
+        child_solutions=child_solutions,
+        child_alignments=split_res.child_alignments,
+        existing_active_edges=active_edges,
+        room_extents=room_extents,
+        seen_edges=seen_edges,
+    )
+    active_edges = (*active_edges, *warp_active_edges)
+
     return ClusterInventory(
         node=node,
         rooms=rooms,
@@ -1881,6 +2100,7 @@ def inventory_cluster(
         coord_unit=coord_unit,
         room_scales=room_scales,
         room_extents=room_extents,
+        soft_attraction_edges=soft_attraction_edges,
     )
 
 
@@ -1893,6 +2113,7 @@ __all__ = [
     "GatewayCutResult",
     "InterChildBridgeHandler",
     "InterChildBridgeResult",
+    "SoftAttractionEdge",
     "SplitPairHandler",
     "SplitPairResult",
     "derive_child_sub_boxes",
@@ -1900,4 +2121,5 @@ __all__ = [
     "get_child_boundary_ports",
     "get_child_coordinate",
     "inventory_cluster",
+    "resolve_endpoint_node_offset_from_solutions",
 ]

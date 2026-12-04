@@ -1480,3 +1480,428 @@ class TestDiagnosticsAndHybridTriggers:
             all_local_rooms=frozenset({1}),
         ).process(aligned_children={"mock_anc"}, equated_children=set())
         assert icb_anc_res.active_edges == ()
+
+
+class TestGeneralizedWarpRamps:
+    """Verify LCA propagation, inventory classification, 3-axis MILP slack, and ray unblocking."""
+
+    def test_pipeline_lca_warp_ramp_chords_and_inventory_dag_downgrade(self) -> None:
+        """Pipeline attaches deduplicated WarpRampChords at LCAs; inventory enforces Stage-0 compatibility."""
+        from romutil.layout.ir import SimplifiedGraph, WarpRampChord
+        from romutil.layout.simplification.warps import WarpSeverer
+        from romutil.models import Exit
+
+        # Block A (1-2-3-4), bridge (4-5), Block B (5-6-7-8), plus warp chords (1, 6) spanning LCA=root
+        # and (5, 7) internal to Block B so its LCA is the child component node.
+        rooms = {v: _room(v) for v in range(1, 9)}
+        edges = _bidir_edges([
+            (1, 2, Direction.east, 1),
+            (2, 3, Direction.north, 1),
+            (3, 4, Direction.west, 1),
+            (4, 1, Direction.south, 1),
+            (4, 5, Direction.east, 1),
+            (5, 6, Direction.east, 1),
+            (6, 7, Direction.north, 1),
+            (7, 8, Direction.west, 1),
+            (8, 5, Direction.south, 1),
+        ]) + (
+            LayoutEdge(src=1, dst=6, direction=int(Direction.south), weight=1, cut=True, metadata={"warp_ramp_axis": 2}),
+            LayoutEdge(src=6, dst=1, direction=int(Direction.north), weight=1, cut=True, metadata={"warp_ramp_axis": 2}),
+            LayoutEdge(src=5, dst=7, direction=int(Direction.east), weight=1, cut=True, metadata={"warp_ramp_axis": 1}),
+            LayoutEdge(src=7, dst=5, direction=int(Direction.west), weight=1, cut=True, metadata={"warp_ramp_axis": 1}),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        chords = tuple(e for e in edges if e.cut)
+        simplified = SimplifiedGraph(graph=graph, severed_chords=chords)
+        tree = PipelineTreeBuilder().build_tree(simplified)
+
+        all_nodes: list[SolveTreeNode] = []
+
+        def _walk(n: SolveTreeNode) -> None:
+            all_nodes.append(n)
+            for ch in n.children:
+                _walk(ch)
+
+        _walk(tree.root)
+        chord_holders = {n.node_id: n.warp_ramp_chords for n in all_nodes if n.warp_ramp_chords}
+        # Undirected pair (1, 6) must deduplicate onto tree.root (its LCA) and (5, 7) onto Block B's node.
+        assert tree.root.node_id in chord_holders
+        assert len(tree.root.warp_ramp_chords) == 1
+        assert tree.root.warp_ramp_chords[0] == WarpRampChord(
+            src=1, dst=6, direction=int(Direction.south), warp_ramp_axis=2, weight=1
+        )
+        internal_holders = [cs for nid, cs in chord_holders.items() if nid != tree.root.node_id]
+        assert len(internal_holders) == 1
+        assert internal_holders[0][0].warp_ramp_axis == 1
+        assert {internal_holders[0][0].src, internal_holders[0][0].dst} == {5, 7}
+
+        # Stage-0 primary compatible chord -> ActiveEdge(warp_ramp_axis=2); conflicting -> SoftAttractionEdge.
+        g_rooms = {
+            1: Room(vnum=1, name="1", description="", area_name="t", exits=()),
+            2: Room(vnum=2, name="2", description="", area_name="t", exits=(Exit(direction=Direction.down, dst_vnum=3),)),
+            3: _room(3),
+            4: _room(4),
+        }
+        g_edges = (
+            LayoutEdge(src=1, dst=2, direction=int(Direction.north), weight=1),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=2, dst=3, direction=int(Direction.down), weight=1),
+            LayoutEdge(src=3, dst=2, direction=int(Direction.up), weight=1),
+            LayoutEdge(src=3, dst=4, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=4, dst=3, direction=int(Direction.west), weight=1),
+            # Cut warp chord (1 -> 3 south, Y conflicts because y(3) == y(2) > y(1))
+            LayoutEdge(src=1, dst=3, direction=int(Direction.south), weight=1, cut=True),
+            # Cut warp chord (1 -> 4 east, X compatible because 3 -> 4 east pushes x(4) > x(1))
+            LayoutEdge(src=1, dst=4, direction=int(Direction.east), weight=1, cut=True),
+        )
+        inv_node = SolveTreeNode(
+            node_id="inv_n",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4}),
+            metadata={
+                "warp_ramp_chords": (
+                    WarpRampChord(src=1, dst=3, direction=int(Direction.south), warp_ramp_axis=2, weight=1),
+                    WarpRampChord(src=1, dst=4, direction=int(Direction.east), warp_ramp_axis=2, weight=1),
+                )
+            },
+        )
+        inv = inventory_cluster(inv_node, {}, LayoutGraph(rooms=g_rooms, edges=g_edges), LayoutOptions())
+        warp_aes = [ae for ae in inv.active_edges if ae.warp_ramp_axis is not None]
+        assert len(warp_aes) == 1
+        assert warp_aes[0].src == 1 and warp_aes[0].dst == 4 and warp_aes[0].warp_ramp_axis == 2
+        assert len(inv.soft_attraction_edges) == 1
+        assert inv.soft_attraction_edges[0].src == 1 and inv.soft_attraction_edges[0].dst == 3
+
+        # Ensure WarpSeverer tag consistency feeds cleanly when zero contradictions remain.
+        assert WarpSeverer().simplify(LayoutGraph(rooms=g_rooms, edges=g_edges)).severed_chords == ()
+
+    def test_formulation_three_axis_warp_slack_objective_and_stage0_invariance(self) -> None:
+        """All three warp-ramp axes create slack, update _get_corridor_box, and stay invariant in Stage 0."""
+        from romutil.layout.ir import WarpRampChord
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+        from romutil.layout.milp.inventory import ClusterInventory, SoftAttractionEdge
+
+        # Check all 3 axes for slack tracking, Z-shear indexing, and Stage-0 invariance.
+        for warp_ax, direction in ((0, (0, 1, 0)), (1, (0, 0, -1)), (2, (1, 0, 0))):
+            graph = LayoutGraph(
+                rooms={1: _room(1), 2: _room(2)},
+                edges=_bidir_edges([(1, 2, Direction.north if warp_ax == 0 else (Direction.down if warp_ax == 1 else Direction.east), 1)]),
+            )
+            r_node = SolveTreeNode("r", TreeNodeType.RIGID_CLUSTER, frozenset({1, 2}), (), {})
+            inv = ClusterInventory(
+                node=r_node,
+                rooms=(1, 2),
+                children=(),
+                boundary_ports=frozenset(),
+                child_solutions={},
+                child_sub_boxes={},
+                active_edges=(
+                    ActiveEdge(
+                        "wr",
+                        1,
+                        2,
+                        direction,
+                        1,
+                        frozenset({1, 2}),
+                        frozenset(),
+                        allow_transverse_slack=False,
+                        warp_ramp_axis=warp_ax,
+                    ),
+                ),
+                soft_attraction_edges=(
+                    SoftAttractionEdge("sa", 1, 2, frozenset({1, 2})),
+                ),
+                child_alignments=(),
+                gateway_anchors={},
+                aligned_children=frozenset(),
+                equated_children=frozenset(),
+                graph=graph,
+            )
+            form = formulate_cluster_model(inv, LayoutOptions())
+            expected_ax = ("x", "y", "z")[warp_ax]
+            assert ("wr", expected_ax) in form._warp_ramp_slack_keys
+            assert ("wr", expected_ax) in form._edge_transverse_slack
+            if warp_ax == 2:
+                from romutil.layout.milp.solver import SolvedClusterExtraction
+
+                env_box = form.get_corridor_envelope_box(inv.active_edges[0], interior=False)
+                assert env_box[5] is not env_box[4]  # Z bounds include z-axis warp slack
+                canon_ext = SolvedClusterExtraction(
+                    raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 3)},
+                    raw_child_offsets={},
+                    solver_status=SolverStatus.OPTIMAL,
+                )
+                assert form._compute_canonical_transverse_shear(canon_ext)[("wr", "z")] == (3, 0)
+                assert not form.has_nonzero_transverse_shear(canon_ext)
+
+            # Warp-ramp slack must remain excluded from Stage-1/2 shear locking & escalation guards.
+            form.lock_transverse_slack()
+            assert not form.has_transverse_slack()
+            form.unlock_transverse_slack()
+            assert not form.unlock_vertical_transverse_slack()
+            assert not form.enforce_min_transverse_slack(1)
+            assert not form.enforce_max_transverse_slack(4)
+            assert not form.activate_conditioned_shear_objective()
+
+        # Solve a full 3-room Z-warp-ramp cluster in Stage 0 without needing Stage-1 shear escalation.
+        z_graph = LayoutGraph(
+            rooms={1: _room(1), 2: _room(2), 3: _room(3)},
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=int(Direction.down), weight=1),
+                LayoutEdge(src=2, dst=1, direction=int(Direction.up), weight=1),
+                LayoutEdge(src=2, dst=3, direction=int(Direction.east), weight=1),
+                LayoutEdge(src=3, dst=2, direction=int(Direction.west), weight=1),
+                LayoutEdge(src=3, dst=1, direction=int(Direction.west), weight=1, cut=True),
+            ),
+        )
+        z_node = SolveTreeNode(
+            node_id="z_cluster",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            metadata={
+                "warp_ramp_chords": (
+                    WarpRampChord(src=3, dst=1, direction=int(Direction.west), warp_ramp_axis=2, weight=1),
+                )
+            },
+        )
+        z_inv = inventory_cluster(z_node, {}, z_graph, LayoutOptions())
+        z_form = formulate_cluster_model(z_inv, LayoutOptions())
+        ext = solve_cluster_with_cutting_planes(formulation=z_form, node=z_node)
+        assert ext.solver_status == SolverStatus.OPTIMAL
+        p1 = ext.raw_parent_coords[1]
+        p2 = ext.raw_parent_coords[2]
+        p3 = ext.raw_parent_coords[3]
+        assert p2[0] == p1[0] and p2[1] == p1[1] and p2[2] < p1[2]
+        assert p3[0] > p2[0] and p3[1] == p2[1] and p3[2] == p2[2]
+        assert p1[0] < p3[0] and p1[1] == p3[1] and p1[2] > p3[2]
+
+    def test_spatial_dag_uniformly_skips_warp_ramp_axis_equality(self) -> None:
+        """ClusterPositionalDAG skips equality constraints specifically on each edge's warp_ramp_axis."""
+        from romutil.layout.milp.inventory import ClusterInventory
+        from romutil.layout.milp.spatial_dag import ClusterPositionalDAG
+        from romutil.layout.positional_dag import AXIS_X, AXIS_Y, AXIS_Z
+
+        graph = LayoutGraph(rooms={v: _room(v) for v in (1, 2, 3, 4)}, edges=())
+        dag_node = SolveTreeNode("dag_test", TreeNodeType.RIGID_CLUSTER, frozenset({1, 2, 3, 4}), (), {})
+        inv = ClusterInventory(
+            node=dag_node,
+            rooms=(1, 2, 3, 4),
+            children=(),
+            boundary_ports=frozenset(),
+            child_solutions={},
+            child_sub_boxes={},
+            active_edges=(
+                ActiveEdge("wx", 1, 2, (0, 1, 0), 1, frozenset({1, 2}), frozenset(), warp_ramp_axis=0),
+                ActiveEdge("wy", 2, 3, (0, 0, -1), 1, frozenset({2, 3}), frozenset(), warp_ramp_axis=1),
+                ActiveEdge("wz", 3, 4, (1, 0, 0), 1, frozenset({3, 4}), frozenset(), warp_ramp_axis=2),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            graph=graph,
+        )
+        form = formulate_cluster_model(inv, LayoutOptions())
+        dag = ClusterPositionalDAG.from_formulation(form)
+
+        # Equalities on warp_ramp_axis (X for 1->2, Y for 2->3, Z for 3->4) must be omitted.
+        assert dag.can_add_edge(AXIS_X, 1, 2, 1) and dag.can_add_edge(AXIS_X, 2, 1, 1)
+        assert dag.can_add_edge(AXIS_Y, 2, 3, 1) and dag.can_add_edge(AXIS_Y, 3, 2, 1)
+        assert dag.can_add_edge(AXIS_Z, 3, 4, 1) and dag.can_add_edge(AXIS_Z, 4, 3, 1)
+        # Rigid non-warp transverse axes stay locked to equality (contradicted by strict offset > 0).
+        assert not dag.can_add_edge(AXIS_Z, 1, 2, 1)
+        assert not dag.can_add_edge(AXIS_X, 2, 3, 1)
+        assert not dag.can_add_edge(AXIS_Y, 3, 4, 1)
+
+    def test_reactive_split_warp_ramp_helpers_and_subchild_seed_resolution(self) -> None:
+        """Covers warp-ramp exemptions in shear/diagnostic helpers and kept_sub_child seed resolution."""
+        from romutil.layout.milp.inventory import ClusterInventory
+        from romutil.layout.milp.reactive_split import _find_directional_cut
+
+        sp_child = SolveTreeNode(
+            "sp",
+            TreeNodeType.SERIES_LOOP,
+            frozenset({10, 11}),
+            (),
+            _split_pair_meta(10, 11),
+        )
+        parent = SolveTreeNode("p", TreeNodeType.RIGID_CLUSTER, frozenset({1, 2}), (sp_child,), {})
+        sp_sol = _node_sol("sp", {10: Coord3D(0, 0, 0), 11: Coord3D(0, 0, 2)})
+        graph = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 10, 11, 20)},
+            edges=_bidir_edges([(1, 10, Direction.east, 1), (10, 11, Direction.up, 1), (2, 11, Direction.east, 1)]),
+        )
+        inv = ClusterInventory(
+            node=parent,
+            rooms=(1, 2),
+            children=(sp_child,),
+            boundary_ports=frozenset(),
+            child_solutions={"sp": sp_sol},
+            child_sub_boxes={},
+            active_edges=(
+                ActiveEdge(
+                    "wr_z",
+                    2,
+                    ("sp", 11),
+                    (1, 0, 0),
+                    1,
+                    frozenset({2}),
+                    frozenset({"sp"}),
+                    allow_transverse_slack=True,
+                    warp_ramp_axis=2,
+                ),
+                ActiveEdge("gw_1", 1, ("sp", 10), (1, 0, 0), 1, frozenset({1}), frozenset({"sp"})),
+                ActiveEdge("bridge", 1, 2, (0, 1, 0), 1, frozenset({1, 2}), frozenset()),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            graph=graph,
+        )
+
+        # Zero planar shear when only Z varies on a warp_ramp_axis=2 East edge.
+        sol_z_only = NodeSolution("p", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 0, 0)}, metadata={"child_offsets": {"sp": Coord3D(1, 0, 0)}})
+        assert detect_planar_transverse_shear(sol_z_only, inv, (sp_child,), {"sp": sp_sol}) == []
+        # Non-warp axis Y shear still gets flagged.
+        sol_y_shear = NodeSolution("p", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 2, 0)}, metadata={"child_offsets": {"sp": Coord3D(1, 0, 0)}})
+        sheared = detect_planar_transverse_shear(sol_y_shear, inv, (sp_child,), {"sp": sp_sol})
+        assert len(sheared) == 1 and sheared[0][1] == 1 and sheared[0][2] == -2
+
+        # Diagnostic LP absorbs Z on warp_ramp_axis=2 without reporting Z deformation.
+        inv_z_free = ClusterInventory(
+            node=parent,
+            rooms=(1, 2),
+            children=(sp_child,),
+            boundary_ports=frozenset(),
+            child_solutions={"sp": sp_sol},
+            child_sub_boxes={},
+            active_edges=(
+                ActiveEdge("gw_1", 1, ("sp", 10), (1, 0, 0), 1, frozenset({1}), frozenset({"sp"})),
+                ActiveEdge(
+                    "wr_z",
+                    2,
+                    ("sp", 11),
+                    (1, 0, 0),
+                    1,
+                    frozenset({2}),
+                    frozenset({"sp"}),
+                    allow_transverse_slack=True,
+                    warp_ramp_axis=2,
+                ),
+                ActiveEdge("eq_y", 1, 2, (0, 0, 1), 1, frozenset({1, 2}), frozenset()),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            graph=graph,
+        )
+        assert solve_3d_deformation_diagnostic(inv_z_free, [sp_child]) == []
+
+        # _find_directional_cut resolves interface room inside kept_sub_child back to sc_attach.
+        sub_child = SolveTreeNode("kept_sc", TreeNodeType.BLOCK, frozenset({20}), (), _bridge_meta(11, 20, Direction.north, 1))
+        shell_child = SolveTreeNode("shell", TreeNodeType.SERIES_LOOP, frozenset({10, 11, 12}), (sub_child,), _split_pair_meta(10, 12))
+        cut_graph = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 10, 11, 12, 20)},
+            edges=_bidir_edges([
+                (1, 10, Direction.east, 1),
+                (10, 11, Direction.east, 1),
+                (11, 12, Direction.east, 1),
+                (12, 2, Direction.east, 1),
+                (11, 20, Direction.north, 1),
+            ]),
+        )
+        cut_res = _find_directional_cut(
+            child=shell_child,
+            s_rooms={20},
+            t_rooms={12},
+            direction=(1, 0, 0),
+            parent_attach_rooms={1, 2},
+            graph=cut_graph,
+        )
+        assert cut_res is not None
+        side_s, side_t, *_rest = cut_res
+        assert 11 in side_s and 12 in side_t
+        # Overlapping resolved seeds cleanly return None.
+        assert (
+            _find_directional_cut(
+                child=shell_child,
+                s_rooms={20},
+                t_rooms={11},
+                direction=(1, 0, 0),
+                parent_attach_rooms={1, 2},
+                graph=cut_graph,
+            )
+            is None
+        )
+
+    def test_anchored_bridge_cut_subbox_outward_ray_unblocking(self) -> None:
+        """Anchored BridgeCut resolves outward ray trapped inside an interior child sub-box."""
+        from romutil.layout.geometry import BoundingBox3D
+        from romutil.layout.ir import BridgeCut
+        from romutil.layout.milp.tree import _try_resolve_severed_bridge_ray_blockage
+
+        # External parent anchor 100 bridges East to 1; 100 also has an uncut outward South neighbor 200.
+        # Child sub-box sits East of 1 and south enough to block 100's South ray unless shifted East.
+        graph = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 10, 100, 200)},
+            edges=_bidir_edges([
+                (100, 1, Direction.east, 1),
+                (100, 200, Direction.south, 1),
+                (1, 10, Direction.east, 1),
+            ]),
+        )
+        sub_child = SolveTreeNode(
+            "sc_east",
+            TreeNodeType.BLOCK,
+            frozenset({10}),
+            (),
+            _bridge_meta(1, 10, Direction.east, 1),
+        )
+        sub_sol = NodeSolution(
+            "sc_east",
+            {10: Coord3D(0, 0, 0)},
+            port_coordinates={1: Coord3D(1, 1, 0)},
+            sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0),),
+        )
+        anchored_bridge = SolveTreeNode(
+            "br_anc",
+            TreeNodeType.BLOCK,
+            frozenset({1}),
+            (sub_child,),
+            {
+                "cut_type": CutType.BRIDGE,
+                "bridge_edge": (100, 1),
+                "direction": int(Direction.east),
+                "weight": 1,
+                "anchor_vnum": 100,
+                "cut_contract": BridgeCut((100, 1), int(Direction.east), 1, anchor_vnum=100),
+            },
+        )
+        blocked_sol = NodeSolution(
+            "br_anc",
+            {1: Coord3D(1, 1, 0)},
+            port_coordinates={100: Coord3D(0, 1, 0)},
+            metadata={
+                "child_offsets": {"sc_east": Coord3D(0, 0, 0)},
+                "child_sub_boxes": {"sc_east": (BoundingBox3D(0, 0, 0, 0, 0, 0),)},
+                "all_room_coordinates": {1: Coord3D(1, 1, 0), 10: Coord3D(0, 0, 0), 100: Coord3D(0, 1, 0)},
+            },
+        )
+        resolved = _try_resolve_severed_bridge_ray_blockage(
+            node=anchored_bridge,
+            node_sol=blocked_sol,
+            child_solutions_map={"sc_east": sub_sol},
+            graph=graph,
+            options=LayoutOptions(timeout_seconds=10),
+        )
+        assert resolved is not None
+        p_anc = resolved.port_coordinates[100]
+        sb_off = resolved.metadata["child_offsets"]["sc_east"]
+        for sb in resolved.metadata["child_sub_boxes"]["sc_east"]:
+            # South ray (-Y) from 100 must no longer intersect sc_east's sub-box.
+            assert not (
+                sb_off.y + sb.min_y < p_anc.y
+                and sb_off.x + sb.min_x <= p_anc.x <= sb_off.x + sb.max_x
+            )

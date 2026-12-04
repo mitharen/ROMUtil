@@ -18,7 +18,7 @@ from romutil.layout.positional_dag import (
 from romutil.layout.milp.inventory import (
     ActiveEdge,
     EndpointRef,
-    get_child_coordinate,
+    resolve_endpoint_node_offset_from_solutions,
 )
 
 if TYPE_CHECKING:
@@ -81,20 +81,8 @@ def resolve_endpoint_node_offset(
     For child port references (cid, room_id), the base variable node is the child cluster origin
     identifier (str) with offset equal to the child-local port coordinate.
     """
-    if isinstance(ref, int):
-        return ref, (0, 0, 0)
-
-    cid, v = ref
-    child_solutions = getattr(inventory, "child_solutions", {}) if inventory is not None else {}
-    if cid in child_solutions:
-        c_sol = child_solutions[cid]
-        loc = get_child_coordinate(c_sol, v)
-        if loc is None and hasattr(c_sol, "local_coordinates") and v in c_sol.local_coordinates:
-            loc = c_sol.local_coordinates[v]
-        if loc is not None:
-            return cid, (int(loc.x), int(loc.y), int(loc.z))
-
-    return cid, (0, 0, 0)
+    child_solutions = getattr(inventory, "child_solutions", None) if inventory is not None else None
+    return resolve_endpoint_node_offset_from_solutions(ref, child_solutions)
 
 
 def _get_child_sub_box_bounds(
@@ -413,38 +401,24 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
                 dx, dy, dz = ae.direction
                 min_len = int(getattr(ae, "min_length", 1))
                 allow_transverse = bool(getattr(ae, "allow_transverse_slack", False))
+                warp_axis = getattr(ae, "warp_ramp_axis", None)
 
                 src_node, src_off = resolve_endpoint_node_offset(ae.src, inventory)
                 dst_node, dst_off = resolve_endpoint_node_offset(ae.dst, inventory)
 
-                # Process X axis
-                if dx > 0:
-                    w = min_len * dx + src_off[0] - dst_off[0]
-                    dag.add_edge(AXIS_X, src_node, dst_node, w)
-                elif dx < 0:
-                    w = min_len * (-dx) + dst_off[0] - src_off[0]
-                    dag.add_edge(AXIS_X, dst_node, src_node, w)
-                elif not (allow_transverse and (dy != 0 or dz != 0)):
-                    dag.add_equality(AXIS_X, src_node, dst_node, src_off[0] - dst_off[0])
-
-                # Process Y axis
-                if dy > 0:
-                    w = min_len * dy + src_off[1] - dst_off[1]
-                    dag.add_edge(AXIS_Y, src_node, dst_node, w)
-                elif dy < 0:
-                    w = min_len * (-dy) + dst_off[1] - src_off[1]
-                    dag.add_edge(AXIS_Y, dst_node, src_node, w)
-                elif not (allow_transverse and (dx != 0 or dz != 0)):
-                    dag.add_equality(AXIS_Y, src_node, dst_node, src_off[1] - dst_off[1])
-
-                # Process Z axis
-                if dz > 0:
-                    w = min_len * dz + src_off[2] - dst_off[2]
-                    dag.add_edge(AXIS_Z, src_node, dst_node, w)
-                elif dz < 0:
-                    w = min_len * (-dz) + dst_off[2] - src_off[2]
-                    dag.add_edge(AXIS_Z, dst_node, src_node, w)
-                else:
-                    dag.add_equality(AXIS_Z, src_node, dst_node, src_off[2] - dst_off[2])
+                dims = ((AXIS_X, dx), (AXIS_Y, dy), (AXIS_Z, dz))
+                for axis, d_val in dims:
+                    if d_val > 0:
+                        w = min_len * d_val + src_off[axis] - dst_off[axis]
+                        dag.add_edge(axis, src_node, dst_node, w)
+                    elif d_val < 0:
+                        w = min_len * (-d_val) + dst_off[axis] - src_off[axis]
+                        dag.add_edge(axis, dst_node, src_node, w)
+                    elif warp_axis != axis:
+                        if axis != AXIS_Z and allow_transverse and any(
+                            other_d != 0 for other_ax, other_d in dims if other_ax != axis
+                        ):
+                            continue
+                        dag.add_equality(axis, src_node, dst_node, src_off[axis] - dst_off[axis])
 
         return dag
