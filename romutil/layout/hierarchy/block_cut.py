@@ -247,20 +247,31 @@ class BlockCutDecompositionPass(TreeTransformationPass):
             accum_rooms = set(node_rooms)
             active_dirs = {node_disp}
 
+            def _is_leaf_block(b_idx: int, anchor: int) -> bool:
+                return len(_get_cut_metadata(b_idx, anchor)[1]) == 1 and not block_children[b_idx]
+
             def expand(curr_b: int) -> list[SolveTreeNode]:
                 nonlocal accum_rooms, active_dirs, counter
                 children_out: list[SolveTreeNode] = []
-                for child_idx, child_anchor in block_children[curr_b]:
+                children = block_children[curr_b]
+                non_leaf_count = sum(1 for ci, ca in children if not _is_leaf_block(ci, ca))
+                is_branch_fork = non_leaf_count >= 2
+                for child_idx, child_anchor in children:
                     c_meta, c_rooms = _get_cut_metadata(child_idx, child_anchor)
                     c_disp = (
                         _planar_disp(c_meta.get("direction"))
                         if c_meta.get("cut_type") == CutType.BRIDGE
                         else None
                     )
+                    is_leaf = len(c_rooms) == 1 and not block_children[child_idx]
+                    # Multi-branch forks (non_leaf_count >= 2) split non-leaf subtrees into child
+                    # BridgeCut blocks so independent corridors decompose cleanly, while still
+                    # absorbing 1-room leaf alcoves and linear caterpillar spines (< 4 dirs).
                     if (
                         len(c_rooms) == 1
                         and c_disp is not None
                         and len(active_dirs | {c_disp}) < 4
+                        and (not is_branch_fork or is_leaf)
                     ):
                         counter += 1
                         accum_rooms.update(c_rooms)

@@ -1519,11 +1519,13 @@ class OrthogonalBridgePromotionPass:
 
             # Direct promotion of child bridge cut:
             # - Both child and node must be BridgeCut blocks
+            # - Node must be a linear rung (len(node.children) <= 1), not a branching hub
             # - Anchor room of child must be directly in node.rooms
             # - Departing in an orthogonal planar direction to any parent incident planar dir
             can_bubble_direct = (
                 has_parent_block
                 and node_is_bridge
+                and node_is_linear_rung
                 and c_is_bridge
                 and isinstance(c_contract, BridgeCut)
                 and c_contract.anchor_vnum is not None

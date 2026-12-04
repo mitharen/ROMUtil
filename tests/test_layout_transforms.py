@@ -2837,6 +2837,91 @@ class TestOrthogonalBridgePromotionPass:
         spine1_children = {c.node_id for c in new_spine_1.children}
         assert spine1_children == {"spine_2", "orth_child"}
 
+    def test_branching_hub_blocks_direct_orthogonal_promotion(self) -> None:
+        """Branching hubs (len(children) >= 2) do not directly promote orthogonal subtrees."""
+        orth_branch = SolveTreeNode(
+            node_id="orth_branch",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({3, 4}),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(2, 3),
+                    direction=int(Direction.north),
+                    weight=1,
+                    anchor_vnum=2,
+                )
+            },
+        )
+        collinear_branch = SolveTreeNode(
+            node_id="collinear_branch",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({5, 6}),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(2, 5),
+                    direction=int(Direction.east),
+                    weight=1,
+                    anchor_vnum=2,
+                )
+            },
+        )
+        hub = SolveTreeNode(
+            node_id="hub",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2}),
+            children=(orth_branch, collinear_branch),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2),
+                    direction=int(Direction.east),
+                    weight=1,
+                    anchor_vnum=1,
+                )
+            },
+        )
+        hub_root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1}),
+            children=(hub,),
+        )
+        hub_tree = SolveTree(root=hub_root, components=(hub_root,))
+        hub_transformed = OrthogonalBridgePromotionPass().apply(hub_tree)
+
+        assert len(hub_transformed.root.children) == 1
+        new_hub = hub_transformed.root.children[0]
+        assert new_hub.node_id == "hub"
+        assert {c.node_id for c in new_hub.children} == {
+            "orth_branch",
+            "collinear_branch",
+        }
+
+        # Same orthogonal branch DOES promote directly when parent is a linear rung.
+        linear_rung = SolveTreeNode(
+            node_id="linear_rung",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2}),
+            children=(orth_branch,),
+            metadata=hub.metadata,
+        )
+        linear_root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1}),
+            children=(linear_rung,),
+        )
+        linear_tree = SolveTree(root=linear_root, components=(linear_root,))
+        linear_transformed = OrthogonalBridgePromotionPass().apply(linear_tree)
+
+        assert {c.node_id for c in linear_transformed.root.children} == {
+            "linear_rung",
+            "orth_branch",
+        }
+        new_linear_rung = next(
+            c for c in linear_transformed.root.children if c.node_id == "linear_rung"
+        )
+        assert new_linear_rung.children == ()
+
     def test_midennir_solves_optimally_with_zero_collisions(self) -> None:
         """midennir.are solves to OPTIMAL status with 0 duplicate coordinates."""
         from romutil.layout.engine import HierarchicalLayoutSolver
@@ -3002,3 +3087,68 @@ class TestBlockCutMonotoneBridgeGrouping:
         assert w3.rooms == frozenset({7})
         assert w3.metadata.get("bridge_edge") == (6, 7)
         assert w3.metadata.get("direction") == int(Direction.west)
+
+    def test_topological_fork_splits_non_leaf_branches_while_absorbing_leaf_alcove(
+        self,
+    ) -> None:
+        """Multi-branch forks split non-leaf subtrees (< 4 dirs) while absorbing leaf alcoves."""
+        # Root cycle: 0-10-11-0; trunk: 0 -E-> 1 -E-> 2
+        # Fork at 2 (only 3 cardinal dirs total: E, N, S):
+        #   - Non-leaf branch A: 2 -N-> 3 -N-> 4
+        #   - Non-leaf branch B: 2 -E-> 5 -E-> 6
+        #   - 1-room leaf alcove: 2 -S-> 7
+        graph = self._graph_from_edges([
+            (0, 10, Direction.north),
+            (10, 11, Direction.east),
+            (11, 0, Direction.south),
+            (0, 1, Direction.east),
+            (1, 2, Direction.east),
+            (2, 3, Direction.north),
+            (3, 4, Direction.north),
+            (2, 5, Direction.east),
+            (5, 6, Direction.east),
+            (2, 7, Direction.south),
+        ])
+        tree = BlockCutDecompositionPass().apply(SolveTree.seed(graph))
+        comp_root = tree.root
+        assert len(comp_root.children) == 1
+        trunk = comp_root.children[0]
+        assert trunk.rooms == frozenset({1, 2, 7})
+        assert len(trunk.children) == 2
+
+        by_rooms = {c.rooms: c for c in trunk.children}
+        assert frozenset({3, 4}) in by_rooms
+        assert frozenset({5, 6}) in by_rooms
+        north_child = by_rooms[frozenset({3, 4})]
+        east_child = by_rooms[frozenset({5, 6})]
+        assert isinstance(north_child.cut_contract, BridgeCut)
+        assert north_child.metadata.get("bridge_edge") == (2, 3)
+        assert north_child.metadata.get("direction") == int(Direction.north)
+        assert north_child.metadata.get("anchor_vnum") == 2
+        assert isinstance(east_child.cut_contract, BridgeCut)
+        assert east_child.metadata.get("bridge_edge") == (2, 5)
+        assert east_child.metadata.get("direction") == int(Direction.east)
+        assert east_child.metadata.get("anchor_vnum") == 2
+
+    def test_linear_caterpillar_with_leaf_alcoves_absorbs_monotonically(self) -> None:
+        """Linear caterpillar spines (non_leaf_count <= 1) with leaf alcoves absorb into one block."""
+        # Root cycle: 0-10-11-0
+        # Caterpillar spine: 0 -E-> 1 -E-> 3 -E-> 5 -E-> 6
+        # Side 1-room leaf alcoves: 1 -N-> 2, 3 -S-> 4 (3 planar dirs total: E, N, S)
+        graph = self._graph_from_edges([
+            (0, 10, Direction.north),
+            (10, 11, Direction.east),
+            (11, 0, Direction.south),
+            (0, 1, Direction.east),
+            (1, 2, Direction.north),
+            (1, 3, Direction.east),
+            (3, 4, Direction.south),
+            (3, 5, Direction.east),
+            (5, 6, Direction.east),
+        ])
+        tree = BlockCutDecompositionPass().apply(SolveTree.seed(graph))
+        comp_root = tree.root
+        assert len(comp_root.children) == 1
+        grouped = comp_root.children[0]
+        assert grouped.rooms == frozenset({1, 2, 3, 4, 5, 6})
+        assert grouped.children == ()
