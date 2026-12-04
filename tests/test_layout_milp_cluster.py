@@ -7999,3 +7999,188 @@ class TestAdaptivePhase1PolishAndConvergenceBudget:
         ]
         assert not hasattr(form.model, "transverse_slack_ub")
         assert not hasattr(form.model, "horizontal_transverse_slack_lb")
+
+
+class TestUnsatisfiablePhysicalCollisionEarlyExit:
+    """Tests for immediate termination on physical UNSATISFIABLE_COLLISION deadlocks."""
+
+    @staticmethod
+    def _build_three_room_formulation() -> tuple[SolveTreeNode, ClusterFormulation]:
+        rooms = {v: _make_room(v) for v in (1, 2, 3)}
+        edges = (
+            LayoutEdge(src=1, dst=2, direction=Direction.east, weight=1),
+            LayoutEdge(src=2, dst=1, direction=Direction.west, weight=1),
+            LayoutEdge(src=2, dst=3, direction=Direction.east, weight=1),
+            LayoutEdge(src=3, dst=2, direction=Direction.west, weight=1),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        node = SolveTreeNode(
+            node_id="unsat_phys_node",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+        )
+        inv = inventory_cluster(node=node, child_solutions={}, graph=graph)
+        return node, formulate_cluster_model(inv)
+
+    def test_physical_unsatisfiable_collision_raises_immediately_despite_new_cuts(self) -> None:
+        """Physical unsatisfiable_collisions raises UnresolvableCollisionError without extra passes even when new_cuts > 0."""
+        from romutil.layout.milp.cluster import (
+            SolvedClusterExtraction,
+            UnresolvableCollisionError,
+            solve_cluster_with_cutting_planes,
+        )
+
+        node, form = self._build_three_room_formulation()
+        coll_ext = SolvedClusterExtraction(
+            {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 0, 0)},
+            {},
+            SolverStatus.OPTIMAL,
+        )
+        unsat_viol = ClearanceViolation(
+            category="parent_room",
+            item_a=1,
+            item_b=2,
+        )
+        other_viol = ClearanceViolation(
+            category="parent_room",
+            item_a=2,
+            item_b=3,
+        )
+
+        def mock_inject(
+            violations: Sequence[ClearanceViolation],
+            extraction: Any = None,
+            **kwargs: Any,
+        ) -> int:
+            form.clearance_builder.unsatisfiable_collisions.append(unsat_viol)
+            return 1  # Positive cuts injected for another pair
+
+        solve_mock = MagicMock(return_value=coll_ext)
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", solve_mock),
+            patch(
+                "romutil.layout.milp.cluster.detect_cluster_collisions",
+                return_value=[unsat_viol, other_viol],
+            ),
+            patch.object(
+                form.clearance_builder,
+                "inject_clearance_cuts",
+                side_effect=mock_inject,
+            ),
+        ):
+            with pytest.raises(UnresolvableCollisionError) as exc_info:
+                solve_cluster_with_cutting_planes(
+                    formulation=form,
+                    node=node,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+
+        assert solve_mock.call_count == 1
+        assert unsat_viol in exc_info.value.collisions
+
+    def test_crossing_only_unsatisfiable_collision_does_not_abort_physical_loop(self) -> None:
+        """A corridor_crossing entry in unsatisfiable_collisions does not abort physical cut resolution."""
+        from romutil.layout.milp.cluster import (
+            SolvedClusterExtraction,
+            solve_cluster_with_cutting_planes,
+        )
+
+        node, form = self._build_three_room_formulation()
+        coll_ext = SolvedClusterExtraction(
+            {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 0, 0)},
+            {},
+            SolverStatus.FEASIBLE,
+        )
+        clean_ext = SolvedClusterExtraction(
+            {1: (0, 0, 0), 2: (1, 0, 0), 3: (2, 0, 0)},
+            {},
+            SolverStatus.OPTIMAL,
+        )
+        phys_viol = ClearanceViolation(
+            category="parent_room",
+            item_a=2,
+            item_b=3,
+        )
+        crossing_unsat = ClearanceViolation(
+            category="corridor_crossing",
+            item_a=0,
+            item_b=1,
+        )
+        form.clearance_builder.unsatisfiable_collisions.append(crossing_unsat)
+
+        solve_mock = MagicMock(side_effect=[coll_ext, clean_ext, clean_ext])
+        detect_mock = MagicMock(side_effect=[[phys_viol], [], []])
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", solve_mock),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", detect_mock),
+            patch.object(form.clearance_builder, "inject_clearance_cuts", return_value=1),
+        ):
+            ext = solve_cluster_with_cutting_planes(
+                formulation=form,
+                node=node,
+                options=LayoutOptions(timeout_seconds=10),
+            )
+
+        assert ext is clean_ext
+        assert solve_mock.call_count >= 2
+
+    def test_physical_unsatisfiable_collision_uses_verified_incumbent_after_unit_crossing_cuts(
+        self,
+    ) -> None:
+        """When unit_crossing_cuts_injected is True, physical unsatisfiable_collisions restores verified incumbent."""
+        from romutil.layout.milp.cluster import (
+            SolvedClusterExtraction,
+            solve_cluster_with_cutting_planes,
+        )
+
+        node, form = self._build_three_room_formulation()
+        clean_ext = SolvedClusterExtraction(
+            {1: (0, 0, 0), 2: (1, 0, 0), 3: (2, 0, 0)},
+            {},
+            SolverStatus.OPTIMAL,
+        )
+        post_unit_coll_ext = SolvedClusterExtraction(
+            {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 0, 0)},
+            {},
+            SolverStatus.FEASIBLE,
+        )
+        crossing_viol = ClearanceViolation(
+            category="corridor_crossing",
+            item_a=0,
+            item_b=1,
+        )
+        phys_unsat = ClearanceViolation(
+            category="parent_room",
+            item_a=1,
+            item_b=2,
+        )
+
+        def mock_inject(
+            violations: Sequence[ClearanceViolation],
+            extraction: Any = None,
+            **kwargs: Any,
+        ) -> int:
+            if any(v.category == "parent_room" for v in violations):
+                form.clearance_builder.unsatisfiable_collisions.append(phys_unsat)
+                return 1
+            return 1  # unit-crossing cut injected
+
+        solve_mock = MagicMock(side_effect=[clean_ext, post_unit_coll_ext])
+        detect_mock = MagicMock(side_effect=[[crossing_viol], [phys_unsat]])
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", solve_mock),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", detect_mock),
+            patch.object(
+                form.clearance_builder,
+                "inject_clearance_cuts",
+                side_effect=mock_inject,
+            ),
+        ):
+            ext = solve_cluster_with_cutting_planes(
+                formulation=form,
+                node=node,
+                options=LayoutOptions(timeout_seconds=30),
+            )
+
+        assert ext is clean_ext
+        assert solve_mock.call_count == 2

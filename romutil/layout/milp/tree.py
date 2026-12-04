@@ -47,6 +47,7 @@ from romutil.layout.milp.reactive_split import (
     get_child_interface_rooms,
     is_split_pair_origin,
     is_splittable_child,
+    solve_3d_deformation_diagnostic,
     split_child_along_direction,
 )
 from romutil.layout.protocols import TreeSolver
@@ -1951,6 +1952,40 @@ class HierarchicalTreeSolver(TreeSolver):
                             reactive_unpacked_ids.pop(art_c.node_id, None)
                         break
                     except LayoutInfeasibleError:
+                        if can_split_more:
+                            splittable_inf = [
+                                c
+                                for c in effective_children
+                                if is_splittable_child(
+                                    c, inv_round, effective_child_solutions
+                                )
+                            ]
+                            split_ok = False
+                            for _diag_attempt in range(_MAX_DIAGNOSTIC_RETRIES):
+                                diag_candidates = solve_3d_deformation_diagnostic(
+                                    inventory=inv_round,
+                                    splittable_children=splittable_inf,
+                                    solver_name=self.solver_name,
+                                    graph=g,
+                                    failed_splits=failed_splits,
+                                )
+                                if not diag_candidates:
+                                    break
+                                for cid, s_rooms, t_rooms, u_dir in diag_candidates:
+                                    if _try_apply_split_request(
+                                        cid,
+                                        s_rooms,
+                                        t_rooms,
+                                        u_dir,
+                                        inv_round,
+                                        preserve_lp_sign=True,
+                                    ):
+                                        split_ok = True
+                                        break
+                                if split_ok:
+                                    break
+                            if split_ok:
+                                continue
                         if best_valid_state is not None:
                             cluster_sol_opt = _restore_best_valid_state()
                             break

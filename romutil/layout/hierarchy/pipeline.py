@@ -152,6 +152,49 @@ def _attach_warp_ramp_chords(
     return SolveTree(root=new_root, components=components, graph=tree.graph)
 
 
+def _attach_cross_component_severed_edges(
+    tree: SolveTree,
+    severed_chords: Sequence[LayoutEdge],
+) -> SolveTree:
+    """Attach deduplicated cross-component severed edges onto WORLD_ROOT metadata."""
+    if (
+        not severed_chords
+        or tree.root.node_type != TreeNodeType.WORLD_ROOT
+        or len(tree.root.children) < 2
+    ):
+        return tree
+
+    subtree_map: dict[int, frozenset[int]] = {}
+    _collect_subtree_room_map(tree.root, subtree_map)
+    room_to_comp: dict[int, str] = {}
+    for comp in tree.root.children:
+        for room_id in subtree_map[id(comp)]:
+            room_to_comp[room_id] = comp.node_id
+
+    cross_edges: set[tuple[int, int, int]] = set()
+    for edge in severed_chords:
+        if edge.src == edge.dst:
+            continue
+        comp_src = room_to_comp.get(edge.src)
+        comp_dst = room_to_comp.get(edge.dst)
+        if comp_src is not None and comp_dst is not None and comp_src != comp_dst:
+            cross_edges.add((edge.src, edge.dst, int(edge.direction)))
+
+    if not cross_edges:
+        return tree
+
+    new_meta = dict(tree.root.metadata)
+    new_meta["cross_component_severed_edges"] = tuple(sorted(cross_edges))
+    new_root = SolveTreeNode(
+        node_id=tree.root.node_id,
+        node_type=tree.root.node_type,
+        rooms=tree.root.rooms,
+        children=tree.root.children,
+        metadata=new_meta,
+    )
+    return SolveTree(root=new_root, components=new_root.children, graph=tree.graph)
+
+
 class PipelineTreeBuilder(TreeBuilder):
     """Stage 3 tree builder executing a sequential pipeline of tree transformation passes."""
 
@@ -202,7 +245,8 @@ class PipelineTreeBuilder(TreeBuilder):
         """Decompose a simplified graph into a hierarchical SolveTree via the pipeline."""
         seed = SolveTree.seed(simplified.graph)
         tree = self._pipeline.apply(seed)
-        return _attach_warp_ramp_chords(tree, simplified.severed_chords)
+        tree = _attach_warp_ramp_chords(tree, simplified.severed_chords)
+        return _attach_cross_component_severed_edges(tree, simplified.severed_chords)
 
 
 SpqrTreeBuilder = PipelineTreeBuilder

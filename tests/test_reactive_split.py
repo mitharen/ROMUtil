@@ -1905,3 +1905,114 @@ class TestGeneralizedWarpRamps:
                 sb_off.y + sb.min_y < p_anc.y
                 and sb_off.x + sb.min_x <= p_anc.x <= sb_off.x + sb.max_x
             )
+
+
+class TestInfeasibilityReactiveDiagnosticSplit:
+    """Tests for 3D deformation diagnostic splitting triggered on LayoutInfeasibleError."""
+
+    def test_infeasible_parent_invokes_3d_diagnostic_and_splits_rigid_multifloor_child(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """HierarchicalTreeSolver invokes solve_3d_deformation_diagnostic on LayoutInfeasibleError to split a rigid multi-floor child."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11, 12, 13, 14)}
+        pairs = [
+            # Child 2-cut bridge: 1 -E-> 2 -Up-> 3 -E-> 4 (child solve fixes dz(3 - 2) == +1).
+            (1, 2, Direction.east, 1),
+            (2, 3, Direction.up, 1),
+            (3, 4, Direction.east, 1),
+            # Parallel parent track at y=+1 requires dz(4 - 1) >= +2, contradicting rigid child dz == +1 until split!
+            (1, 10, Direction.north, 1),
+            (10, 11, Direction.up, 1),
+            (11, 12, Direction.up, 1),
+            (12, 13, Direction.east, 1),
+            (13, 14, Direction.east, 1),
+            (14, 4, Direction.south, 1),
+        ]
+        graph = LayoutGraph(rooms=rooms, edges=_bidir_edges(pairs))
+        simplified = SimplifiedGraph(graph=graph, corridors=(), severed_chords=())
+
+        child_sp = SolveTreeNode(
+            node_id="sp_multifloor",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10, 11, 12, 13, 14}),
+            children=(child_sp,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        orig_diag = tree_mod.solve_3d_deformation_diagnostic
+        diag_calls: list[list[tuple[str, set[int], set[int], tuple[int, int, int]]]] = []
+
+        def _spy_diag(*args: object, **kwargs: object):
+            res = orig_diag(*args, **kwargs)  # type: ignore[arg-type]
+            diag_calls.append(res)
+            return res
+
+        monkeypatch.setattr(tree_mod, "solve_3d_deformation_diagnostic", _spy_diag)
+
+        opts = LayoutOptions(timeout_seconds=10)
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, opts)
+        assembled = HierarchicalLayoutAssembler().assemble(tree, tree_sol, simplified, opts)
+
+        assert assembled.diagnostics.status == SolverStatus.OPTIMAL
+        assert diag_calls, "Expected solve_3d_deformation_diagnostic to be invoked on LayoutInfeasibleError"
+        assert any(
+            req[0] == "sp_multifloor" and req[3] == (0, 0, 1)
+            for batch in diag_calls
+            for req in batch
+        )
+        assert_zero_coordinate_collisions(assembled)
+        assert assembled.coordinates[3].z - assembled.coordinates[2].z >= 2
+        assert assembled.coordinates[12].z - assembled.coordinates[1].z >= 2
+
+    def test_infeasible_parent_reraises_when_3d_diagnostic_finds_no_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """When solve_3d_deformation_diagnostic yields no valid splits, LayoutInfeasibleError still propagates."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11, 12, 13, 14)}
+        pairs = [
+            (1, 2, Direction.east, 1),
+            (2, 3, Direction.up, 1),
+            (3, 4, Direction.east, 1),
+            (1, 10, Direction.north, 1),
+            (10, 11, Direction.up, 1),
+            (11, 12, Direction.up, 1),
+            (12, 13, Direction.east, 1),
+            (13, 14, Direction.east, 1),
+            (14, 4, Direction.south, 1),
+        ]
+        graph = LayoutGraph(rooms=rooms, edges=_bidir_edges(pairs))
+        child_sp = SolveTreeNode(
+            node_id="sp_multifloor",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10, 11, 12, 13, 14}),
+            children=(child_sp,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        monkeypatch.setattr(tree_mod, "solve_3d_deformation_diagnostic", lambda **_kw: [])
+        with pytest.raises(LayoutInfeasibleError):
+            HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))

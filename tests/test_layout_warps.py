@@ -980,3 +980,101 @@ class TestGeneralizedSingleAxisWarpRamps:
         assert (10, 20) in active and (20, 10) in active
         assert (10, 11) in active and (11, 10) in active
         assert {(e.src, e.dst) for e in simplified.severed_chords} == {(11, 12), (12, 11)}
+
+
+class TestZImbalancedOneWayPortalSevering:
+    """Unit tests for Z-imbalanced one-way portal severing and ladder rung preservation."""
+
+    @staticmethod
+    def _bidir(u: int, v: int, direction: Direction) -> tuple[LayoutEdge, LayoutEdge]:
+        return (
+            LayoutEdge(src=u, dst=v, direction=int(direction), weight=1),
+            LayoutEdge(src=v, dst=u, direction=int(direction.invert()), weight=1),
+        )
+
+    def test_z_imbalanced_cyclic_one_way_portal_severed(self) -> None:
+        """A planar 1-way shortcut closing a long Z-imbalanced cycle (girth >= 10, |dz| >= 3) is severed."""
+        rooms = {v: _make_room(v) for v in range(1, 15)}
+        edges: list[LayoutEdge] = []
+        # 1..5 descend 4 Z levels; 5..13 traverse a planar loop; 13..14 climbs 1 Z level.
+        for u, v in ((1, 2), (2, 3), (3, 4), (4, 5)):
+            edges.extend(self._bidir(u, v, Direction.down))
+        for u, v in ((5, 6), (6, 7), (7, 8), (8, 9)):
+            edges.extend(self._bidir(u, v, Direction.east))
+        edges.extend(self._bidir(9, 10, Direction.north))
+        for u, v in ((10, 11), (11, 12), (12, 13)):
+            edges.extend(self._bidir(u, v, Direction.west))
+        edges.extend(self._bidir(13, 14, Direction.up))
+        # One-way planar portal 14 -> South -> 1 closes the cycle across |cycle_dz| == 3, girth == 13.
+        portal = LayoutEdge(src=14, dst=1, direction=int(Direction.south), weight=1)
+        edges.append(portal)
+
+        simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=tuple(edges)))
+        active = {(e.src, e.dst) for e in simplified.graph.edges if not e.cut}
+        assert (14, 1) not in active
+        assert len(simplified.severed_chords) == 1
+        assert simplified.severed_chords[0].src == 14
+        assert simplified.severed_chords[0].dst == 1
+        assert simplified.severed_chords[0].cut is True
+
+    def test_collinear_deg2_one_way_ladder_rung_preserved(self) -> None:
+        """A collinear degree-2 one-way ladder rung is preserved even inside a long Z-imbalanced cycle."""
+        rooms = {v: _make_room(v) for v in range(1, 15)}
+        edges: list[LayoutEdge] = []
+        # Vertical shaft 1 <-> 2 -> 3 <-> 4 <-> 5 where (2 -> 3) is a 1-way collinear rung.
+        edges.extend(self._bidir(1, 2, Direction.down))
+        edges.append(LayoutEdge(src=2, dst=3, direction=int(Direction.down), weight=1))
+        edges.extend(self._bidir(3, 4, Direction.down))
+        edges.extend(self._bidir(4, 5, Direction.down))
+        # Long planar return path plus 1 bidirectional Up step 14 <-> 1.
+        for u, v in ((5, 6), (6, 7), (7, 8), (8, 9)):
+            edges.extend(self._bidir(u, v, Direction.east))
+        edges.extend(self._bidir(9, 10, Direction.north))
+        for u, v in ((10, 11), (11, 12), (12, 13)):
+            edges.extend(self._bidir(u, v, Direction.west))
+        edges.extend(self._bidir(13, 14, Direction.south))
+        edges.extend(self._bidir(14, 1, Direction.up))
+
+        simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=tuple(edges)))
+        active = {(e.src, e.dst) for e in simplified.graph.edges if not e.cut}
+        assert (2, 3) in active
+        assert simplified.severed_chords == ()
+
+    def test_z_imbalanced_portal_girth_and_dz_boundaries(self) -> None:
+        """One-way portals below girth 10 or |cycle_dz| < 3 are not severed."""
+        # Case 1: girth == 9 (< 10) even with |cycle_dz| == 3 (rooms 1..10, 9 edges in alt path)
+        rooms_short = {v: _make_room(v) for v in range(1, 11)}
+        edges_short: list[LayoutEdge] = []
+        for u, v in ((1, 2), (2, 3), (3, 4), (4, 5)):
+            edges_short.extend(self._bidir(u, v, Direction.down))
+        edges_short.extend(self._bidir(5, 6, Direction.east))
+        edges_short.extend(self._bidir(6, 7, Direction.north))
+        edges_short.extend(self._bidir(7, 8, Direction.west))
+        edges_short.extend(self._bidir(8, 9, Direction.up))
+        edges_short.extend(self._bidir(9, 10, Direction.east))
+        edges_short.append(
+            LayoutEdge(src=10, dst=1, direction=int(Direction.south), weight=1)
+        )
+        simplified_short = WarpSeverer().simplify(
+            LayoutGraph(rooms=rooms_short, edges=tuple(edges_short))
+        )
+        assert simplified_short.severed_chords == ()
+
+        # Case 2: girth >= 10 with |cycle_dz| == 2 (< 3)
+        rooms_small_dz = {v: _make_room(v) for v in range(1, 15)}
+        edges_small_dz: list[LayoutEdge] = []
+        for u, v in ((1, 2), (2, 3), (3, 4)):
+            edges_small_dz.extend(self._bidir(u, v, Direction.down))
+        for u, v in ((4, 5), (5, 6), (6, 7), (7, 8), (8, 9)):
+            edges_small_dz.extend(self._bidir(u, v, Direction.east))
+        edges_small_dz.extend(self._bidir(9, 10, Direction.north))
+        for u, v in ((10, 11), (11, 12), (12, 13)):
+            edges_small_dz.extend(self._bidir(u, v, Direction.west))
+        edges_small_dz.extend(self._bidir(13, 14, Direction.up))
+        edges_small_dz.append(
+            LayoutEdge(src=14, dst=1, direction=int(Direction.south), weight=1)
+        )
+        simplified_small_dz = WarpSeverer().simplify(
+            LayoutGraph(rooms=rooms_small_dz, edges=tuple(edges_small_dz))
+        )
+        assert simplified_small_dz.severed_chords == ()

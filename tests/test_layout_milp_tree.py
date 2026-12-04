@@ -2125,3 +2125,232 @@ class TestDynamicBridgeRaySplit:
         for r_vnum in (2, 3, 4):
             cr = sb_sol.local_coordinates[r_vnum]
             assert not (cr.x > c1.x and cr.y == c1.y and cr.z == c1.z)
+
+
+class TestCrossComponentSeveredAnchoring:
+    """Tests for cross-component severed-edge attachment and anchored WORLD_ROOT packing."""
+
+    def test_pipeline_attaches_cross_component_severed_edges(self) -> None:
+        """PipelineTreeBuilder attaches deduplicated cross-component severed edges onto WORLD_ROOT metadata."""
+        from romutil.layout.hierarchy.pipeline import (
+            PipelineTreeBuilder,
+            _attach_cross_component_severed_edges,
+        )
+
+        rooms = {v: _make_room(v) for v in (1, 2, 10, 11)}
+        edges = (
+            LayoutEdge(src=1, dst=2, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=10, dst=11, direction=int(Direction.north), weight=1),
+            LayoutEdge(src=11, dst=10, direction=int(Direction.south), weight=1),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        severed = (
+            # Cross-component chord + duplicate
+            LayoutEdge(src=1, dst=10, direction=int(Direction.east), cut=True),
+            LayoutEdge(src=1, dst=10, direction=int(Direction.east), cut=True),
+            # Self-loop and intra-component chord must be excluded
+            LayoutEdge(src=1, dst=1, direction=int(Direction.north), cut=True),
+            LayoutEdge(src=1, dst=2, direction=int(Direction.south), cut=True),
+        )
+        simplified = SimplifiedGraph(graph=graph, severed_chords=severed)
+        tree = PipelineTreeBuilder().build_tree(simplified)
+
+        assert tree.root.node_type == TreeNodeType.WORLD_ROOT
+        assert tree.root.metadata.get("cross_component_severed_edges") == (
+            (1, 10, int(Direction.east)),
+        )
+
+        # Single-component non-WORLD_ROOT tree returns unchanged
+        single_root = SolveTreeNode(
+            node_id="block_0",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1, 2}),
+        )
+        single_tree = SolveTree(root=single_root, components=(single_root,), graph=graph)
+        assert _attach_cross_component_severed_edges(single_tree, severed) is single_tree
+
+    def test_pack_world_root_anchors_severed_link_avoiding_collisions(self) -> None:
+        """Linked component anchors locally near its endpoint while avoiding occupied neighbor rooms."""
+        rooms = {v: _make_room(v) for v in (1, 2, 10)}
+        edges = (
+            LayoutEdge(src=1, dst=2, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.west), weight=1),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+
+        ch0 = SolveTreeNode(node_id="comp_0", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2}))
+        ch1 = SolveTreeNode(node_id="comp_1", node_type=TreeNodeType.BLOCK, rooms=frozenset({10}))
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(ch0, ch1),
+            metadata={"cross_component_severed_edges": ((1, 10, int(Direction.east)),)},
+        )
+        sol_0 = NodeSolution(
+            node_id="comp_0",
+            local_coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)},
+            metadata={"all_room_coordinates": {1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)}},
+        )
+        sol_1 = NodeSolution(
+            node_id="comp_1",
+            local_coordinates={10: Coord3D(0, 0, 0)},
+            metadata={"all_room_coordinates": {10: Coord3D(0, 0, 0)}},
+        )
+
+        sol = pack_world_root_components(
+            node=root,
+            child_solutions={"comp_0": sol_0, "comp_1": sol_1},
+            options=LayoutOptions(component_padding=10),
+            graph=graph,
+        )
+        coords = sol.metadata["all_room_coordinates"]
+        # Room 2 occupies (1, 0, 0), so room 10 cannot land at (1, 0, 0),
+        # yet remains locally anchored East of room 1 (x > 0, L1 == 1 from target (1,0,0)).
+        assert coords[10] != coords[2]
+        assert coords[10].x > coords[1].x
+        assert coords[10].z == 0
+        assert abs(coords[10].x - 1) + abs(coords[10].y - 0) == 1
+
+    def test_pack_world_root_avoids_internal_corridor_cells(self) -> None:
+        """Anchored packing protects non-cut internal corridor footprints between component endpoints."""
+        rooms = {v: _make_room(v) for v in (1, 2, 3, 10)}
+        edges = (
+            # Compacted horizontal corridor from 1 (0,0,0) to 2 (4,0,0) plus South spur 1 -S-> 3 (0,-1,0)
+            LayoutEdge(src=1, dst=2, direction=int(Direction.east), weight=4),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.west), weight=4),
+            LayoutEdge(src=1, dst=3, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=3, dst=1, direction=int(Direction.north), weight=1),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        ch0 = SolveTreeNode(node_id="comp_0", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2, 3}))
+        ch1 = SolveTreeNode(node_id="comp_1", node_type=TreeNodeType.BLOCK, rooms=frozenset({10}))
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(ch0, ch1),
+            # Target from room 3 (0,-1,0) North -> (0,0,0) occupied by 1; shifted East -> (2,0,0) lies inside corridor 1<->2!
+            metadata={"cross_component_severed_edges": ((3, 10, int(Direction.north)),)},
+        )
+        c0_coords = {1: Coord3D(0, 0, 0), 2: Coord3D(4, 0, 0), 3: Coord3D(0, -1, 0)}
+        sol_0 = NodeSolution(
+            node_id="comp_0",
+            local_coordinates=c0_coords,
+            metadata={"all_room_coordinates": dict(c0_coords)},
+        )
+        sol_1 = NodeSolution(
+            node_id="comp_1",
+            local_coordinates={10: Coord3D(0, 0, 0)},
+            metadata={"all_room_coordinates": {10: Coord3D(0, 0, 0)}},
+        )
+
+        sol = pack_world_root_components(
+            node=root,
+            child_solutions={"comp_0": sol_0, "comp_1": sol_1},
+            options=LayoutOptions(component_padding=10),
+            graph=graph,
+        )
+        p10 = sol.metadata["all_room_coordinates"][10]
+        # Must not penetrate any cell on the horizontal corridor segment x in [0..4], y == 0, z == 0.
+        assert not (0 <= p10.x <= 4 and p10.y == 0 and p10.z == 0)
+
+    def test_pack_world_root_anchored_chaining_and_blocked_x_fallback(self) -> None:
+        """Verifies transitive link ordering, max_x tracking before unlinked components, and blocked fallback."""
+        # Part A: comp_0 -> comp_2 (linked), comp_1 (unlinked). comp_2 is picked before comp_1 and pushes current_max_x.
+        rooms = {v: _make_room(v) for v in (1, 10, 20)}
+        graph = LayoutGraph(rooms=rooms, edges=())
+        ch0 = SolveTreeNode(node_id="comp_0", node_type=TreeNodeType.BLOCK, rooms=frozenset({1}))
+        ch1 = SolveTreeNode(node_id="comp_1", node_type=TreeNodeType.BLOCK, rooms=frozenset({10}))
+        ch2 = SolveTreeNode(node_id="comp_2", node_type=TreeNodeType.BLOCK, rooms=frozenset({20}))
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(ch0, ch1, ch2),
+            metadata={"cross_component_severed_edges": ((1, 20, int(Direction.east)),)},
+        )
+        sols = {
+            "comp_0": NodeSolution("comp_0", {1: Coord3D(0, 0, 0)}),
+            "comp_1": NodeSolution("comp_1", {10: Coord3D(0, 0, 0)}),
+            "comp_2": NodeSolution("comp_2", {20: Coord3D(0, 0, 0)}),
+        }
+        packed = pack_world_root_components(
+            node=root,
+            child_solutions=sols,
+            options=LayoutOptions(component_padding=2),
+            graph=graph,
+        )
+        coords = packed.metadata["all_room_coordinates"]
+        assert coords[20] == Coord3D(1, 0, 0)
+        # current_max_x updated to 1 by comp_2 -> unlinked comp_1 sits at 1 + 2 = 3
+        assert coords[10] == Coord3D(3, 0, 0)
+
+        # Part B: Candidate offset space completely occupied -> falls back to X-axis packing
+        # Fill the full search box [-26..26] x [-26..26] x [-5..5] via edge (2, 3).
+        dense_rooms = {1: _make_room(1), 2: _make_room(2), 3: _make_room(3), 10: _make_room(10)}
+        dense_edges = (
+            LayoutEdge(src=1, dst=2, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=2, dst=3, direction=int(Direction.up), weight=1),
+        )
+        dense_graph = LayoutGraph(rooms=dense_rooms, edges=dense_edges)
+        d_ch0 = SolveTreeNode(node_id="comp_0", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2, 3}))
+        d_ch1 = SolveTreeNode(node_id="comp_1", node_type=TreeNodeType.BLOCK, rooms=frozenset({10}))
+        d_root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(d_ch0, d_ch1),
+            metadata={"cross_component_severed_edges": ((1, 10, int(Direction.east)),)},
+        )
+        d_sol0 = NodeSolution(
+            "comp_0",
+            {1: Coord3D(0, 0, 0), 2: Coord3D(-26, -26, -5), 3: Coord3D(26, 26, 5)},
+        )
+        d_sol1 = NodeSolution("comp_1", {10: Coord3D(0, 0, 0)})
+        fallback_packed = pack_world_root_components(
+            node=d_root,
+            child_solutions={"comp_0": d_sol0, "comp_1": d_sol1},
+            options=LayoutOptions(component_padding=2),
+            graph=dense_graph,
+        )
+        # current_max_x of comp_0 is 26 -> fallback places comp_1 at 26 + 2 = 28
+        assert fallback_packed.metadata["child_offsets"]["comp_1"] == Coord3D(28, 0, 0)
+
+    def test_pack_world_root_reverse_link_and_terrain_extents_without_explicit_room_extents(
+        self,
+    ) -> None:
+        """Handles reverse (unplaced -> placed) severed links and derives terrain extents from graph."""
+        rooms = {
+            1: Room(vnum=1, name="City", description="", terrain=TerrainType.CITY),
+            10: Room(vnum=10, name="Field", description="", terrain=TerrainType.FIELD),
+        }
+        graph = LayoutGraph(rooms=rooms, edges=(), coord_unit=2)
+        ch0 = SolveTreeNode(node_id="comp_0", node_type=TreeNodeType.BLOCK, rooms=frozenset({1}))
+        ch1 = SolveTreeNode(node_id="comp_1", node_type=TreeNodeType.BLOCK, rooms=frozenset({10}))
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(ch0, ch1),
+            metadata={
+                # Unplaced room 10 goes West to placed room 1 => 10 sits East of 1; invalid dir skipped cleanly
+                "cross_component_severed_edges": (
+                    (10, 1, int(Direction.west)),
+                    (10, 1, 999),
+                )
+            },
+        )
+        sols = {
+            "comp_0": NodeSolution("comp_0", {1: Coord3D(0, 0, 0)}),
+            "comp_1": NodeSolution("comp_1", {10: Coord3D(0, 0, 0)}),
+        }
+        packed = pack_world_root_components(
+            node=root,
+            child_solutions=sols,
+            options=LayoutOptions(terrain_scales=TERRAIN_SCALES_1_1_2),
+            graph=graph,
+        )
+        # In TERRAIN_SCALES_1_1_2 (1:1:2), city=1 (lo=1,hi=0), field=2 (lo=2,hi=1) -> step_xy = 0 + 2 + 1 = 3.
+        assert packed.metadata["all_room_coordinates"][10] == Coord3D(3, 0, 0)

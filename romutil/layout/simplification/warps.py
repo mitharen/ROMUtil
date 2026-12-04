@@ -612,6 +612,150 @@ def _find_global_axis_warp_cycle(
     return result[0] if result is not None else None
 
 
+def _is_collinear_deg2_node(
+    g: nx.Graph,
+    undirected_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
+    node: int,
+) -> bool:
+    """Return True if node has degree 2 with identical absolute axes on both incident pairs."""
+    if g.degree(node) != 2:
+        return False
+    axes: list[tuple[int, int, int]] = []
+    for nbr in g.neighbors(node):
+        pair = (min(node, nbr), max(node, nbr))
+        pair_axes: set[tuple[int, int, int]] = set()
+        for edge in undirected_map.get(pair, ()):
+            disp = _safe_edge_displacement(edge)
+            if disp is None:
+                return False
+            pair_axes.add((abs(disp[0]), abs(disp[1]), abs(disp[2])))
+        if len(pair_axes) != 1:
+            return False
+        axes.append(next(iter(pair_axes)))
+    return len(axes) == 2 and axes[0] == axes[1]
+
+
+def _is_collinear_deg2_rung(
+    g: nx.Graph,
+    undirected_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
+    u: int,
+    v: int,
+) -> bool:
+    """Return True when edge (u, v) is an interior rung of a collinear degree-2 chain."""
+    return _is_collinear_deg2_node(g, undirected_map, u) and _is_collinear_deg2_node(
+        g, undirected_map, v
+    )
+
+
+def _pair_weighted_dz(
+    undirected_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
+    a: int,
+    b: int,
+) -> int | None:
+    """Return signed weighted Z displacement (d_e[2] * max(1, e.weight)) along step a -> b."""
+    pair = (min(a, b), max(a, b))
+    edges = undirected_map.get(pair, ())
+    candidates: list[tuple[int, int, int, int, int, int]] = []
+    for edge in edges:
+        disp = _safe_edge_displacement(edge)
+        if disp is None:
+            continue
+        w = max(1, int(edge.weight))
+        sign = 1 if (edge.src == a and edge.dst == b) else -1
+        fwd_rank = 0 if sign == 1 else 1
+        candidates.append(
+            (w, fwd_rank, edge.src, edge.dst, int(edge.direction), sign * disp[2] * w)
+        )
+    if not candidates:
+        return None
+    return min(candidates)[5]
+
+
+def _sever_z_imbalanced_one_way_portals(
+    rooms: Mapping[int, Any],
+    active_edges: list[LayoutEdge],
+    severed_chords: list[LayoutEdge],
+) -> None:
+    """Sever non-corridor 1-way edges closing long Z-imbalanced cycles across distinct levels."""
+    while True:
+        g = nx.Graph()
+        g.add_nodes_from(sorted(rooms))
+        undirected_map: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(
+            list
+        )
+        for edge in active_edges:
+            if edge.cut or edge.src == edge.dst:
+                continue
+            pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
+            undirected_map[pair].append(edge)
+        for (u_pair, v_pair), edges in sorted(undirected_map.items()):
+            g.add_edge(u_pair, v_pair, weight=min(max(1, e.weight) for e in edges))
+
+        best_score: tuple[int, int, int, int, tuple[int, int]] | None = None
+        best_edge: LayoutEdge | None = None
+
+        for pair, edges in sorted(undirected_map.items()):
+            if len(edges) != 1:
+                continue
+            edge = edges[0]
+            if edge.weight != 1 or _is_bidirectional_or_corridor(
+                pair[0], pair[1], edges
+            ):
+                continue
+            disp = _safe_edge_displacement(edge)
+            if disp is None:
+                continue
+            u, v = edge.src, edge.dst
+            if _is_collinear_deg2_rung(g, undirected_map, u, v):
+                continue
+
+            deg_u = int(g.degree(u))
+            deg_v = int(g.degree(v))
+            edge_w = int(g[pair[0]][pair[1]]["weight"])
+            g.remove_edge(pair[0], pair[1])
+            try:
+                if not nx.has_path(g, u, v):
+                    continue
+                path = nx.shortest_path(g, u, v, weight="weight")
+            finally:
+                g.add_edge(pair[0], pair[1], weight=edge_w)
+
+            girth = sum(int(g[a][b]["weight"]) for a, b in zip(path, path[1:]))
+            if girth < 10:
+                continue
+
+            weighted_path_dz = 0
+            valid_path = True
+            for a, b in zip(path, path[1:]):
+                step_dz = _pair_weighted_dz(undirected_map, a, b)
+                if step_dz is None:
+                    valid_path = False
+                    break
+                weighted_path_dz += step_dz
+            if not valid_path:
+                continue
+
+            cycle_dz = weighted_path_dz - disp[2]
+            if abs(cycle_dz) < 3:
+                continue
+
+            score = (
+                0 if disp[2] == 0 else 1,
+                -abs(cycle_dz),
+                -max(deg_u, deg_v),
+                -girth,
+                pair,
+            )
+            if best_score is None or score < best_score:
+                best_score = score
+                best_edge = edge
+
+        if best_edge is None:
+            break
+        active_edges.remove(best_edge)
+        severed_chords.append(replace(best_edge, cut=True))
+
+
 def _sever_chord_pair(
     *,
     best_pair: tuple[int, int],
@@ -843,6 +987,8 @@ class WarpSeverer:
                         severed_chords=severed_chords,
                         active_edges=active_edges,
                     )
+
+        _sever_z_imbalanced_one_way_portals(graph.rooms, active_edges, severed_chords)
 
         active_edges = _deduplicate_same_ray_entrances(
             graph, active_edges, severed_chords, virtual_only=True
