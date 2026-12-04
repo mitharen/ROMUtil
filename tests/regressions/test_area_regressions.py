@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from romutil.layout import HierarchicalLayoutSolver, LayoutGraph, Segment3D, segments_intersect_3d
-from romutil.models import merge_areas
+from romutil.models import TERRAIN_SCALES_1_1_2, merge_areas
 from romutil.parser import parse_file
 from romutil.types import LayoutOptions, SolverStatus, WorldGraph
 from tests.regressions.invariants import (
@@ -288,3 +288,61 @@ class TestNewThalosRegression:
         assert coords[9512].x == coords[9510].x
         assert coords[9512].y < coords[9510].y
         assert coords[9512].z > coords[9510].z
+
+
+class TestGnomeScaledRegression:
+    """Regression suite verifying terrain-scaled clearance and non-penetration for gnome.are."""
+
+    def test_gnome_scaled_1_1_2_clearance_and_non_penetration(self) -> None:
+        """Gnome Village solves at 1:1:2 terrain scales with 89 rooms, zero collisions, and clean corridors."""
+        area = parse_file(FIXTURES_DIR / "gnome.are")
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 89
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(
+            graph,
+            LayoutOptions(timeout_seconds=30, terrain_scales=TERRAIN_SCALES_1_1_2),
+        )
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+        assert len(layout.coordinates) == 89
+        assert_zero_coordinate_collisions(layout)
+        assert_corridor_non_penetration(layout, graph)
+
+
+class TestDrowRegression:
+    """Regression suite verifying coordinate uniqueness and branch separation for drow.are."""
+
+    def test_drow_uniform_layout_separation_and_zero_collisions(self) -> None:
+        """Drow City solves at uniform 1:1:1 scale with 51 distinct rooms and separated hallway branches."""
+        area = parse_file(FIXTURES_DIR / "drow.are")
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 51
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(graph, LayoutOptions(timeout_seconds=30))
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+        assert len(layout.coordinates) == 51
+        assert_zero_coordinate_collisions(layout)
+        assert layout.coordinates[5128] != layout.coordinates[5134]
+
+
+class TestToHellRegression:
+    """Regression suite verifying corridor clearance and axis-aligned exits for tohell.are."""
+
+    def test_tohell_uniform_clearance_and_hallway_alignment(self) -> None:
+        """Descent to Hell solves at uniform 1:1:1 scale with 141 rooms, zero collisions, and aligned hallway exits."""
+        area = parse_file(FIXTURES_DIR / "tohell.are")
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 141
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(graph, LayoutOptions(timeout_seconds=30))
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+        assert len(layout.coordinates) == 141
+        assert_zero_coordinate_collisions(layout)
+        assert_corridor_non_penetration(layout, graph)
+        assert_axis_aligned_exits(layout, graph, [(10534, 10535)])

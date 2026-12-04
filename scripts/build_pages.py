@@ -53,6 +53,18 @@ _MIDGAARD_REGION_FILES = (
     "marsh.are",
     "trollden.are",
     "newthalos.are",
+    "chapel.are",
+    "tohell.are",
+    "smurf.are",
+    "gnome.are",
+    "grove.are",
+    "nirvana.are",
+    "mirror.are",
+    "thalos.are",
+    "canyon.are",
+    "wyvern.are",
+    "drow.are",
+    "mahntor.are",
 )
 
 # Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales])
