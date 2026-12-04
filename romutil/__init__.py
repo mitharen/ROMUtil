@@ -25,6 +25,7 @@ from romutil.models import (
     get_terrain_scale,
     merge_areas,
     normalize_sector,
+    parse_area_level_range,
     parse_terrain_scales,
     resolve_dialect,
 )
@@ -93,6 +94,7 @@ __all__ = [
     'get_terrain_scale',
     'merge_areas',
     'normalize_sector',
+    'parse_area_level_range',
     'parse_terrain_scales',
     'resolve_dialect',
     'Parser',

@@ -1448,3 +1448,192 @@ class TestHtmlMobileAndUxEnhancements:
         assert not re.findall(r"<script\b[^>]*\bsrc=", html, re.IGNORECASE)
         assert not re.findall(r"<link\b[^>]*stylesheet", html, re.IGNORECASE)
         assert not re.findall(r"""(?:src|href)=['"]https?://[^'">]+['"]""", html, re.IGNORECASE)
+
+
+class TestViewerAreaLevelsAndAdjacentColoring:
+    """Test area level JSON serialization, viewer level mode/filter, regional default, and DSATUR coloring."""
+
+    def test_json_area_levels_serialization_and_header_fallback(self):
+        # 1. Single area with header level metadata falls back onto rooms
+        r_single = Room(vnum=10, name="School Courtyard", description="Training.")
+        hdr_single = AreaHeader(
+            filename="school.are",
+            name="Mud School",
+            builder="Hatchet",
+            vnum_min=10,
+            vnum_max=10,
+            min_level=1,
+            max_level=5,
+            level_range_label="1-5",
+        )
+        g_single = WorldGraph(rooms={10: r_single}, exits=(), header=hdr_single)
+        l_single = SolvedLayout(
+            coordinates={10: Coord3D(0, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        data_single = build_area_json(g_single, l_single)
+        assert data_single["area"]["min_level"] == 1
+        assert data_single["area"]["max_level"] == 5
+        assert data_single["area"]["level_range_label"] == "1-5"
+        assert data_single["rooms"][0]["area_min_level"] == 1
+        assert data_single["rooms"][0]["area_max_level"] == 5
+        assert data_single["rooms"][0]["area_level_label"] == "1-5"
+        assert data_single["area_levels"] == {
+            "Mud School": {"min_level": 1, "max_level": 5, "label": "1-5"}
+        }
+
+        # 2. Empty room graph with header level metadata still emits area_levels
+        g_empty = WorldGraph(rooms={}, exits=(), header=hdr_single)
+        l_empty = SolvedLayout(
+            coordinates={},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        data_empty = build_area_json(g_empty, l_empty)
+        assert data_empty["area_levels"] == {
+            "Mud School": {"min_level": 1, "max_level": 5, "label": "1-5"}
+        }
+
+        # 3. Multi-area with "All", numeric range, and unrated area omits None values cleanly
+        r_mid = Room(vnum=1, name="Temple", description="All.", area_name="Midgaard", area_level_label="All")
+        r_grave = Room(
+            vnum=2,
+            name="Tomb",
+            description="Low.",
+            area_name="Graveyard",
+            area_min_level=5,
+            area_max_level=10,
+            area_level_label="5-10",
+        )
+        r_unrated = Room(vnum=3, name="Limbo", description="Unrated.", area_name="Limbo")
+        hdr_comp = AreaHeader(filename="comp.are", name="Composite", builder="Builders", vnum_min=1, vnum_max=3)
+        g_comp = WorldGraph(rooms={1: r_mid, 2: r_grave, 3: r_unrated}, exits=(), header=hdr_comp)
+        l_comp = SolvedLayout(
+            coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0), 3: Coord3D(2, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        data_comp = build_area_json(g_comp, l_comp)
+        by_vnum = {r["vnum"]: r for r in data_comp["rooms"]}
+        assert by_vnum[1]["area_level_label"] == "All"
+        assert "area_min_level" not in by_vnum[1]
+        assert by_vnum[2]["area_min_level"] == 5
+        assert by_vnum[2]["area_max_level"] == 10
+        assert "area_level_label" not in by_vnum[3]
+        assert data_comp["area_levels"] == {
+            "Midgaard": {"label": "All"},
+            "Graveyard": {"min_level": 5, "max_level": 10, "label": "5-10"},
+        }
+
+        # 4. Unrated graph omits area_levels completely
+        g_plain = WorldGraph(rooms={3: r_unrated}, exits=(), header=None)
+        l_plain = SolvedLayout(
+            coordinates={3: Coord3D(0, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        data_plain = build_area_json(g_plain, l_plain)
+        assert "area_levels" not in data_plain
+
+    def test_html_viewer_conditional_level_ui_and_regional_default(self):
+        # Single-area unrated map: keeps 'floor' default and omits level metadata
+        r_plain = Room(vnum=1, name="Plain Room", description="Simple.", area_name="Plain")
+        g_plain = WorldGraph(
+            rooms={1: r_plain},
+            exits=(),
+            header=AreaHeader(filename="plain.are", name="Plain", builder="B", vnum_min=1, vnum_max=1),
+        )
+        l_plain = SolvedLayout(
+            coordinates={1: Coord3D(0, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        html_plain = generate_html_viewer(build_area_json(g_plain, l_plain))
+        assert '"area_levels"' not in html_plain
+        assert 'id="btn-color-level"' in html_plain
+        assert 'id="card-level-legend"' in html_plain
+        assert 'id="level-filter-input"' in html_plain
+        assert 'id="btn-level-legend-all"' in html_plain
+        assert 'id="btn-level-filter-clear"' in html_plain
+        assert "const hasAreaLevels = rooms.some(" in html_plain
+        assert "if (hasAreaLevels && btnColorLevel)" in html_plain
+        assert "if (isMultiArea) {\n        setColorMode('zone');\n      }" in html_plain
+
+        # Multi-area map with levels embeds area_levels and level controls
+        r1 = Room(
+            vnum=100,
+            name="Recall",
+            description="Center.",
+            area_name="Midgaard",
+            area_file="midgaard.are",
+            area_level_label="All",
+            exits=(Exit(direction=0, dst_vnum=200),),
+        )
+        r2 = Room(
+            vnum=200,
+            name="Crypt",
+            description="Spooky.",
+            area_name="Graveyard",
+            area_file="grave.are",
+            area_min_level=5,
+            area_max_level=10,
+            area_level_label="5-10",
+            exits=(Exit(direction=2, dst_vnum=100),),
+        )
+        g_multi = WorldGraph(
+            rooms={100: r1, 200: r2},
+            exits=r1.exits + r2.exits,
+            header=AreaHeader(filename="world.are", name="Midgaard + Graveyard", builder="Builders", vnum_min=100, vnum_max=200),
+        )
+        l_multi = SolvedLayout(
+            coordinates={100: Coord3D(0, 0, 0), 200: Coord3D(0, 1, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        html_multi = generate_html_viewer(build_area_json(g_multi, l_multi))
+        assert '"area_levels": {' in html_multi
+        assert "const LEVEL_TIERS = {" in html_multi
+        assert "function getRoomLevelTier(room)" in html_multi
+        assert "function matchesPlayerLevel(room, lvl)" in html_multi
+        assert "colorMode === 'level'" in html_multi
+        assert ".room-group.level-highlighted .room-box" in html_multi
+        assert "g.setAttribute('data-level-tier', getRoomLevelTier(r));" in html_multi
+
+    def test_dsatur_neighbor_differentiable_palette_and_adjacency_logic(self):
+        r1 = Room(
+            vnum=100,
+            name="Hub",
+            description="Hub",
+            area_name="Area A",
+            exits=(Exit(direction=0, dst_vnum=200), Exit(direction=1, dst_vnum=300)),
+        )
+        r2 = Room(
+            vnum=200,
+            name="North Wing",
+            description="North",
+            area_name="Area B",
+            exits=(Exit(direction=2, dst_vnum=100),),
+        )
+        r3 = Room(
+            vnum=300,
+            name="East Wing",
+            description="East",
+            area_name="Area C",
+            exits=(Exit(direction=3, dst_vnum=100),),
+        )
+        g = WorldGraph(rooms={100: r1, 200: r2, 300: r3}, exits=r1.exits + r2.exits + r3.exits)
+        l = SolvedLayout(
+            coordinates={100: Coord3D(0, 0, 0), 200: Coord3D(0, 1, 0), 300: Coord3D(1, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        html = generate_html_viewer(build_area_json(g, l))
+
+        palette_match = re.search(r"const zonePalette = \[(.*?)\];", html, re.DOTALL)
+        assert palette_match is not None
+        hex_colors = re.findall(r"'(#[0-9a-fA-F]{6})'", palette_match.group(1))
+        assert len(hex_colors) == 18
+        assert len(set(hex_colors)) == 18
+
+        assert "const hardNeighbors = new Map();" in html
+        assert "const softNeighbors = new Map();" in html
+        assert "const bboxPad = 4 * (Number(mapData.coord_unit) || 1);" in html
+        assert "function colorDistance(hexA, hexB)" in html
+        assert "function assignZoneColors()" in html
+        assert "exactHardCollisions" in html
+        assert "-minDistToColoredHard" in html
+        assert "-minDistToColoredSoft" in html
