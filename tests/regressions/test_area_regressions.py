@@ -16,7 +16,7 @@ import pytest
 from romutil.layout import HierarchicalLayoutSolver, LayoutGraph, Segment3D, segments_intersect_3d
 from romutil.models import TERRAIN_SCALES_1_1_2, merge_areas
 from romutil.parser import parse_file
-from romutil.types import LayoutOptions, SolverStatus, WorldGraph
+from romutil.types import Coord3D, LayoutOptions, SolverStatus, WorldGraph
 from tests.regressions.invariants import (
     assert_axis_aligned_exits,
     assert_corridor_non_penetration,
@@ -346,3 +346,87 @@ class TestToHellRegression:
         assert_zero_coordinate_collisions(layout)
         assert_corridor_non_penetration(layout, graph)
         assert_axis_aligned_exits(layout, graph, [(10534, 10535)])
+
+
+def _manhattan_distance(a: Coord3D, b: Coord3D) -> int:
+    """Return the 3D Manhattan distance between two integer room coordinates."""
+    return abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z)
+
+
+class TestEasternDesertWingRegression:
+    """Regression suite verifying desert wing alignment and pyramid proximity."""
+
+    def test_eastern_desert_wing_alignment_and_proximity(self) -> None:
+        """Eastern desert + Mega-City One + Pyramid solves cleanly at 1:1:1 and 1:1:2."""
+        area = merge_areas(
+            [
+                parse_file(FIXTURES_DIR / "eastern.are"),
+                parse_file(FIXTURES_DIR / "mega1.are"),
+                parse_file(FIXTURES_DIR / "pyramid.are"),
+            ]
+        )
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 135
+
+        for terrain_scales in (None, TERRAIN_SCALES_1_1_2):
+            solver = HierarchicalLayoutSolver.production()
+            layout = solver.solve(
+                graph,
+                LayoutOptions(timeout_seconds=30, terrain_scales=terrain_scales),
+            )
+
+            assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+            assert len(layout.coordinates) == 135
+            assert_zero_coordinate_collisions(layout)
+            assert_axis_aligned_exits(layout, graph, [(5057, 8700), (5062, 8001)])
+            assert _manhattan_distance(layout.coordinates[8717], layout.coordinates[8719]) <= 12
+
+
+class TestMidgaardSkyChainRegression:
+    """Regression suite verifying vertical stratification across Midgaard, Redferne, and Dylan."""
+
+    def test_midgaard_sky_chain_alignment_and_elevation(self) -> None:
+        """Midgaard + Redferne + Dylan solves with axis-aligned portals and elevated sky region."""
+        dylan_area = parse_file(FIXTURES_DIR / "dylan.are")
+        dylan_vnums = {r.vnum for r in dylan_area.rooms}
+        area = merge_areas(
+            [
+                parse_file(FIXTURES_DIR / "midgaard.are"),
+                parse_file(FIXTURES_DIR / "redferne.are"),
+                dylan_area,
+            ]
+        )
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 248
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(graph, LayoutOptions(timeout_seconds=30))
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+        assert len(layout.coordinates) == 248
+        assert_zero_coordinate_collisions(layout)
+        assert_axis_aligned_exits(layout, graph, [(3120, 7914), (7900, 9101)])
+        assert min(layout.coordinates[v].z for v in dylan_vnums) > layout.coordinates[3120].z
+
+
+class TestChapelToHellProximityRegression:
+    """Regression suite verifying collision-free proximity across Chapel and Descent to Hell."""
+
+    def test_chapel_to_hell_proximity_and_zero_collisions(self) -> None:
+        """Chapel + Descent to Hell solves at 1:1:1 with 208 rooms and bounded transition proximity."""
+        area = merge_areas(
+            [
+                parse_file(FIXTURES_DIR / "chapel.are"),
+                parse_file(FIXTURES_DIR / "tohell.are"),
+            ]
+        )
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 208
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(graph, LayoutOptions(timeout_seconds=30))
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+        assert len(layout.coordinates) == 208
+        assert_zero_coordinate_collisions(layout)
+        assert _manhattan_distance(layout.coordinates[3458], layout.coordinates[3472]) <= 12

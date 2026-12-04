@@ -65,6 +65,11 @@ _MIDGAARD_REGION_FILES = (
     "wyvern.are",
     "drow.are",
     "mahntor.are",
+    "eastern.are",
+    "mega1.are",
+    "pyramid.are",
+    "redferne.are",
+    "dylan.are",
 )
 
 # Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales])
