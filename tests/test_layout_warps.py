@@ -919,3 +919,64 @@ class TestGeneralizedSingleAxisWarpRamps:
             assert chord.metadata.get("warp_ramp_axis") == 2
             assert chord.metadata.get("is_corridor") is True
             assert chord.metadata.get("transverse_extent") == (1, 1)
+
+    def test_same_ray_dedup_severs_conflicting_oneway_on_real_room(self) -> None:
+        """ChainedSimplifier severs a conflicting one-way entrance along a real room's bidirectional street ray."""
+        rooms = {v: _make_room(v) for v in (10, 20, 30)}
+        edges = (
+            LayoutEdge(src=10, dst=20, direction=int(Direction.east)),
+            LayoutEdge(src=20, dst=10, direction=int(Direction.west)),
+            # One-way incoming West into 10 occupies the same (10, East) ray as 10 <-> 20
+            LayoutEdge(src=30, dst=10, direction=int(Direction.west)),
+        )
+        simplified = ChainedSimplifier([WarpSeverer()]).simplify(LayoutGraph(rooms=rooms, edges=edges))
+        active = {(e.src, e.dst, e.direction) for e in simplified.graph.edges if not e.cut}
+        assert (10, 20, int(Direction.east)) in active
+        assert (20, 10, int(Direction.west)) in active
+        assert (30, 10, int(Direction.west)) not in active
+        assert len(simplified.severed_chords) == 1
+        assert simplified.severed_chords[0].src == 30
+        assert simplified.severed_chords[0].dst == 10
+        assert simplified.severed_chords[0].cut is True
+
+    def test_same_ray_dedup_prefers_outgoing_edge_on_real_room(self) -> None:
+        """When two one-way edges share a real room ray in ChainedSimplifier, outgoing beats incoming."""
+        rooms = {v: _make_room(v) for v in (10, 20, 30)}
+        edges = (
+            # Both 20 and 30 sit on (10, East), with equal weight and degree; 30 has lower VNUM,
+            # but 10 -> 20 is outgoing from center 10 so it takes precedence.
+            LayoutEdge(src=10, dst=20, direction=int(Direction.east)),
+            LayoutEdge(src=30, dst=10, direction=int(Direction.west)),
+        )
+        simplified = ChainedSimplifier([WarpSeverer()]).simplify(LayoutGraph(rooms=rooms, edges=edges))
+        active = {(e.src, e.dst, e.direction) for e in simplified.graph.edges if not e.cut}
+        assert (10, 20, int(Direction.east)) in active
+        assert (30, 10, int(Direction.west)) not in active
+        assert len(simplified.severed_chords) == 1
+        assert simplified.severed_chords[0].src == 30
+        assert simplified.severed_chords[0].dst == 10
+        assert simplified.severed_chords[0].cut is True
+
+    def test_chained_simplifier_same_ray_dedup_uncompacts_severed_corridor(self) -> None:
+        """Same-ray deduplication severing a compacted corridor triggers uncompact_severed_corridors."""
+        # Hub 10 has a weighted bidirectional street 10 <-> 20 (East/West, w=5) plus a
+        # compacted weight-2 corridor 10 <-> [11] <-> 12 (East/West); on ray (10, East),
+        # 20 outranks 12 by weight, so the compacted corridor is severed and then uncompacted.
+        rooms = {v: _make_room(v) for v in (10, 11, 12, 20)}
+        edges = (
+            LayoutEdge(src=10, dst=20, direction=int(Direction.east), weight=5),
+            LayoutEdge(src=20, dst=10, direction=int(Direction.west), weight=5),
+            LayoutEdge(src=10, dst=11, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=11, dst=10, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=11, dst=12, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=12, dst=11, direction=int(Direction.west), weight=1),
+        )
+        simplified = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
+            LayoutGraph(rooms=rooms, edges=edges)
+        )
+        assert 11 in simplified.graph.rooms
+        assert simplified.corridors == ()
+        active = {(e.src, e.dst) for e in simplified.graph.edges if not e.cut}
+        assert (10, 20) in active and (20, 10) in active
+        assert (10, 11) in active and (11, 10) in active
+        assert {(e.src, e.dst) for e in simplified.severed_chords} == {(11, 12), (12, 11)}

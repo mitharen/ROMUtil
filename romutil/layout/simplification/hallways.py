@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+from dataclasses import replace
 from typing import Mapping
 
 import networkx as nx
@@ -339,6 +340,115 @@ def uncompact_forced_crossing_corridors(
         graph=updated_graph,
         corridors=tuple(remaining_corridors),
         severed_chords=simplified.severed_chords,
+    )
+
+
+def uncompact_severed_corridors(
+    original_graph: LayoutGraph,
+    simplified: SimplifiedGraph,
+) -> SimplifiedGraph:
+    """Restore intermediate rooms for compacted corridors severed without a warp ramp."""
+    if not simplified.corridors or not simplified.severed_chords:
+        return simplified
+
+    active_compacted_pairs: set[tuple[int, int]] = {
+        (min(e.src, e.dst), max(e.src, e.dst))
+        for e in simplified.graph.edges
+        if not e.cut and bool(e.metadata.get("is_compacted"))
+    }
+    severed_nonramp_pairs: set[tuple[int, int]] = {
+        (min(e.src, e.dst), max(e.src, e.dst))
+        for e in simplified.severed_chords
+        if (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
+        and e.metadata.get("warp_ramp_axis") is None
+    }
+
+    selected_corridors: list[CorridorSegment] = []
+    remaining_corridors: list[CorridorSegment] = []
+    for corr in simplified.corridors:
+        pair = (min(corr.start_vnum, corr.end_vnum), max(corr.start_vnum, corr.end_vnum))
+        if pair in severed_nonramp_pairs and pair not in active_compacted_pairs:
+            selected_corridors.append(corr)
+        else:
+            remaining_corridors.append(corr)
+
+    if not selected_corridors:
+        return simplified
+
+    remaining_corridors.sort(key=lambda c: (c.start_vnum, c.end_vnum))
+    selected_pairs = {
+        (min(c.start_vnum, c.end_vnum), max(c.start_vnum, c.end_vnum))
+        for c in selected_corridors
+    }
+
+    restored_rooms = dict(simplified.graph.rooms)
+    for corr in selected_corridors:
+        for v in corr.intermediate_vnums:
+            if v in original_graph.rooms:
+                restored_rooms[v] = original_graph.rooms[v]
+
+    kept_edges: list[LayoutEdge] = [
+        e
+        for e in simplified.graph.edges
+        if not (
+            (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
+            and (min(e.src, e.dst), max(e.src, e.dst)) in selected_pairs
+        )
+    ]
+
+    updated_severed_chords: list[LayoutEdge] = [
+        e
+        for e in simplified.severed_chords
+        if not (
+            e.metadata.get("warp_ramp_axis") is None
+            and (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
+            and (min(e.src, e.dst), max(e.src, e.dst)) in selected_pairs
+        )
+    ]
+    severed_keys: set[tuple[int, int, int]] = {
+        (s.src, s.dst, int(s.direction)) for s in updated_severed_chords
+    }
+    restored_active_edges: list[LayoutEdge] = []
+    restored_edge_keys: set[tuple[int, int, int]] = {
+        (e.src, e.dst, int(e.direction)) for e in kept_edges
+    }
+
+    for corr in selected_corridors:
+        if not corr.intermediate_vnums:
+            continue
+        last_inter = corr.intermediate_vnums[-1]
+        inv_dir = int(Direction(corr.direction).invert())
+        inter_set = set(corr.intermediate_vnums)
+        for oe in original_graph.edges:
+            if oe.src not in inter_set and oe.dst not in inter_set:
+                continue
+            key = (oe.src, oe.dst, int(oe.direction))
+            if (
+                oe.src == last_inter
+                and oe.dst == corr.end_vnum
+                and int(oe.direction) == int(corr.direction)
+            ) or (
+                oe.src == corr.end_vnum
+                and oe.dst == last_inter
+                and int(oe.direction) == inv_dir
+            ):
+                if key not in severed_keys:
+                    updated_severed_chords.append(replace(oe, cut=True))
+                    severed_keys.add(key)
+            elif key not in severed_keys and key not in restored_edge_keys:
+                restored_active_edges.append(oe)
+                restored_edge_keys.add(key)
+
+    updated_graph = LayoutGraph(
+        rooms=restored_rooms,
+        edges=tuple(kept_edges + restored_active_edges),
+        coord_unit=simplified.graph.coord_unit,
+        virtual_rooms=simplified.graph.virtual_rooms,
+    )
+    return SimplifiedGraph(
+        graph=updated_graph,
+        corridors=tuple(remaining_corridors),
+        severed_chords=tuple(updated_severed_chords),
     )
 
 

@@ -16,7 +16,10 @@ from romutil.layout.ir import (
     SimplifiedGraph,
 )
 from romutil.layout.protocols import GraphSimplifier
-from romutil.layout.simplification.hallways import uncompact_forced_crossing_corridors
+from romutil.layout.simplification.hallways import (
+    uncompact_forced_crossing_corridors,
+    uncompact_severed_corridors,
+)
 from romutil.models import Direction
 from romutil.types import LayoutOptions
 
@@ -210,56 +213,90 @@ def _is_bidirectional_or_corridor(
     return (has_fwd and has_bwd) or any(_is_corridor_edge(e) for e in edges)
 
 
-def _deduplicate_virtual_room_entrances(
+def _deduplicate_same_ray_entrances(
     graph: LayoutGraph,
     active_edges: list[LayoutEdge],
     severed_chords: list[LayoutEdge],
+    *,
+    virtual_only: bool = False,
 ) -> list[LayoutEdge]:
-    """Sever duplicate same-direction incoming edges into virtual anchor rooms."""
-    if not graph.virtual_rooms:
+    """Sever duplicate same-ray neighbor edges on rooms to prevent overlapping placements."""
+    if virtual_only and not graph.virtual_rooms:
         return active_edges
 
     g = nx.Graph()
     g.add_nodes_from(graph.rooms)
     undirected_edge_map: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(list)
-    buckets: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(list)
+    buckets: dict[tuple[int, int], list[tuple[LayoutEdge, int]]] = collections.defaultdict(list)
 
     for edge in active_edges:
+        if edge.cut:
+            continue
         if edge.src != edge.dst:
             g.add_edge(edge.src, edge.dst)
             pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
             undirected_edge_map[pair].append(edge)
         if (
-            edge.dst in graph.virtual_rooms
-            and edge.src in graph.rooms
+            edge.src in graph.rooms
+            and edge.dst in graph.rooms
             and edge.src != edge.dst
         ):
-            buckets[(edge.dst, int(edge.direction))].append(edge)
+            try:
+                d = Direction(edge.direction)
+            except ValueError:
+                continue
+            buckets[(edge.src, int(d))].append((edge, edge.dst))
+            buckets[(edge.dst, int(d.invert()))].append((edge, edge.src))
 
     severed_ids: set[int] = set()
-    for v_dst, direction in sorted(buckets):
-        bucket_edges = buckets[(v_dst, direction)]
-        by_src: dict[int, list[LayoutEdge]] = collections.defaultdict(list)
-        for edge in bucket_edges:
-            by_src[edge.src].append(edge)
-        if len(by_src) < 2:
+    for center, ray_dir_int in sorted(buckets):
+        if virtual_only and center not in graph.virtual_rooms:
+            continue
+        bucket_entries = [
+            (edge, nbr)
+            for edge, nbr in buckets[(center, ray_dir_int)]
+            if id(edge) not in severed_ids
+        ]
+        by_nbr: dict[int, list[LayoutEdge]] = collections.defaultdict(list)
+        for edge, nbr in bucket_entries:
+            by_nbr[nbr].append(edge)
+        if len(by_nbr) < 2:
             continue
 
-        def _source_priority(src: int) -> tuple[bool, int, int, int]:
-            pair = (min(src, v_dst), max(src, v_dst))
-            pair_edges = undirected_edge_map.get(pair, [])
+        def _neighbor_priority(
+            nbr: int,
+            *,
+            _center: int = center,
+            _by_nbr: Mapping[int, list[LayoutEdge]] = by_nbr,
+        ) -> tuple[bool, bool, int, int, int]:
+            pair = (min(_center, nbr), max(_center, nbr))
+            pair_edges = [
+                e for e in undirected_edge_map.get(pair, []) if id(e) not in severed_ids
+            ]
             bidir_or_corridor = _is_bidirectional_or_corridor(
                 pair[0], pair[1], pair_edges
             )
-            max_weight = max(e.weight for e in by_src[src])
-            deg_src = int(g.degree(src))
-            return (bidir_or_corridor, max_weight, deg_src, -src)
+            has_outgoing_from_center = any(
+                e.src == _center and e.dst == nbr for e in _by_nbr[nbr]
+            )
+            max_weight = max(e.weight for e in _by_nbr[nbr])
+            deg_nbr = int(g.degree(nbr))
+            return (
+                bidir_or_corridor,
+                has_outgoing_from_center,
+                max_weight,
+                deg_nbr,
+                -nbr,
+            )
 
-        best_src = max(by_src, key=_source_priority)
-        for edge in bucket_edges:
-            if edge.src != best_src:
-                severed_chords.append(replace(edge, cut=True))
-                severed_ids.add(id(edge))
+        best_nbr = max(by_nbr, key=_neighbor_priority)
+        for nbr, edges_for_nbr in by_nbr.items():
+            if nbr == best_nbr:
+                continue
+            for edge in edges_for_nbr:
+                if id(edge) not in severed_ids:
+                    severed_chords.append(replace(edge, cut=True))
+                    severed_ids.add(id(edge))
 
     if not severed_ids:
         return active_edges
@@ -807,8 +844,8 @@ class WarpSeverer:
                         active_edges=active_edges,
                     )
 
-        active_edges = _deduplicate_virtual_room_entrances(
-            graph, active_edges, severed_chords
+        active_edges = _deduplicate_same_ray_entrances(
+            graph, active_edges, severed_chords, virtual_only=True
         )
 
         simplified_graph = LayoutGraph(
@@ -846,11 +883,18 @@ class ChainedSimplifier:
             all_corridors.extend(simplified.corridors)
             all_severed.extend(simplified.severed_chords)
 
-        return uncompact_forced_crossing_corridors(
-            graph,
-            SimplifiedGraph(
-                graph=current_graph,
-                corridors=tuple(all_corridors),
-                severed_chords=tuple(all_severed),
-            ),
+        deduped_edges = _deduplicate_same_ray_entrances(
+            current_graph,
+            list(current_graph.edges),
+            all_severed,
+            virtual_only=False,
         )
+        current_graph = replace(current_graph, edges=tuple(deduped_edges))
+
+        combined = SimplifiedGraph(
+            graph=current_graph,
+            corridors=tuple(all_corridors),
+            severed_chords=tuple(all_severed),
+        )
+        unsevered = uncompact_severed_corridors(graph, combined)
+        return uncompact_forced_crossing_corridors(graph, unsevered)

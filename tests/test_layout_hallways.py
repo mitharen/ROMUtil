@@ -24,7 +24,10 @@ from romutil.layout import (
     WarpSeverer,
     expand_corridor_coordinates,
 )
-from romutil.layout.simplification import uncompact_forced_crossing_corridors
+from romutil.layout.simplification import (
+    uncompact_forced_crossing_corridors,
+    uncompact_severed_corridors,
+)
 from romutil.models import AreaHeader, DEFAULT_TERRAIN_SCALES, Direction, Exit, Room, TerrainType, UNIFORM_TERRAIN_SCALES
 from romutil.types import (
     Coord3D,
@@ -806,3 +809,214 @@ class TestForcedCrossingUncompaction:
         )
 
         assert uncompact_forced_crossing_corridors(orig_graph, simp) is simp
+
+
+class TestSeveredCorridorUncompaction:
+    """Verify uncompact_severed_corridors and ChainedSimplifier integration."""
+
+    @staticmethod
+    def _bidir_edges(pairs: list[tuple[int, int, Direction]]) -> tuple[LayoutEdge, ...]:
+        edges: list[LayoutEdge] = []
+        for u, v, d in pairs:
+            edges.append(LayoutEdge(src=u, dst=v, direction=int(d), weight=1))
+            edges.append(LayoutEdge(src=v, dst=u, direction=int(d.invert()), weight=1))
+        return tuple(edges)
+
+    def test_uncompact_severed_corridors_noop_when_empty_or_only_warp_ramps(self) -> None:
+        """Returns simplified unchanged when no non-ramp compacted corridor was severed."""
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (1, 2, 3, 99)
+        }
+        orig = LayoutGraph(
+            rooms=rooms,
+            edges=self._bidir_edges([(1, 99, Direction.east), (99, 2, Direction.east)]),
+        )
+        corr = CorridorSegment(
+            start_vnum=1,
+            end_vnum=2,
+            direction=int(Direction.east),
+            intermediate_vnums=(99,),
+        )
+        # No severed chords -> early return
+        no_cuts = SimplifiedGraph(
+            graph=LayoutGraph(rooms={1: rooms[1], 2: rooms[2]}, edges=()),
+            corridors=(corr,),
+            severed_chords=(),
+        )
+        assert uncompact_severed_corridors(orig, no_cuts) is no_cuts
+
+        # Only warp_ramp_axis severed chord -> kept compacted
+        ramp_cut = LayoutEdge(
+            src=1,
+            dst=2,
+            direction=int(Direction.east),
+            weight=2,
+            cut=True,
+            metadata={"corridor": corr, "is_corridor": True, "is_compacted": True, "warp_ramp_axis": 2},
+        )
+        ramp_simp = SimplifiedGraph(
+            graph=LayoutGraph(rooms={1: rooms[1], 2: rooms[2]}, edges=()),
+            corridors=(corr,),
+            severed_chords=(ramp_cut,),
+        )
+        assert uncompact_severed_corridors(orig, ramp_simp) is ramp_simp
+
+    def test_uncompact_severed_corridors_restores_nonramp_and_preserves_warp_ramp(self) -> None:
+        """Restores intermediate rooms of severed non-ramp corridors and cuts only terminal hop."""
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (1, 2, 3, 4, 10, 11, 12, 20, 21, 22)
+        }
+        orig = LayoutGraph(
+            rooms=rooms,
+            edges=self._bidir_edges([
+                (1, 2, Direction.east),
+                (2, 3, Direction.east),
+                (3, 4, Direction.east),
+                (10, 11, Direction.north),
+                (11, 12, Direction.north),
+                (20, 21, Direction.east),
+                (21, 22, Direction.east),
+            ]),
+        )
+        corr_nonramp = CorridorSegment(
+            start_vnum=1,
+            end_vnum=4,
+            direction=int(Direction.east),
+            intermediate_vnums=(2, 3),
+        )
+        corr_ramp = CorridorSegment(
+            start_vnum=10,
+            end_vnum=12,
+            direction=int(Direction.north),
+            intermediate_vnums=(11,),
+        )
+        corr_active = CorridorSegment(
+            start_vnum=20,
+            end_vnum=22,
+            direction=int(Direction.east),
+            intermediate_vnums=(21,),
+        )
+        active_edge = LayoutEdge(
+            src=20,
+            dst=22,
+            direction=int(Direction.east),
+            weight=2,
+            metadata={"corridor": corr_active, "is_corridor": True, "is_compacted": True},
+        )
+        severed_nonramp = LayoutEdge(
+            src=1,
+            dst=4,
+            direction=int(Direction.east),
+            weight=3,
+            cut=True,
+            metadata={"corridor": corr_nonramp, "is_corridor": True, "is_compacted": True},
+        )
+        severed_ramp = LayoutEdge(
+            src=10,
+            dst=12,
+            direction=int(Direction.north),
+            weight=2,
+            cut=True,
+            metadata={
+                "corridor": corr_ramp,
+                "is_corridor": True,
+                "is_compacted": True,
+                "warp_ramp_axis": 2,
+            },
+        )
+        simp = SimplifiedGraph(
+            graph=LayoutGraph(
+                rooms={v: rooms[v] for v in (1, 4, 10, 12, 20, 22)},
+                edges=(active_edge,),
+            ),
+            corridors=(corr_nonramp, corr_ramp, corr_active),
+            severed_chords=(severed_nonramp, severed_ramp),
+        )
+
+        res = uncompact_severed_corridors(orig, simp)
+
+        # Intermediate rooms 2 and 3 restored; 11 and 21 remain compacted out
+        assert {2, 3}.issubset(res.graph.rooms)
+        assert 11 not in res.graph.rooms
+        assert 21 not in res.graph.rooms
+
+        # Non-terminal edges (1<->2, 2<->3) restored; terminal hop (3<->4) severed
+        active_pairs = {(e.src, e.dst, e.direction) for e in res.graph.edges if not e.cut}
+        assert (1, 2, int(Direction.east)) in active_pairs
+        assert (2, 1, int(Direction.west)) in active_pairs
+        assert (2, 3, int(Direction.east)) in active_pairs
+        assert (3, 2, int(Direction.west)) in active_pairs
+        assert (20, 22, int(Direction.east)) in active_pairs
+        assert (3, 4, int(Direction.east)) not in active_pairs
+        assert (4, 3, int(Direction.west)) not in active_pairs
+
+        severed_keys = {(e.src, e.dst, e.direction) for e in res.severed_chords}
+        assert (3, 4, int(Direction.east)) in severed_keys
+        assert (4, 3, int(Direction.west)) in severed_keys
+        assert (1, 4, int(Direction.east)) not in severed_keys
+        assert (10, 12, int(Direction.north)) in severed_keys
+
+        # Only corr_ramp and corr_active remain compacted
+        assert res.corridors == (corr_ramp, corr_active)
+
+    def test_chained_simplifier_uncompacts_severed_nonramp_corridor_end_to_end(self) -> None:
+        """ChainedSimplifier restores intermediate rooms when a non-ramp compacted corridor is severed."""
+        # Non-Euclidean all-East cycle of three compacted corridors anchored at degree-3 hubs 1, 3, 4:
+        # 1 <-> [2] <-> 3 (weight 2), 3 <-> [30] <-> [31] <-> 4 (weight 3), 4 <-> [40] <-> [41] <-> 1 (weight 3)
+        pairs = [
+            (1, 2, Direction.east),
+            (2, 3, Direction.east),
+            (3, 30, Direction.east),
+            (30, 31, Direction.east),
+            (31, 4, Direction.east),
+            (4, 40, Direction.east),
+            (40, 41, Direction.east),
+            (41, 1, Direction.east),
+            (1, 100, Direction.south),
+            (3, 300, Direction.south),
+            (4, 400, Direction.south),
+        ]
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (1, 2, 3, 4, 30, 31, 40, 41, 100, 300, 400)
+        }
+        lg = LayoutGraph(rooms=rooms, edges=self._bidir_edges(pairs))
+
+        res = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(lg, LayoutOptions())
+
+        # Weight-2 corridor 1 <-> [2] <-> 3 is severed without warp_ramp_axis, so room 2 is restored
+        assert 2 in res.graph.rooms
+        active_pairs = {(e.src, e.dst) for e in res.graph.edges if not e.cut}
+        assert (1, 2) in active_pairs and (2, 1) in active_pairs
+        assert (2, 3) not in active_pairs and (3, 2) not in active_pairs
+        assert {(e.src, e.dst) for e in res.severed_chords} == {(2, 3), (3, 2)}
+        assert {(c.start_vnum, c.end_vnum) for c in res.corridors} == {(1, 4), (3, 4)}
+
+    def test_chained_simplifier_preserves_warp_ramp_compacted_corridor(self) -> None:
+        """ChainedSimplifier leaves compacted corridors intact when severed with warp_ramp_axis."""
+        # 3D Z-warp cycle: 1 <-> 2 (Down, w=3), 2 <-> [99] <-> 3 (East, w=2), 3 <-> 1 (West, w=3)
+        # Wait: make 1 <-> 2 and 3 <-> 1 non-collinear/weighted so 2 <-> [99] <-> 3 is compacted & severed as Z warp ramp.
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (1, 2, 3, 99)
+        }
+        edges = (
+            LayoutEdge(src=1, dst=2, direction=int(Direction.down), weight=3),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.up), weight=3),
+            LayoutEdge(src=2, dst=99, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=99, dst=2, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=99, dst=3, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=3, dst=99, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=3, dst=1, direction=int(Direction.west), weight=3),
+            LayoutEdge(src=1, dst=3, direction=int(Direction.east), weight=3),
+        )
+        lg = LayoutGraph(rooms=rooms, edges=edges)
+        res = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(lg, LayoutOptions())
+
+        assert 99 not in res.graph.rooms
+        assert len(res.corridors) == 1
+        assert res.corridors[0].intermediate_vnums == (99,)
+        assert len(res.severed_chords) == 1
+        assert res.severed_chords[0].metadata.get("warp_ramp_axis") == 2

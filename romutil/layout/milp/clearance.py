@@ -345,8 +345,8 @@ class ClearanceConstraintBuilder:
         raise ValueError(f"Unknown corridor item reference: {item}")
 
     def add_corridor_room_separation(self) -> None:
-        """Enforce corridor segment non-penetration against third-party parent rooms."""
-        rooms = tuple(sorted(self.formulation.inventory.rooms))
+        """Enforce corridor segment non-penetration against third-party parent rooms and boundary ports."""
+        rooms = self.local_rooms
         active_edges = self.formulation.inventory.active_edges
         child_solutions = self.formulation.inventory.child_solutions
         edge_indices = list(range(len(active_edges)))
@@ -966,7 +966,7 @@ def detect_cluster_collisions(
                         )
 
     # Category 4: Corridor-Room Collisions
-    parent_rooms = tuple(sorted(inventory.rooms))
+    parent_rooms = rooms
     for i, ae in enumerate(active_edges):
         if sum(1 for d in ae.direction if d != 0) != 1:
             continue
