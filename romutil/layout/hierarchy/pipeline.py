@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+import collections
+from typing import Any, Sequence
 
 from romutil.layout.hierarchy.block_cut import BlockCutDecompositionPass
 from romutil.layout.hierarchy.spqr import SpqrDecompositionPass
@@ -12,9 +13,143 @@ from romutil.layout.hierarchy.transforms import (
     TreeTransformationPass,
     TreeTransformationPipeline,
 )
-from romutil.layout.ir import LayoutGraph, SimplifiedGraph, SolveTree
+from romutil.layout.ir import (
+    CorridorSegment,
+    LayoutEdge,
+    LayoutGraph,
+    SimplifiedGraph,
+    SolveTree,
+    SolveTreeNode,
+    TreeNodeType,
+    WarpRampChord,
+)
 from romutil.layout.protocols import TreeBuilder
 from romutil.types import LayoutOptions
+
+
+def _collect_subtree_room_map(
+    node: SolveTreeNode,
+    out: dict[int, frozenset[int]],
+) -> frozenset[int]:
+    """Populate mapping from id(node) to total descendant room set."""
+    rooms = set(node.rooms)
+    for child in node.children:
+        rooms.update(_collect_subtree_room_map(child, out))
+    frozen = frozenset(rooms)
+    out[id(node)] = frozen
+    return frozen
+
+
+def _find_lca_node_obj_id(
+    root: SolveTreeNode,
+    u: int,
+    v: int,
+    subtree_map: dict[int, frozenset[int]],
+) -> int | None:
+    """Return id(node) for the deepest non-WORLD_ROOT ancestor owning both u and v."""
+    if u not in subtree_map[id(root)] or v not in subtree_map[id(root)]:
+        return None
+    cur = root
+    while True:
+        nxt = next(
+            (
+                child
+                for child in cur.children
+                if u in subtree_map[id(child)] and v in subtree_map[id(child)]
+            ),
+            None,
+        )
+        if nxt is None:
+            break
+        cur = nxt
+    if cur.node_type == TreeNodeType.WORLD_ROOT:
+        return None
+    return id(cur)
+
+
+def _attach_warp_ramp_chords(
+    tree: SolveTree,
+    severed_chords: Sequence[LayoutEdge],
+) -> SolveTree:
+    """Deduplicate warp-ramp severed chords and attach each to its LCA SolveTreeNode."""
+    grouped: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(list)
+    for edge in severed_chords:
+        if edge.src == edge.dst:
+            continue
+        raw_axis = edge.metadata.get("warp_ramp_axis") if edge.metadata else None
+        if (
+            isinstance(raw_axis, int)
+            and not isinstance(raw_axis, bool)
+            and raw_axis in (0, 1, 2)
+        ):
+            pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
+            grouped[pair].append(edge)
+
+    if not grouped:
+        return tree
+
+    subtree_map: dict[int, frozenset[int]] = {}
+    _collect_subtree_room_map(tree.root, subtree_map)
+
+    chords_by_lca: dict[int, list[WarpRampChord]] = collections.defaultdict(list)
+    for pair in sorted(grouped):
+        chosen = min(grouped[pair], key=lambda e: (e.src, e.dst, int(e.direction)))
+        lca_id = _find_lca_node_obj_id(tree.root, chosen.src, chosen.dst, subtree_map)
+        if lca_id is None:
+            continue
+        corr = chosen.metadata.get("corridor") if chosen.metadata else None
+        t_ext = corr.transverse_extent if isinstance(corr, CorridorSegment) else (0, 0)
+        is_compacted = bool(chosen.metadata.get("is_compacted")) if chosen.metadata else False
+        chords_by_lca[lca_id].append(
+            WarpRampChord(
+                src=chosen.src,
+                dst=chosen.dst,
+                direction=int(chosen.direction),
+                warp_ramp_axis=int(chosen.metadata["warp_ramp_axis"]),
+                weight=max(1, int(chosen.weight)),
+                is_compacted=is_compacted,
+                transverse_extent=t_ext,
+            )
+        )
+
+    if not chords_by_lca:
+        return tree
+
+    def _rebuild(node: SolveTreeNode) -> SolveTreeNode:
+        new_children = tuple(_rebuild(child) for child in node.children)
+        added = chords_by_lca.get(id(node))
+        if added is None and new_children == node.children:
+            return node
+        new_meta = dict(node.metadata)
+        if added:
+            existing = [
+                c
+                for c in new_meta.get("warp_ramp_chords", ())
+                if isinstance(c, WarpRampChord)
+            ]
+            seen_pairs = {(min(c.src, c.dst), max(c.src, c.dst)) for c in existing}
+            merged = list(existing)
+            for chord in added:
+                c_pair = (min(chord.src, chord.dst), max(chord.src, chord.dst))
+                if c_pair not in seen_pairs:
+                    seen_pairs.add(c_pair)
+                    merged.append(chord)
+            new_meta["warp_ramp_chords"] = tuple(merged)
+        return SolveTreeNode(
+            node_id=node.node_id,
+            node_type=node.node_type,
+            rooms=node.rooms,
+            children=new_children,
+            metadata=new_meta,
+        )
+
+    new_root = _rebuild(tree.root)
+    components = (
+        new_root.children
+        if new_root.node_type == TreeNodeType.WORLD_ROOT
+        else (new_root,)
+    )
+    return SolveTree(root=new_root, components=components, graph=tree.graph)
 
 
 class PipelineTreeBuilder(TreeBuilder):
@@ -66,7 +201,8 @@ class PipelineTreeBuilder(TreeBuilder):
     ) -> SolveTree:
         """Decompose a simplified graph into a hierarchical SolveTree via the pipeline."""
         seed = SolveTree.seed(simplified.graph)
-        return self._pipeline.apply(seed)
+        tree = self._pipeline.apply(seed)
+        return _attach_warp_ramp_chords(tree, simplified.severed_chords)
 
 
 SpqrTreeBuilder = PipelineTreeBuilder

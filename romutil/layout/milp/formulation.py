@@ -153,6 +153,13 @@ class ClusterFormulation:
         )
         self.model = pyo.ConcreteModel()
         self._edge_transverse_slack: dict[tuple[str, str], tuple[Any, Any]] = {}
+        self._warp_ramp_slack_keys: set[tuple[str, str]] = set()
+        self._warp_ramp_edge_ids: set[str] = {
+            ae.edge_id
+            for ae in inventory.active_edges
+            if getattr(ae, "warp_ramp_axis", None) is not None
+        }
+        self._warp_ramp_expr: Any = 0
         self._build_model()
         self.clearance_builder = ClearanceConstraintBuilder(self)
 
@@ -238,42 +245,42 @@ class ClusterFormulation:
                 src_x, src_y, src_z = self.get_point(ae.src)
                 dst_x, dst_y, dst_z = self.get_point(ae.dst)
                 dx, dy, dz = ae.direction
+                warp_axis = getattr(ae, "warp_ramp_axis", None)
 
-                if dx != 0:
-                    model.edge_x.add(dst_x - src_x == model.L[i] * dx)
-                elif ae.allow_transverse_slack and (dy != 0 or dz != 0):
-                    sp = model.s_transverse_p.add()
-                    sm = model.s_transverse_m.add()
-                    model.edge_x.add(dst_x - src_x == sp - sm)
-                    self._edge_transverse_slack[(ae.edge_id, "x")] = (sp, sm)
-                else:
-                    model.edge_x.add(dst_x - src_x == 0)
-
-                if dy != 0:
-                    model.edge_y.add(dst_y - src_y == model.L[i] * dy)
-                elif ae.allow_transverse_slack and (dx != 0 or dz != 0):
-                    sp = model.s_transverse_p.add()
-                    sm = model.s_transverse_m.add()
-                    model.edge_y.add(dst_y - src_y == sp - sm)
-                    self._edge_transverse_slack[(ae.edge_id, "y")] = (sp, sm)
-                else:
-                    model.edge_y.add(dst_y - src_y == 0)
-
-                if dz != 0:
-                    model.edge_z.add(dst_z - src_z == model.L[i] * dz)
-                else:
-                    model.edge_z.add(dst_z - src_z == 0)
+                for ax_idx, ax_name, d_val, s_coord, d_coord, edge_constrs in (
+                    (0, "x", dx, src_x, dst_x, model.edge_x),
+                    (1, "y", dy, src_y, dst_y, model.edge_y),
+                    (2, "z", dz, src_z, dst_z, model.edge_z),
+                ):
+                    is_ramp_axis = warp_axis == ax_idx
+                    is_horiz_transverse = (
+                        ax_idx in (0, 1)
+                        and ae.allow_transverse_slack
+                        and any(c != 0 for idx, c in enumerate((dx, dy, dz)) if idx != ax_idx)
+                    )
+                    if d_val != 0:
+                        edge_constrs.add(d_coord - s_coord == model.L[i] * d_val)
+                    elif is_ramp_axis or is_horiz_transverse:
+                        sp = model.s_transverse_p.add()
+                        sm = model.s_transverse_m.add()
+                        edge_constrs.add(d_coord - s_coord == sp - sm)
+                        key = (ae.edge_id, ax_name)
+                        self._edge_transverse_slack[key] = (sp, sm)
+                        if is_ramp_axis:
+                            self._warp_ramp_slack_keys.add(key)
+                    else:
+                        edge_constrs.add(d_coord - s_coord == 0)
 
         self._build_objective()
 
     def _build_objective(self) -> None:
-        """Formulate multi-objective function with convex piecewise stretch and transverse penalties."""
+        """Formulate multi-objective function with convex piecewise stretch, soft attraction, and transverse penalties."""
         inventory = self.inventory
         model = self.model
         edge_indices = list(range(len(inventory.active_edges)))
 
         # 1. Piecewise-linear convex stretch penalties
-        stretch_expr = 0
+        stretch_expr: Any = 0
         if edge_indices:
             coord_unit = max(1, int(getattr(inventory, "coord_unit", 1)))
             model.s_stretch_1 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, 2 * coord_unit))
@@ -299,19 +306,52 @@ class ClusterFormulation:
             model.s_stretch_2 = pyo.Var([], domain=pyo.NonNegativeReals)
             model.s_stretch_3 = pyo.Var([], domain=pyo.NonNegativeReals)
 
-        # 2. Transverse shear penalty
-        transverse_penalty = (
-            sum(
-                self.w_transverse * (model.s_transverse_p[k] + model.s_transverse_m[k])
-                for k in model.s_transverse_p
+        # 2. Soft L1 attraction penalty (10.0 per coordinate unit)
+        soft_edges = getattr(inventory, "soft_attraction_edges", ())
+        if soft_edges:
+            soft_keys = [
+                (j, ax)
+                for j in range(len(soft_edges))
+                for ax in ("x", "y", "z")
+            ]
+            model.s_soft_p = pyo.Var(soft_keys, domain=pyo.NonNegativeReals)
+            model.s_soft_m = pyo.Var(soft_keys, domain=pyo.NonNegativeReals)
+            model.soft_attraction_eq = pyo.ConstraintList()
+            for j, sa in enumerate(soft_edges):
+                sx, sy, sz = self.get_point(sa.src)
+                dx, dy, dz = self.get_point(sa.dst)
+                for ax, sc, dc in (("x", sx, dx), ("y", sy, dy), ("z", sz, dz)):
+                    model.soft_attraction_eq.add(
+                        dc - sc == model.s_soft_p[j, ax] - model.s_soft_m[j, ax]
+                    )
+            stretch_expr = stretch_expr + sum(
+                10.0 * (model.s_soft_p[k] + model.s_soft_m[k]) for k in soft_keys
             )
-            if hasattr(model, "s_transverse_p") and len(model.s_transverse_p) > 0
+
+        # 3. Single-axis warp-ramp slack (low weight 100.0) & transverse shear penalties
+        warp_ramp_penalty: Any = (
+            sum(
+                100.0 * (self._edge_transverse_slack[key][0] + self._edge_transverse_slack[key][1])
+                for key in sorted(self._warp_ramp_slack_keys)
+            )
+            if self._warp_ramp_slack_keys
+            else 0
+        )
+        non_warp_items = self._non_warp_transverse_slack()
+        transverse_penalty: Any = (
+            sum(
+                (0.1 * self.w_transverse if edge_id in self._warp_ramp_edge_ids else self.w_transverse)
+                * (sp + sm)
+                for (edge_id, _axis), (sp, sm) in non_warp_items.items()
+            )
+            if non_warp_items
             else 0
         )
 
         self._stretch_expr: Any = stretch_expr
+        self._warp_ramp_expr = warp_ramp_penalty
         model.obj = pyo.Objective(
-            expr=stretch_expr + transverse_penalty,
+            expr=stretch_expr + warp_ramp_penalty + transverse_penalty,
             sense=pyo.minimize,
         )
 
@@ -369,16 +409,32 @@ class ClusterFormulation:
         interior: bool,
         include_transverse_slack: bool = False,
     ) -> tuple[Any, Any, Any, Any, Any, Any]:
-        """Return 3D bounding box for a corridor segment, optionally including transverse slack."""
+        """Return 3D bounding box for a corridor segment, optionally including transverse and warp-ramp slack."""
         x1, y1, z1 = self.get_point(ae.src)
         x2, y2, z2 = self.get_point(ae.dst)
         dx, dy, dz = ae.direction
         src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
         dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
         t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
-        use_slack = include_transverse_slack and ae.allow_transverse_slack
-        slack_x = self._edge_transverse_slack.get((ae.edge_id, "x")) if use_slack else None
-        slack_y = self._edge_transverse_slack.get((ae.edge_id, "y")) if use_slack else None
+        warp_axis = getattr(ae, "warp_ramp_axis", None)
+        use_slack = include_transverse_slack and (
+            ae.allow_transverse_slack or warp_axis is not None
+        )
+        slack_x = (
+            self._edge_transverse_slack.get((ae.edge_id, "x"))
+            if (use_slack or warp_axis == 0)
+            else None
+        )
+        slack_y = (
+            self._edge_transverse_slack.get((ae.edge_id, "y"))
+            if (use_slack or warp_axis == 1)
+            else None
+        )
+        slack_z = (
+            self._edge_transverse_slack.get((ae.edge_id, "z"))
+            if (use_slack or warp_axis == 2)
+            else None
+        )
 
         if dx != 0:
             if interior:
@@ -391,7 +447,9 @@ class ClusterFormulation:
                 x_min, x_max = (x1, x2) if dx > 0 else (x2, x1)
             y_min = y1 - t_lo - slack_y[1] if slack_y is not None else y1 - t_lo
             y_max = y1 + t_hi + slack_y[0] if slack_y is not None else y1 + t_hi
-            return (x_min, x_max, y_min, y_max, z1, z1)
+            z_min = z1 - slack_z[1] if slack_z is not None else z1
+            z_max = z1 + slack_z[0] if slack_z is not None else z1
+            return (x_min, x_max, y_min, y_max, z_min, z_max)
         if dy != 0:
             if interior:
                 y_min, y_max = (
@@ -403,7 +461,9 @@ class ClusterFormulation:
                 y_min, y_max = (y1, y2) if dy > 0 else (y2, y1)
             x_min = x1 - t_lo - slack_x[1] if slack_x is not None else x1 - t_lo
             x_max = x1 + t_hi + slack_x[0] if slack_x is not None else x1 + t_hi
-            return (x_min, x_max, y_min, y_max, z1, z1)
+            z_min = z1 - slack_z[1] if slack_z is not None else z1
+            z_max = z1 + slack_z[0] if slack_z is not None else z1
+            return (x_min, x_max, y_min, y_max, z_min, z_max)
         margin = 1 if interior else 0
         z_min, z_max = (z1 + margin, z2 - margin) if dz > 0 else (z2 + margin, z1 - margin)
         x_min = x1 - t_lo - slack_x[1] if slack_x is not None else x1 - t_lo
@@ -429,8 +489,20 @@ class ClusterFormulation:
         """Return 3D corridor bounding box enclosing any permitted transverse slack."""
         return self._get_corridor_box(ae, interior=interior, include_transverse_slack=True)
 
+    def _non_warp_transverse_slack(self) -> dict[tuple[str, str], tuple[Any, Any]]:
+        """Return transverse slack variable pairs excluding single-axis warp-ramp keys."""
+        return {
+            key: pair
+            for key, pair in self._edge_transverse_slack.items()
+            if key not in self._warp_ramp_slack_keys
+        }
+
     def has_transverse_slack(self) -> bool:
-        """Return True if the formulation declares any transverse shear slack variables."""
+        """Return True if the formulation declares any non-warp-ramp transverse shear slack variables."""
+        if self._non_warp_transverse_slack():
+            return True
+        if self._edge_transverse_slack:
+            return False
         return (
             hasattr(self.model, "s_transverse_p") and len(self.model.s_transverse_p) > 0
         ) or (
@@ -438,21 +510,19 @@ class ClusterFormulation:
         )
 
     def lock_transverse_slack(self) -> None:
-        """Fix all transverse shear slack variables to zero."""
-        for attr in ("s_transverse_p", "s_transverse_m"):
-            if hasattr(self.model, attr):
-                for var_data in getattr(self.model, attr).values():
-                    var_data.fix(0)
+        """Fix all non-warp-ramp transverse shear slack variables to zero."""
+        for sp, sm in self._non_warp_transverse_slack().values():
+            sp.fix(0)
+            sm.fix(0)
 
     def unlock_transverse_slack(self) -> None:
-        """Unfix all transverse shear slack variables so shear can be used if required."""
-        for attr in ("s_transverse_p", "s_transverse_m"):
-            if hasattr(self.model, attr):
-                for var_data in getattr(self.model, attr).values():
-                    var_data.unfix()
+        """Unfix all non-warp-ramp transverse shear slack variables so shear can be used if required."""
+        for sp, sm in self._non_warp_transverse_slack().values():
+            sp.unfix()
+            sm.unfix()
 
     def unlock_vertical_transverse_slack(self) -> bool:
-        """Unfix transverse shear slack variables only for vertical (dz != 0) active edges."""
+        """Unfix non-warp-ramp transverse shear slack variables only for vertical (dz != 0) active edges."""
         vertical_ids = {
             ae.edge_id
             for ae in self.inventory.active_edges
@@ -461,7 +531,7 @@ class ClusterFormulation:
         if not vertical_ids:
             return False
         unfixed_any = False
-        for (edge_id, _axis), (sp, sm) in self._edge_transverse_slack.items():
+        for (edge_id, _axis), (sp, sm) in self._non_warp_transverse_slack().items():
             if edge_id in vertical_ids and (sp.fixed or sm.fixed):
                 sp.unfix()
                 sm.unfix()
@@ -475,6 +545,7 @@ class ClusterFormulation:
         horizontal_only: bool = False,
     ) -> bool:
         """Enforce a minimum total transverse shear slack to prune infeasible zero-shear regions."""
+        non_warp = self._non_warp_transverse_slack()
         if horizontal_only:
             horiz_ids = {
                 ae.edge_id
@@ -483,13 +554,13 @@ class ClusterFormulation:
             }
             svars = [
                 v
-                for (eid, _axis), pair in self._edge_transverse_slack.items()
+                for (eid, _axis), pair in non_warp.items()
                 if eid in horiz_ids
                 for v in pair
             ]
             cname = "horizontal_transverse_slack_lb"
         else:
-            svars = [v for pair in self._edge_transverse_slack.values() for v in pair]
+            svars = [v for pair in non_warp.values() for v in pair]
             cname = "transverse_slack_lb"
 
         if not svars or hasattr(self.model, cname):
@@ -504,8 +575,8 @@ class ClusterFormulation:
                 self.model.del_component(cname)
 
     def enforce_max_transverse_slack(self, max_total: int) -> bool:
-        """Enforce a maximum total transverse shear slack bound across all slack variables."""
-        svars = [v for pair in self._edge_transverse_slack.values() for v in pair]
+        """Enforce a maximum total transverse shear slack bound across non-warp-ramp slack variables."""
+        svars = [v for pair in self._non_warp_transverse_slack().values() for v in pair]
         if not svars or max_total < 0:
             return False
         if hasattr(self.model, "transverse_slack_ub"):
@@ -520,8 +591,9 @@ class ClusterFormulation:
 
     def activate_conditioned_shear_objective(self, search_weight: float = 2000.0) -> bool:
         """Temporarily replace the active search objective with a better-conditioned shear penalty."""
+        non_warp = self._non_warp_transverse_slack()
         if (
-            not self.has_transverse_slack()
+            not non_warp
             or search_weight <= 0
             or search_weight >= self.w_transverse
         ):
@@ -529,13 +601,14 @@ class ClusterFormulation:
         if hasattr(self.model, "_conditioned_shear_obj"):
             self.model.del_component("_conditioned_shear_obj")
         conditioned_transverse = sum(
-            search_weight * (self.model.s_transverse_p[k] + self.model.s_transverse_m[k])
-            for k in self.model.s_transverse_p
+            (0.1 * search_weight if edge_id in self._warp_ramp_edge_ids else search_weight)
+            * (sp + sm)
+            for (edge_id, _axis), (sp, sm) in non_warp.items()
         )
         if hasattr(self.model, "obj"):
             self.model.obj.deactivate()
         self.model._conditioned_shear_obj = pyo.Objective(
-            expr=self._stretch_expr + conditioned_transverse,
+            expr=self._stretch_expr + self._warp_ramp_expr + conditioned_transverse,
             sense=pyo.minimize,
         )
         return True
@@ -555,6 +628,7 @@ class ClusterFormulation:
     ) -> dict[tuple[str, str], tuple[int, int]]:
         """Compute canonical integer (s_p, s_m) shear pairs for transverse slack edges."""
         edge_by_id = {ae.edge_id: ae for ae in self.inventory.active_edges}
+        axis_map = {"x": 0, "y": 1, "z": 2}
         canonical: dict[tuple[str, str], tuple[int, int]] = {}
         for (edge_id, axis), (sp, sm) in self._edge_transverse_slack.items():
             if unfixed_only and sp.fixed and sm.fixed:
@@ -568,7 +642,7 @@ class ClusterFormulation:
                 except KeyError:
                     delta = None
                 else:
-                    axis_idx = 0 if axis == "x" else 1
+                    axis_idx = axis_map[axis]
                     delta = int(dst_coord[axis_idx] - src_coord[axis_idx])
             if delta is None:
                 p_cur = pyo.value(sp, exception=False) or 0.0
@@ -581,14 +655,15 @@ class ClusterFormulation:
         self,
         extraction: SolvedClusterExtraction | None = None,
     ) -> bool:
-        """Return True if any unfixed transverse slack edge carries nonzero canonical shear."""
+        """Return True if any unfixed non-warp-ramp transverse slack edge carries nonzero canonical shear."""
         if not self.has_transverse_slack():
             return False
         return any(
             p + m > 0
-            for p, m in self._compute_canonical_transverse_shear(
+            for key, (p, m) in self._compute_canonical_transverse_shear(
                 extraction, unfixed_only=True
-            ).values()
+            ).items()
+            if key not in self._warp_ramp_slack_keys
         )
 
     @contextmanager
@@ -596,11 +671,17 @@ class ClusterFormulation:
         self,
         extraction: SolvedClusterExtraction | None = None,
     ) -> Iterator[bool]:
-        """Temporarily fix unfixed transverse slack to canonical shear and minimize pure stretch."""
+        """Temporarily fix unfixed non-warp-ramp transverse slack to canonical shear and minimize pure stretch."""
         if not self.has_transverse_slack():
             yield False
             return
-        canonical = self._compute_canonical_transverse_shear(extraction, unfixed_only=True)
+        canonical = {
+            key: val
+            for key, val in self._compute_canonical_transverse_shear(
+                extraction, unfixed_only=True
+            ).items()
+            if key not in self._warp_ramp_slack_keys
+        }
         if not canonical or sum(p + m for p, m in canonical.values()) == 0:
             yield False
             return
@@ -637,7 +718,7 @@ class ClusterFormulation:
             if base_was_active:
                 self.model.obj.deactivate()
             self.model._stretch_polish_obj = pyo.Objective(
-                expr=self._stretch_expr,
+                expr=self._stretch_expr + self._warp_ramp_expr,
                 sense=pyo.minimize,
             )
             yield True

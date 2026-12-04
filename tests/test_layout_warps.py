@@ -793,3 +793,129 @@ class TestGlobalAxisSccWarpDetection:
         assert len(active_1_2) == 1
         assert active_1_2[0].direction == int(Direction.north)
         assert _find_global_axis_warp_cycle(rooms, simplified.graph.edges) is None
+
+
+class TestGeneralizedSingleAxisWarpRamps:
+    """Verify single-axis warp detection, orthogonal chord preference, and contradiction reduction."""
+
+    @staticmethod
+    def _bidir_chain(pairs: list[tuple[int, int, Direction, int]]) -> tuple[LayoutEdge, ...]:
+        out: list[LayoutEdge] = []
+        for u, v, d, w in pairs:
+            out.append(LayoutEdge(src=u, dst=v, direction=int(d), weight=w))
+            out.append(LayoutEdge(src=v, dst=u, direction=int(d.invert()), weight=w))
+        return tuple(out)
+
+    def test_single_axis_warp_prefers_orthogonal_chord_for_x_y_and_z(self) -> None:
+        """All three axes select an orthogonal chord and tag warp_ramp_axis while multi-axis fails return None."""
+        from romutil.layout.simplification.warps import _find_single_failing_axis
+
+        assert _find_single_failing_axis([(1, 0, 0)]) == 0
+        assert _find_single_failing_axis([(0, -1, 0)]) == 1
+        assert _find_single_failing_axis([(0, 0, 2)]) == 2
+        assert _find_single_failing_axis([(1, 1, 0)]) is None
+
+        rooms = {v: _make_room(v) for v in (1, 2, 3)}
+        # Each 3-cycle has one on-axis step (1 <-> 2) and two orthogonal steps along another axis.
+        configs = [
+            (0, Direction.east, Direction.north),
+            (1, Direction.north, Direction.east),
+            (2, Direction.down, Direction.east),
+        ]
+        for expected_axis, primary_dir, ortho_dir in configs:
+            edges = self._bidir_chain([
+                (1, 2, primary_dir, 1),
+                (2, 3, ortho_dir, 1),
+                (3, 1, ortho_dir.invert(), 1),
+            ])
+            simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=edges))
+            assert len(simplified.severed_chords) == 2
+            assert all(c.metadata.get("warp_ramp_axis") == expected_axis for c in simplified.severed_chords)
+            uncut_1_2 = [e for e in simplified.graph.edges if not e.cut and {e.src, e.dst} == {1, 2}]
+            assert len(uncut_1_2) == 2
+
+        # Multi-axis contradiction (fails on X, Y, and Z simultaneously) does not tag warp_ramp_axis.
+        multi_edges = self._bidir_chain([
+            (1, 2, Direction.east, 1),
+            (2, 3, Direction.north, 1),
+            (3, 1, Direction.up, 1),
+        ])
+        multi_simp = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=multi_edges))
+        assert len(multi_simp.severed_chords) == 2
+        assert all("warp_ramp_axis" not in c.metadata for c in multi_simp.severed_chords)
+
+    def test_scc_contradiction_reduction_beats_degree_sum_and_preserves_delegate(self) -> None:
+        """Minimizing remaining axis-k SCC contradictions picks shared orthogonal choke over peripheral loops."""
+        from romutil.layout.simplification.warps import (
+            _count_axis_contradictions,
+            _find_global_axis_warp_cycle,
+            _find_global_axis_warp_cycle_with_axis,
+        )
+
+        rooms = {v: _make_room(v) for v in range(1, 9)}
+        edges = self._bidir_chain([
+            (1, 2, Direction.south, 1),
+            (2, 5, Direction.down, 1),
+            (2, 8, Direction.east, 1),  # raises deg(2) so choke (1, 2) has higher degree sum than loop edges
+            (5, 6, Direction.west, 1),
+            (6, 7, Direction.north, 1),
+            (7, 1, Direction.east, 1),
+            (5, 3, Direction.east, 1),
+            (3, 4, Direction.north, 1),
+            (4, 1, Direction.west, 1),
+        ])
+
+        assert _count_axis_contradictions(rooms, edges, 2) > 0
+        assert _count_axis_contradictions(rooms, edges, 2, excluded_pair=(1, 2)) == 0
+        assert _count_axis_contradictions(rooms, edges, 2, excluded_pair=(6, 7)) > 0
+
+        simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=edges))
+        severed_pairs = {(min(c.src, c.dst), max(c.src, c.dst)) for c in simplified.severed_chords}
+        assert severed_pairs == {(1, 2)}
+        assert all(c.metadata.get("warp_ramp_axis") == 2 for c in simplified.severed_chords)
+        assert any(not e.cut and {e.src, e.dst} == {2, 5} for e in simplified.graph.edges)
+        assert _find_global_axis_warp_cycle(rooms, simplified.graph.edges) is None
+        assert _find_global_axis_warp_cycle_with_axis(rooms, simplified.graph.edges) is None
+
+        # Verify delegate equality when a global warp cycle exists.
+        scc_edges = self._bidir_chain([
+            (1, 2, Direction.down, 1),
+            (2, 3, Direction.east, 1),
+            (3, 1, Direction.west, 1),
+        ])
+        with_ax = _find_global_axis_warp_cycle_with_axis(rooms, scc_edges)
+        compat = _find_global_axis_warp_cycle(rooms, scc_edges)
+        assert with_ax is not None
+        assert with_ax[1] == 2
+        assert compat == with_ax[0]
+
+    def test_corridor_warp_ramp_preserves_compacted_metadata(self) -> None:
+        """Severing a compacted orthogonal corridor as a warp ramp preserves corridor metadata."""
+        rooms = {v: _make_room(v) for v in (1, 2, 3)}
+        edges = (
+            LayoutEdge(src=1, dst=2, direction=int(Direction.down), weight=3),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.up), weight=3),
+            LayoutEdge(
+                src=2,
+                dst=3,
+                direction=int(Direction.east),
+                weight=2,
+                metadata={"is_corridor": True, "corridor_rooms": (99,), "transverse_extent": (1, 1)},
+            ),
+            LayoutEdge(
+                src=3,
+                dst=2,
+                direction=int(Direction.west),
+                weight=2,
+                metadata={"is_corridor": True, "corridor_rooms": (99,), "transverse_extent": (1, 1)},
+            ),
+            LayoutEdge(src=3, dst=1, direction=int(Direction.west), weight=3),
+            LayoutEdge(src=1, dst=3, direction=int(Direction.east), weight=3),
+        )
+        simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=edges))
+        assert len(simplified.severed_chords) == 2
+        assert {(min(c.src, c.dst), max(c.src, c.dst)) for c in simplified.severed_chords} == {(2, 3)}
+        for chord in simplified.severed_chords:
+            assert chord.metadata.get("warp_ramp_axis") == 2
+            assert chord.metadata.get("is_corridor") is True
+            assert chord.metadata.get("transverse_extent") == (1, 1)

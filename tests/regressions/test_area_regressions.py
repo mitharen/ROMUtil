@@ -207,6 +207,12 @@ class TestMoriaRegression:
 
         assert crossings == [], f"Found corridor crossings in Moria: {crossings}"
 
+        # Invariant 5: Preserves all three vertical holes strictly along Z without planar shear
+        for upper, lower in ((4020, 4064), (4021, 4115), (4074, 4171)):
+            assert coords[lower].x == coords[upper].x
+            assert coords[lower].y == coords[upper].y
+            assert coords[lower].z < coords[upper].z
+
 
 class TestMidgaardHaonShireCompositeRegression:
     """Regression suite verifying Shire-Midgaard boundary alignment in composite layout."""
@@ -266,10 +272,19 @@ class TestNewThalosRegression:
         assert coords[9668].x > coords[9531].x
         assert coords[9678].x < coords[9673].x
 
-        # Invariant 4: Ishtar River (9586 <-> 9585 -> 9584) and Boat Ramp (9535 -> 9543 -> 9586)
-        # align cleanly with zero planar shear south of the Southern Gate (9511)
+        # Invariant 4: Bridge Over Ishtar River (9512) crosses above Ishtar River (9585) along -Z
+        # with continuous pure-East river (9586 -> 9585 -> 9584), pure-South Southern Gate approach
+        # (9512 -> 9513 -> 9511), boat ramp alignment (9535 -> 9543 -> 9586), and 3D ramp (9510 -> 9512)
         assert_axis_aligned_exits(
-            layout, graph, [(9586, 9585), (9585, 9584), (9535, 9543), (9543, 9586)]
+            layout,
+            graph,
+            [(9586, 9585), (9585, 9584), (9535, 9543), (9543, 9586), (9512, 9513), (9513, 9511)],
         )
-        assert coords[9585].x > coords[9586].x
-        assert coords[9586].y < coords[9511].y
+        assert coords[9584].x > coords[9585].x > coords[9586].x
+        assert coords[9512].y > coords[9513].y > coords[9511].y
+        assert coords[9585].x == coords[9512].x
+        assert coords[9585].y == coords[9512].y
+        assert coords[9585].z == coords[9512].z - 1
+        assert coords[9512].x == coords[9510].x
+        assert coords[9512].y < coords[9510].y
+        assert coords[9512].z > coords[9510].z

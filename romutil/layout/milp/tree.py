@@ -29,6 +29,7 @@ from romutil.layout.milp.formulation import formulate_cluster_model
 from romutil.layout.milp.inventory import (
     _collect_extended_footprints,
     _expand_room_cells,
+    derive_child_sub_boxes,
     get_child_boundary_ports,
     get_child_coordinate,
     get_child_strictly_interior_rooms,
@@ -672,13 +673,13 @@ def _try_resolve_severed_bridge_ray_blockage(
     options: LayoutOptions | None,
     solver_name: str = "cbc",
 ) -> NodeSolution | None:
-    """Re-solve an anchorless BridgeCut or severed-bridge cluster with open outward-ray clearance."""
+    """Re-solve a BridgeCut or severed-bridge cluster with open outward-ray clearance."""
     contract = node.cut_contract
     if isinstance(contract, ArticulationPointCut):
         return None
-    is_anchorless_bridge = isinstance(contract, BridgeCut) and contract.anchor_vnum is None
+    is_bridge = isinstance(contract, BridgeCut)
     severed_edges = node.metadata.get("severed_bridge_edges", ())
-    if not is_anchorless_bridge and not severed_edges:
+    if not is_bridge and not severed_edges:
         return None
 
     subtree_rooms = _collect_subtree_rooms(node)
@@ -689,22 +690,36 @@ def _try_resolve_severed_bridge_ray_blockage(
             candidate_ports.add(u)
         if v in node.rooms and u not in subtree_rooms:
             candidate_ports.add(v)
-    if isinstance(contract, BridgeCut) and contract.anchor_vnum is None:
-        bu, bv = contract.bridge_edge
-        if bu in node.rooms and bv not in subtree_rooms:
-            candidate_ports.add(bu)
-        if bv in node.rooms and bu not in subtree_rooms:
-            candidate_ports.add(bv)
+    if isinstance(contract, BridgeCut):
+        if contract.anchor_vnum is not None:
+            candidate_ports.add(contract.anchor_vnum)
+        else:
+            bu, bv = contract.bridge_edge
+            if bu in node.rooms and bv not in subtree_rooms:
+                candidate_ports.add(bu)
+            if bv in node.rooms and bu not in subtree_rooms:
+                candidate_ports.add(bv)
 
     if not candidate_ports:
         return None
 
     _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
+    node_boundary_ports = frozenset(get_child_boundary_ports(node))
     blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = []
     for port in sorted(candidate_ports):
         origin = get_child_coordinate(node_sol, port)
         if origin is None:
             continue
+        sub_boxes = (
+            derive_child_sub_boxes(
+                node,
+                node_sol,
+                boundary_ports=node_boundary_ports | {port},
+                room_extents=room_extents,
+            )
+            if isinstance(contract, BridgeCut) and contract.anchor_vnum is not None
+            else ()
+        )
         p_lo, p_hi = room_extents.get(port, (0, 0))
         for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
             outward_nbrs = _collect_outward_neighbors_in_direction(
@@ -715,7 +730,7 @@ def _try_resolve_severed_bridge_ray_blockage(
             max_nbr_lo = max(room_extents.get(nbr, (0, 0))[0] for nbr in outward_nbrs)
             max_nbr_hi = max(room_extents.get(nbr, (0, 0))[1] for nbr in outward_nbrs)
             eff_ext = (max(p_lo, max_nbr_lo), max(p_hi, max_nbr_hi))
-            if _is_ray_blocked_by_solution(
+            blocked = _is_ray_blocked_by_solution(
                 node=node,
                 node_sol=node_sol,
                 anchor=port,
@@ -724,10 +739,25 @@ def _try_resolve_severed_bridge_ray_blockage(
                 direction=d,
                 graph=graph,
                 room_extents=room_extents,
-            ):
+            ) or any(
+                _ray_hits_box_with_extent(
+                    origin,
+                    eff_ext,
+                    d,
+                    (sb.min_x, sb.max_x, sb.min_y, sb.max_y, sb.min_z, sb.max_z),
+                )
+                for sb in sub_boxes
+            )
+            if blocked:
                 blocked_port_rays.append((port, d, eff_ext))
 
     if not blocked_port_rays:
+        return None
+    if (
+        isinstance(contract, BridgeCut)
+        and contract.anchor_vnum is not None
+        and _try_split_ray_blocked_child(node, node_sol, graph) is not None
+    ):
         return None
 
     return _solve_with_open_ray_constraints(
@@ -1475,10 +1505,9 @@ class HierarchicalTreeSolver(TreeSolver):
                     )
                     if resolved is not None:
                         return resolved
-                elif (
-                    isinstance(target_node.cut_contract, BridgeCut)
-                    and target_node.cut_contract.anchor_vnum is None
-                ) or target_node.metadata.get("severed_bridge_edges"):
+                elif isinstance(target_node.cut_contract, BridgeCut) or target_node.metadata.get(
+                    "severed_bridge_edges"
+                ):
                     resolved = _try_resolve_severed_bridge_ray_blockage(
                         node=target_node,
                         node_sol=sol,

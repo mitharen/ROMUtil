@@ -456,10 +456,12 @@ def solve_3d_deformation_diagnostic(
                 target_expr = target_expr + _delta_expr(t_id, t_delta_r, ax)
             model.align.add(base_expr == target_expr)
 
-    # Strictly cardinal ActiveEdge constraints (zero transverse slack, zero Z offset on planar edges)
+    # Strictly cardinal ActiveEdge constraints (zero transverse slack unless permitted on warp_ramp_axis or sp_span)
     edge_indices = list(range(len(inventory.active_edges)))
     model.sp_span_slack_p = pyo.VarList(domain=pyo.NonNegativeReals)
     model.sp_span_slack_m = pyo.VarList(domain=pyo.NonNegativeReals)
+    model.warp_ramp_slack_p = pyo.VarList(domain=pyo.NonNegativeReals)
+    model.warp_ramp_slack_m = pyo.VarList(domain=pyo.NonNegativeReals)
     if edge_indices:
         model.L = pyo.Var(
             edge_indices,
@@ -472,29 +474,26 @@ def solve_3d_deformation_diagnostic(
             dst_x, dst_y, dst_z = _diag_point(ae.dst)
             dx, dy, dz = ae.direction
             is_sp_span = ae.edge_id.startswith("sp_span_")
+            warp_axis = getattr(ae, "warp_ramp_axis", None)
 
-            if dx != 0:
-                model.edge_eq.add(dst_x - src_x == model.L[i] * dx)
-            elif (is_sp_span or dz != 0) and ae.allow_transverse_slack and (dy != 0 or dz != 0):
-                sp = model.sp_span_slack_p.add()
-                sm = model.sp_span_slack_m.add()
-                model.edge_eq.add(dst_x - src_x == sp - sm)
-            else:
-                model.edge_eq.add(dst_x - src_x == 0)
-
-            if dy != 0:
-                model.edge_eq.add(dst_y - src_y == model.L[i] * dy)
-            elif (is_sp_span or dz != 0) and ae.allow_transverse_slack and (dx != 0 or dz != 0):
-                sp = model.sp_span_slack_p.add()
-                sm = model.sp_span_slack_m.add()
-                model.edge_eq.add(dst_y - src_y == sp - sm)
-            else:
-                model.edge_eq.add(dst_y - src_y == 0)
-
-            if dz != 0:
-                model.edge_eq.add(dst_z - src_z == model.L[i] * dz)
-            else:
-                model.edge_eq.add(dst_z - src_z == 0)
+            axis_specs = (
+                (0, dx, src_x, dst_x, dy != 0 or dz != 0),
+                (1, dy, src_y, dst_y, dx != 0 or dz != 0),
+                (2, dz, src_z, dst_z, False),
+            )
+            for ax_idx, d_val, s_coord, d_coord, can_sp_span in axis_specs:
+                if d_val != 0:
+                    model.edge_eq.add(d_coord - s_coord == model.L[i] * d_val)
+                elif warp_axis == ax_idx:
+                    wp = model.warp_ramp_slack_p.add()
+                    wm = model.warp_ramp_slack_m.add()
+                    model.edge_eq.add(d_coord - s_coord == wp - wm)
+                elif can_sp_span and (is_sp_span or dz != 0) and ae.allow_transverse_slack:
+                    sp = model.sp_span_slack_p.add()
+                    sm = model.sp_span_slack_m.add()
+                    model.edge_eq.add(d_coord - s_coord == sp - sm)
+                else:
+                    model.edge_eq.add(d_coord - s_coord == 0)
 
     # Objective: W_diag * sum(dp + dm) + normal piecewise stretch
     stretch_expr: Any = 0.0
@@ -532,7 +531,18 @@ def solve_3d_deformation_diagnostic(
         if len(model.sp_span_slack_p) > 0
         else 0.0
     )
-    model.obj = pyo.Objective(expr=diag_penalty + stretch_expr + sp_slack_penalty, sense=pyo.minimize)
+    warp_ramp_penalty = (
+        sum(
+            100.0 * (model.warp_ramp_slack_p[k] + model.warp_ramp_slack_m[k])
+            for k in model.warp_ramp_slack_p
+        )
+        if len(model.warp_ramp_slack_p) > 0
+        else 0.0
+    )
+    model.obj = pyo.Objective(
+        expr=diag_penalty + stretch_expr + sp_slack_penalty + warp_ramp_penalty,
+        sense=pyo.minimize,
+    )
 
     solver = pyo.SolverFactory(solver_name)
     if not solver.available():
@@ -904,16 +914,12 @@ def detect_planar_transverse_shear(
         dvx = p_dst.x - p_src.x
         dvy = p_dst.y - p_src.y
         dvz = p_dst.z - p_src.z
-        if dx != 0:
-            if dvy != 0:
-                sheared.append((ae, 1, dvy))
-            if dvz != 0:
-                sheared.append((ae, 2, dvz))
-        elif dy != 0:
-            if dvx != 0:
-                sheared.append((ae, 0, dvx))
-            if dvz != 0:
-                sheared.append((ae, 2, dvz))
+        warp_axis = getattr(ae, "warp_ramp_axis", None)
+        deltas = (dvx, dvy, dvz)
+        primary_axis = 0 if dx != 0 else 1
+        for ax_idx in range(3):
+            if ax_idx != primary_axis and ax_idx != warp_axis and deltas[ax_idx] != 0:
+                sheared.append((ae, ax_idx, deltas[ax_idx]))
 
     # Deterministic order: largest absolute shear first, then edge_id.
     sheared.sort(key=lambda item: (-abs(item[2]), item[0].edge_id, item[1]))
@@ -1483,9 +1489,20 @@ def _find_directional_cut(
         edge_disp[(edge.src, edge.dst)] = ed
         edge_disp[(edge.dst, edge.src)] = (-ed[0], -ed[1], -ed[2])
 
-    s_seeds = {r for r in s_rooms if r in all_graph_nodes}
-    t_seeds = {r for r in t_rooms if r in all_graph_nodes}
-    if not s_seeds or not t_seeds:
+    def _resolve_cut_seeds(rooms: Collection[int]) -> set[int]:
+        seeds: set[int] = set()
+        for r in rooms:
+            if r in all_graph_nodes:
+                seeds.add(r)
+            else:
+                sc_id = room_to_sc.get(r)
+                if sc_id is not None:
+                    seeds.update(sc_attach[sc_id] & all_graph_nodes)
+        return seeds
+
+    s_seeds = _resolve_cut_seeds(s_rooms)
+    t_seeds = _resolve_cut_seeds(t_rooms)
+    if not s_seeds or not t_seeds or (s_seeds & t_seeds):
         return None
 
     # Pass 1: Balanced 1-edge cut strictly inside core_rooms

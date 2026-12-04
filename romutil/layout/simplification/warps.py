@@ -266,23 +266,218 @@ def _deduplicate_virtual_room_entrances(
     return [edge for edge in active_edges if id(edge) not in severed_ids]
 
 
+def _safe_edge_displacement(edge: LayoutEdge) -> tuple[int, int, int] | None:
+    """Return 3D unit displacement for an edge, or None if its direction is invalid."""
+    try:
+        return direction_to_displacement(edge.direction)
+    except ValueError:
+        return None
+
+
+def _find_single_failing_axis(
+    cycle_vectors: Sequence[tuple[int, int, int]],
+) -> int | None:
+    """Return the unique axis index (0=X, 1=Y, 2=Z) failing 1D closure, or None."""
+    if not cycle_vectors or is_euclidean_satisfiable(cycle_vectors):
+        return None
+
+    failing_axes: list[int] = []
+    for axis in (0, 1, 2):
+        vals = [vec[axis] for vec in cycle_vectors if vec[axis] != 0]
+        if vals and (all(val > 0 for val in vals) or all(val < 0 for val in vals)):
+            failing_axes.append(axis)
+
+    if len(failing_axes) != 1:
+        return None
+
+    axis = failing_axes[0]
+    projected: list[tuple[int, int, int]] = [
+        (
+            0 if axis == 0 else vec[0],
+            0 if axis == 1 else vec[1],
+            0 if axis == 2 else vec[2],
+        )
+        for vec in cycle_vectors
+    ]
+    if not is_euclidean_satisfiable(projected):
+        return None
+    return axis
+
+
+def _extract_directed_cycle_vectors(
+    cycle_edges: Sequence[LayoutEdge],
+    axis: int,
+) -> list[tuple[int, int, int]]:
+    """Reconstruct ordered 3D displacement vectors along a directed SCC witness cycle."""
+    if not cycle_edges:
+        return []
+    first = cycle_edges[0]
+    d0 = _safe_edge_displacement(first)
+    if d0 is None:
+        return []
+    if d0[axis] > 0:
+        cur = first.dst
+        vectors = [d0]
+    else:
+        cur = first.src
+        vectors = [(-d0[0], -d0[1], -d0[2])]
+
+    for edge in cycle_edges[1:]:
+        disp = _safe_edge_displacement(edge)
+        if disp is None:
+            return []
+        if edge.src == cur:
+            vectors.append(disp)
+            cur = edge.dst
+        elif edge.dst == cur:
+            vectors.append((-disp[0], -disp[1], -disp[2]))
+            cur = edge.src
+        else:
+            return []
+    return vectors
+
+
+def _build_axis_scc_data(
+    rooms: Mapping[int, Any],
+    active_edges: Sequence[LayoutEdge],
+    axis: int,
+    *,
+    excluded_pair: tuple[int, int] | None = None,
+) -> tuple[
+    dict[int, list[tuple[int, LayoutEdge]]],
+    dict[int, int],
+    list[set[int]],
+    list[tuple[int, int, LayoutEdge]],
+]:
+    """Build per-axis inequality digraph, SCC mapping, and intra-SCC strict contradictions."""
+    sorted_rooms = sorted(rooms)
+    dg: nx.DiGraph = nx.DiGraph()
+    dg.add_nodes_from(sorted_rooms)
+    adj: dict[int, list[tuple[int, LayoutEdge]]] = {v: [] for v in sorted_rooms}
+    strict_edges: list[tuple[int, int, LayoutEdge]] = []
+
+    for edge in active_edges:
+        if (
+            edge.cut
+            or edge.src not in rooms
+            or edge.dst not in rooms
+            or edge.src == edge.dst
+        ):
+            continue
+        if excluded_pair is not None and (min(edge.src, edge.dst), max(edge.src, edge.dst)) == excluded_pair:
+            continue
+        disp = _safe_edge_displacement(edge)
+        if disp is None:
+            continue
+        step = disp[axis]
+        if step == 0:
+            adj[edge.src].append((edge.dst, edge))
+            adj[edge.dst].append((edge.src, edge))
+        elif step > 0:
+            adj[edge.src].append((edge.dst, edge))
+            strict_edges.append((edge.src, edge.dst, edge))
+        else:
+            adj[edge.dst].append((edge.src, edge))
+            strict_edges.append((edge.dst, edge.src, edge))
+
+    for u in sorted_rooms:
+        if not adj[u]:
+            continue
+        adj[u].sort(
+            key=lambda item: (
+                item[0],
+                item[1].src,
+                item[1].dst,
+                int(item[1].direction),
+                item[1].weight,
+            )
+        )
+        for v, _e in adj[u]:
+            dg.add_edge(u, v)
+
+    scc_id: dict[int, int] = {}
+    scc_nodes: list[set[int]] = []
+    for sid, comp in enumerate(nx.strongly_connected_components(dg)):
+        comp_set = set(comp)
+        scc_nodes.append(comp_set)
+        for node in comp_set:
+            scc_id[node] = sid
+
+    contradictions = sorted(
+        (
+            (a, b, se)
+            for a, b, se in strict_edges
+            if scc_id[a] == scc_id[b]
+        ),
+        key=lambda item: (
+            item[0],
+            item[1],
+            item[2].src,
+            item[2].dst,
+            int(item[2].direction),
+            item[2].weight,
+        ),
+    )
+    return adj, scc_id, scc_nodes, contradictions
+
+
+def _count_axis_contradictions(
+    rooms: Mapping[int, Any],
+    active_edges: Sequence[LayoutEdge],
+    axis: int,
+    *,
+    excluded_pair: tuple[int, int] | None = None,
+) -> int:
+    """Count remaining strict SCC contradictions on axis after optionally removing excluded_pair."""
+    _adj, _scc_id, _scc_nodes, contradictions = _build_axis_scc_data(
+        rooms,
+        active_edges,
+        axis,
+        excluded_pair=excluded_pair,
+    )
+    return len(contradictions)
+
+
 def _select_best_chord_pair(
     candidate_pairs: Sequence[tuple[int, int]],
     undirected_edge_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
     incoming_counts: Mapping[tuple[int, int], int],
     bidir_degree: Mapping[int, int],
     g: nx.Graph,
+    *,
+    failing_axis: int | None = None,
+    rooms: Mapping[int, Any] | None = None,
+    active_edges: Sequence[LayoutEdge] | None = None,
 ) -> tuple[int, int]:
-    """Select the minimal-impact cycle chord to sever based on reciprocity, weight, and degree."""
+    """Select the minimal-impact cycle chord to sever based on reciprocity, weight, contradictions, and orthogonality."""
 
     def chord_score(
         pair: tuple[int, int],
-    ) -> tuple[int, int, int, int, int, int, int, tuple[int, int]]:
+    ) -> tuple[int, int, int, int, int, int, int, int, int, tuple[int, int]]:
         u_node, v_node = pair
         edges = undirected_edge_map.get(pair, [])
         is_bidirectional = _is_bidirectional_or_corridor(u_node, v_node, edges)
         reciprocity_rank = 1 if is_bidirectional else 0
         min_weight = min((e.weight for e in edges), default=1)
+        if is_bidirectional and failing_axis is not None:
+            rem_contradictions = (
+                _count_axis_contradictions(
+                    rooms,
+                    active_edges,
+                    failing_axis,
+                    excluded_pair=pair,
+                )
+                if rooms is not None and active_edges is not None
+                else 0
+            )
+            is_orthogonal = bool(edges) and all(
+                (d := _safe_edge_displacement(e)) is not None and d[failing_axis] == 0
+                for e in edges
+            )
+            on_axis_rank = 0 if is_orthogonal else 1
+        else:
+            rem_contradictions = 0
+            on_axis_rank = 0
         max_parallel = max(
             (incoming_counts.get((e.dst, e.direction), 0) for e in edges), default=1
         )
@@ -293,6 +488,8 @@ def _select_best_chord_pair(
         return (
             reciprocity_rank,
             min_weight,
+            rem_contradictions,
+            on_axis_rank,
             parallel_rank,
             -max_parallel,
             b_sum,
@@ -304,90 +501,20 @@ def _select_best_chord_pair(
     return min(candidate_pairs, key=chord_score)
 
 
-def _find_global_axis_warp_cycle(
+def _find_global_axis_warp_cycle_with_axis(
     rooms: Mapping[int, Any],
     active_edges: Sequence[LayoutEdge],
-) -> list[LayoutEdge] | None:
-    """Detect any global per-axis ordering contradiction via Tarjan SCC decomposition.
-
-    Constructs a directed inequality graph per coordinate axis (X, Y, Z) where
-    zero-step edges contribute bidirectional weak arcs and non-zero steps contribute
-    strict forward arcs. Any strict edge whose endpoints fall within the same strongly
-    connected component witnesses an unsatisfiable global warp cycle.
-    """
-    sorted_rooms = sorted(rooms)
+) -> tuple[list[LayoutEdge], int] | None:
+    """Detect any global per-axis ordering contradiction and return (cycle_edges, axis) or None."""
     for axis in (0, 1, 2):
-        dg: nx.DiGraph = nx.DiGraph()
-        dg.add_nodes_from(sorted_rooms)
-        adj: dict[int, list[tuple[int, LayoutEdge]]] = {v: [] for v in sorted_rooms}
-        strict_edges: list[tuple[int, int, LayoutEdge]] = []
-
-        for edge in active_edges:
-            if (
-                edge.cut
-                or edge.src not in rooms
-                or edge.dst not in rooms
-                or edge.src == edge.dst
-            ):
-                continue
-            try:
-                disp = direction_to_displacement(edge.direction)
-            except ValueError:
-                continue
-            step = disp[axis]
-            if step == 0:
-                adj[edge.src].append((edge.dst, edge))
-                adj[edge.dst].append((edge.src, edge))
-            elif step > 0:
-                adj[edge.src].append((edge.dst, edge))
-                strict_edges.append((edge.src, edge.dst, edge))
-            else:
-                adj[edge.dst].append((edge.src, edge))
-                strict_edges.append((edge.dst, edge.src, edge))
-
-        for u in sorted_rooms:
-            if not adj[u]:
-                continue
-            adj[u].sort(
-                key=lambda item: (
-                    item[0],
-                    item[1].src,
-                    item[1].dst,
-                    int(item[1].direction),
-                    item[1].weight,
-                )
-            )
-            for v, _e in adj[u]:
-                dg.add_edge(u, v)
-
-        scc_id: dict[int, int] = {}
-        scc_nodes: list[set[int]] = []
-        for sid, comp in enumerate(nx.strongly_connected_components(dg)):
-            comp_set = set(comp)
-            scc_nodes.append(comp_set)
-            for node in comp_set:
-                scc_id[node] = sid
-
-        contradictions = sorted(
-            (
-                (a, b, se)
-                for a, b, se in strict_edges
-                if scc_id[a] == scc_id[b]
-            ),
-            key=lambda item: (
-                item[0],
-                item[1],
-                item[2].src,
-                item[2].dst,
-                int(item[2].direction),
-                item[2].weight,
-            ),
+        adj, scc_id, scc_nodes, contradictions = _build_axis_scc_data(
+            rooms, active_edges, axis
         )
         if not contradictions:
             continue
 
         best_cycle: list[LayoutEdge] | None = None
-        best_key: tuple[int, tuple[tuple[int, int, int], ...]] | None = None
+        best_key: tuple[int, int, tuple[tuple[int, int, int], ...]] | None = None
 
         for a, b, strict_edge in contradictions:
             scc = scc_nodes[scc_id[a]]
@@ -416,7 +543,10 @@ def _find_global_axis_warp_cycle(
                 cur = prev_node
             path_edges.reverse()
             cycle_edges = [strict_edge, *path_edges]
+            cycle_vectors = _extract_directed_cycle_vectors(cycle_edges, axis)
+            is_single = _find_single_failing_axis(cycle_vectors) == axis
             key = (
+                0 if is_single else 1,
                 len(cycle_edges),
                 tuple((e.src, e.dst, int(e.direction)) for e in cycle_edges),
             )
@@ -425,9 +555,56 @@ def _find_global_axis_warp_cycle(
                 best_cycle = cycle_edges
 
         if best_cycle is not None:
-            return best_cycle
+            return best_cycle, axis
 
     return None
+
+
+def _find_global_axis_warp_cycle(
+    rooms: Mapping[int, Any],
+    active_edges: Sequence[LayoutEdge],
+) -> list[LayoutEdge] | None:
+    """Detect any global per-axis ordering contradiction via Tarjan SCC decomposition.
+
+    Constructs a directed inequality graph per coordinate axis (X, Y, Z) where
+    zero-step edges contribute bidirectional weak arcs and non-zero steps contribute
+    strict forward arcs. Any strict edge whose endpoints fall within the same strongly
+    connected component witnesses an unsatisfiable global warp cycle.
+    """
+    result = _find_global_axis_warp_cycle_with_axis(rooms, active_edges)
+    return result[0] if result is not None else None
+
+
+def _sever_chord_pair(
+    *,
+    best_pair: tuple[int, int],
+    edges_to_sever: Sequence[LayoutEdge],
+    failing_axis: int | None,
+    virtual_rooms: frozenset[int],
+    severed_chords: list[LayoutEdge],
+    active_edges: list[LayoutEdge],
+) -> None:
+    """Sever selected edges for a chord pair, tagging orthogonal single-axis warp ramps."""
+    tag_ramp = (
+        failing_axis is not None
+        and best_pair[0] not in virtual_rooms
+        and best_pair[1] not in virtual_rooms
+        and _is_bidirectional_or_corridor(best_pair[0], best_pair[1], edges_to_sever)
+        and bool(edges_to_sever)
+        and all(
+            (disp := _safe_edge_displacement(edge)) is not None
+            and disp[failing_axis] == 0
+            for edge in edges_to_sever
+        )
+    )
+    for edge in edges_to_sever:
+        meta = (
+            {**edge.metadata, "warp_ramp_axis": failing_axis}
+            if tag_ramp
+            else edge.metadata
+        )
+        severed_chords.append(replace(edge, cut=True, metadata=meta))
+        active_edges.remove(edge)
 
 
 class WarpSeverer:
@@ -551,6 +728,7 @@ class WarpSeverer:
 
                     if not is_euclidean_satisfiable(cycle_vectors):
                         found_warp = True
+                        failing_axis = _find_single_failing_axis(cycle_vectors)
 
                         # Select minimal chord in the cycle to sever
                         candidate_pairs = [
@@ -567,21 +745,29 @@ class WarpSeverer:
                             incoming_counts,
                             bidir_degree,
                             g,
+                            failing_axis=failing_axis,
+                            rooms=graph.rooms,
+                            active_edges=active_edges,
                         )
-                        edges_to_sever = list(undirected_edge_map[best_pair])
-
-                        for edge in edges_to_sever:
-                            severed_edge = replace(edge, cut=True)
-                            severed_chords.append(severed_edge)
-                            active_edges.remove(edge)
+                        _sever_chord_pair(
+                            best_pair=best_pair,
+                            edges_to_sever=list(undirected_edge_map[best_pair]),
+                            failing_axis=failing_axis,
+                            virtual_rooms=graph.virtual_rooms,
+                            severed_chords=severed_chords,
+                            active_edges=active_edges,
+                        )
 
                         # Recompute cycle basis with the severed chord removed
                         break
 
             if not found_warp:
-                scc_cycle = _find_global_axis_warp_cycle(graph.rooms, active_edges)
-                if scc_cycle is None:
+                scc_result = _find_global_axis_warp_cycle_with_axis(
+                    graph.rooms, active_edges
+                )
+                if scc_result is None:
                     break
+                scc_cycle, scc_axis = scc_result
                 candidate_pairs = [
                     (min(e.src, e.dst), max(e.src, e.dst)) for e in scc_cycle
                 ]
@@ -600,16 +786,26 @@ class WarpSeverer:
                     severed_chords.append(replace(edge_to_cut, cut=True))
                     active_edges.remove(edge_to_cut)
                 else:
+                    scc_vectors = _extract_directed_cycle_vectors(scc_cycle, scc_axis)
+                    failing_axis = _find_single_failing_axis(scc_vectors)
                     best_pair = _select_best_chord_pair(
                         candidate_pairs,
                         undirected_edge_map,
                         incoming_counts,
                         bidir_degree,
                         g,
+                        failing_axis=failing_axis,
+                        rooms=graph.rooms,
+                        active_edges=active_edges,
                     )
-                    for edge in list(undirected_edge_map[best_pair]):
-                        severed_chords.append(replace(edge, cut=True))
-                        active_edges.remove(edge)
+                    _sever_chord_pair(
+                        best_pair=best_pair,
+                        edges_to_sever=list(undirected_edge_map[best_pair]),
+                        failing_axis=failing_axis,
+                        virtual_rooms=graph.virtual_rooms,
+                        severed_chords=severed_chords,
+                        active_edges=active_edges,
+                    )
 
         active_edges = _deduplicate_virtual_room_entrances(
             graph, active_edges, severed_chords

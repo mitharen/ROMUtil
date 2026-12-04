@@ -156,6 +156,19 @@ class CorridorSegment:
 
 
 @dataclass(frozen=True)
+class WarpRampChord:
+    """Severed bidirectional chord relaxed along a single warp-ramp coordinate axis."""
+
+    src: int
+    dst: int
+    direction: int
+    warp_ramp_axis: int
+    weight: int = 1
+    is_compacted: bool = False
+    transverse_extent: tuple[int, int] = (0, 0)
+
+
+@dataclass(frozen=True)
 class SimplifiedGraph:
     """Graph simplified by collapsing linear corridors and severing chords."""
 
@@ -244,6 +257,14 @@ class SolveTreeNode:
                     anchor_vnum=int(raw_anchor) if raw_anchor is not None else None,
                 )
         return None
+
+    @property
+    def warp_ramp_chords(self) -> tuple[WarpRampChord, ...]:
+        """Return single-axis warp-ramp chords assigned to this LCA solve tree node."""
+        raw = self.metadata.get("warp_ramp_chords", ())
+        if not raw:
+            return ()
+        return tuple(c for c in raw if isinstance(c, WarpRampChord))
 
 
 @dataclass(frozen=True)
