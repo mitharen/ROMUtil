@@ -970,6 +970,25 @@ def solve_cluster_with_cutting_planes(
                     [*physical_collisions, *compacted_crossings],
                     extraction=extraction,
                 )
+                cb = getattr(formulation, "clearance_builder", None)
+                raw_unsat = getattr(cb, "unsatisfiable_collisions", ())
+                if isinstance(raw_unsat, (list, tuple)) and any(
+                    getattr(v, "category", None) != "corridor_crossing"
+                    for v in raw_unsat
+                ):
+                    verified_incumbent = _select_verified_incumbent(
+                        best_clean_extraction, best_physical_extraction
+                    )
+                    if unit_crossing_cuts_injected and verified_incumbent is not None:
+                        extraction = verified_incumbent
+                        phase = ClusterSolvePhase.DONE
+                        break
+                    _raise_collision_error(
+                        formulation,
+                        node.node_id,
+                        f"MILP solver encountered unresolvable geometric collisions for cluster '{node.node_id}'.",
+                        fallback_collisions=physical_collisions,
+                    )
                 if new_cuts == 0:
                     verified_incumbent = _select_verified_incumbent(
                         best_clean_extraction, best_physical_extraction
@@ -1300,6 +1319,7 @@ def solve_cluster(
             options=options,
             coord_unit=coord_unit,
             room_extents=room_extents,
+            graph=graph,
         )
 
     if len(rooms) == 1 and not children and not boundary_ports:
