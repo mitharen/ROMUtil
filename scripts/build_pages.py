@@ -59,7 +59,6 @@ _MIDGAARD_REGION_FILES = (
     "gnome.are",
     "grove.are",
     "nirvana.are",
-    "mirror.are",
     "thalos.are",
     "canyon.are",
     "wyvern.are",
