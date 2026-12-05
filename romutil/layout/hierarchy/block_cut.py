@@ -132,14 +132,14 @@ class BlockCutDecompositionPass(TreeTransformationPass):
         effective_graph = target_graph or self._graph
         counter = 0
 
-        def _planar_disp(direction: int | None) -> tuple[int, int, int] | None:
+        def _cardinal_disp(direction: int | None) -> tuple[int, int, int] | None:
             if direction is None:
                 return None
             try:
                 disp = direction_to_displacement(direction)
             except ValueError:
                 return None
-            if disp[2] == 0 and (disp[0] != 0 or disp[1] != 0):
+            if any(c != 0 for c in disp):
                 return disp
             return None
 
@@ -224,7 +224,7 @@ class BlockCutDecompositionPass(TreeTransformationPass):
 
             meta, node_rooms = _get_cut_metadata(b_idx, anchor)
             node_disp = (
-                _planar_disp(meta.get("direction"))
+                _cardinal_disp(meta.get("direction"))
                 if meta.get("cut_type") == CutType.BRIDGE
                 else None
             )
@@ -259,7 +259,7 @@ class BlockCutDecompositionPass(TreeTransformationPass):
                 for child_idx, child_anchor in children:
                     c_meta, c_rooms = _get_cut_metadata(child_idx, child_anchor)
                     c_disp = (
-                        _planar_disp(c_meta.get("direction"))
+                        _cardinal_disp(c_meta.get("direction"))
                         if c_meta.get("cut_type") == CutType.BRIDGE
                         else None
                     )

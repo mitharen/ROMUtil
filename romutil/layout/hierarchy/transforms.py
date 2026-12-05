@@ -1424,13 +1424,13 @@ class OrthogonalBridgePromotionPass:
         return d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]
 
     @staticmethod
-    def _parent_incident_planar_dirs(
+    def _parent_incident_dirs(
         node: SolveTreeNode,
         d_in: tuple[int, int, int] | None,
         graph: LayoutGraph | None,
     ) -> list[tuple[int, int, int]]:
         dirs: list[tuple[int, int, int]] = []
-        if d_in is not None and d_in[2] == 0:
+        if d_in is not None:
             dirs.append(d_in)
         severed = node.metadata.get("severed_bridge_edges")
         if severed and graph is not None:
@@ -1445,8 +1445,7 @@ class OrthogonalBridgePromotionPass:
                         disp = direction_to_displacement(e.direction)
                     except ValueError:
                         continue
-                    if disp[2] == 0:
-                        dirs.append(disp)
+                    dirs.append(disp)
         return dirs
 
     def _transform_node(
@@ -1464,7 +1463,7 @@ class OrthogonalBridgePromotionPass:
 
         node_is_bridge = isinstance(node.cut_contract, BridgeCut)
         node_is_linear_rung = len(node.children) <= 1
-        parent_incident_dirs = self._parent_incident_planar_dirs(node, d_in, graph)
+        parent_incident_dirs = self._parent_incident_dirs(node, d_in, graph)
 
         for child in node.children:
             c_trans, c_bubbled = self._transform_node(
@@ -1481,8 +1480,6 @@ class OrthogonalBridgePromotionPass:
                 is_collinear_spine = (
                     d_in is not None
                     and spine_dir is not None
-                    and d_in[2] == 0
-                    and spine_dir[2] == 0
                     and self._dot(d_in, spine_dir) != 0
                 )
 
@@ -1495,8 +1492,6 @@ class OrthogonalBridgePromotionPass:
                     and node_is_linear_rung
                     and b_dir is not None
                     and d_in is not None
-                    and b_dir[2] == 0
-                    and d_in[2] == 0
                     and self._dot(d_in, b_dir) == 0
                     and is_collinear_spine
                 )
@@ -1512,8 +1507,6 @@ class OrthogonalBridgePromotionPass:
             is_collinear_with_parent = bool(
                 anc_dirs
                 and d_in is not None
-                and d_in[2] == 0
-                and anc_dirs[-1][2] == 0
                 and self._dot(anc_dirs[-1], d_in) != 0
             )
 
@@ -1521,7 +1514,7 @@ class OrthogonalBridgePromotionPass:
             # - Both child and node must be BridgeCut blocks
             # - Node must be a linear rung (len(node.children) <= 1), not a branching hub
             # - Anchor room of child must be directly in node.rooms
-            # - Departing in an orthogonal planar direction to any parent incident planar dir
+            # - Departing in an orthogonal 3D direction to any parent incident dir
             can_bubble_direct = (
                 has_parent_block
                 and node_is_bridge
@@ -1535,9 +1528,8 @@ class OrthogonalBridgePromotionPass:
                     else c_contract.anchor_vnum in node.rooms
                 )
                 and c_dir is not None
-                and c_dir[2] == 0
                 and any(
-                    d[2] == 0 and self._dot(d, c_dir) == 0
+                    self._dot(d, c_dir) == 0
                     for d in parent_incident_dirs
                 )
             )
