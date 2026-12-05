@@ -157,15 +157,20 @@ class CorridorSegment:
 
 @dataclass(frozen=True)
 class WarpRampChord:
-    """Severed bidirectional chord relaxed along a single warp-ramp coordinate axis."""
+    """Severed chord relaxed along one or two warp-ramp coordinate axes."""
 
     src: int
     dst: int
     direction: int
-    warp_ramp_axis: int
+    warp_ramp_axes: tuple[int, ...]
     weight: int = 1
     is_compacted: bool = False
     transverse_extent: tuple[int, int] = (0, 0)
+
+    def __post_init__(self) -> None:
+        normalized = tuple(sorted({int(a) for a in self.warp_ramp_axes}))
+        if self.warp_ramp_axes != normalized:
+            object.__setattr__(self, "warp_ramp_axes", normalized)
 
 
 @dataclass(frozen=True)
@@ -260,7 +265,7 @@ class SolveTreeNode:
 
     @property
     def warp_ramp_chords(self) -> tuple[WarpRampChord, ...]:
-        """Return single-axis warp-ramp chords assigned to this LCA solve tree node."""
+        """Return warp-ramp chords assigned to this LCA solve tree node."""
         raw = self.metadata.get("warp_ramp_chords", ())
         if not raw:
             return ()

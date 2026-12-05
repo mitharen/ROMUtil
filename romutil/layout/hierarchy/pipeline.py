@@ -67,6 +67,22 @@ def _find_lca_node_obj_id(
     return id(cur)
 
 
+def _extract_warp_ramp_axes(edge: LayoutEdge) -> tuple[int, ...]:
+    """Extract sorted unique warp-ramp coordinate axes (0, 1, 2) from edge metadata."""
+    raw_axes = edge.metadata.get("warp_ramp_axes") if edge.metadata else None
+    if not isinstance(raw_axes, (tuple, list, set, frozenset)):
+        return ()
+    return tuple(
+        sorted(
+            {
+                int(a)
+                for a in raw_axes
+                if isinstance(a, int) and not isinstance(a, bool) and a in (0, 1, 2)
+            }
+        )
+    )
+
+
 def _attach_warp_ramp_chords(
     tree: SolveTree,
     severed_chords: Sequence[LayoutEdge],
@@ -76,12 +92,7 @@ def _attach_warp_ramp_chords(
     for edge in severed_chords:
         if edge.src == edge.dst:
             continue
-        raw_axis = edge.metadata.get("warp_ramp_axis") if edge.metadata else None
-        if (
-            isinstance(raw_axis, int)
-            and not isinstance(raw_axis, bool)
-            and raw_axis in (0, 1, 2)
-        ):
+        if _extract_warp_ramp_axes(edge):
             pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
             grouped[pair].append(edge)
 
@@ -97,6 +108,10 @@ def _attach_warp_ramp_chords(
         lca_id = _find_lca_node_obj_id(tree.root, chosen.src, chosen.dst, subtree_map)
         if lca_id is None:
             continue
+        union_axes = tuple(
+            sorted({ax for e in grouped[pair] for ax in _extract_warp_ramp_axes(e)})
+        )
+        axes = union_axes if len(union_axes) <= 2 else _extract_warp_ramp_axes(chosen)
         corr = chosen.metadata.get("corridor") if chosen.metadata else None
         t_ext = corr.transverse_extent if isinstance(corr, CorridorSegment) else (0, 0)
         is_compacted = bool(chosen.metadata.get("is_compacted")) if chosen.metadata else False
@@ -105,7 +120,7 @@ def _attach_warp_ramp_chords(
                 src=chosen.src,
                 dst=chosen.dst,
                 direction=int(chosen.direction),
-                warp_ramp_axis=int(chosen.metadata["warp_ramp_axis"]),
+                warp_ramp_axes=axes,
                 weight=max(1, int(chosen.weight)),
                 is_compacted=is_compacted,
                 transverse_extent=t_ext,
@@ -127,13 +142,32 @@ def _attach_warp_ramp_chords(
                 for c in new_meta.get("warp_ramp_chords", ())
                 if isinstance(c, WarpRampChord)
             ]
-            seen_pairs = {(min(c.src, c.dst), max(c.src, c.dst)) for c in existing}
+            seen_pairs = {
+                (min(c.src, c.dst), max(c.src, c.dst)): idx
+                for idx, c in enumerate(existing)
+            }
             merged = list(existing)
             for chord in added:
                 c_pair = (min(chord.src, chord.dst), max(chord.src, chord.dst))
                 if c_pair not in seen_pairs:
-                    seen_pairs.add(c_pair)
+                    seen_pairs[c_pair] = len(merged)
                     merged.append(chord)
+                else:
+                    idx = seen_pairs[c_pair]
+                    prev = merged[idx]
+                    combined_axes = tuple(
+                        sorted(set(prev.warp_ramp_axes) | set(chord.warp_ramp_axes))
+                    )
+                    if len(combined_axes) <= 2 and combined_axes != prev.warp_ramp_axes:
+                        merged[idx] = WarpRampChord(
+                            src=prev.src,
+                            dst=prev.dst,
+                            direction=prev.direction,
+                            warp_ramp_axes=combined_axes,
+                            weight=prev.weight,
+                            is_compacted=prev.is_compacted,
+                            transverse_extent=prev.transverse_extent,
+                        )
             new_meta["warp_ramp_chords"] = tuple(merged)
         return SolveTreeNode(
             node_id=node.node_id,

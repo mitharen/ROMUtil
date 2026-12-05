@@ -360,7 +360,7 @@ def uncompact_severed_corridors(
         (min(e.src, e.dst), max(e.src, e.dst))
         for e in simplified.severed_chords
         if (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
-        and e.metadata.get("warp_ramp_axis") is None
+        and not e.metadata.get("warp_ramp_axes")
     }
 
     selected_corridors: list[CorridorSegment] = []
@@ -400,7 +400,7 @@ def uncompact_severed_corridors(
         e
         for e in simplified.severed_chords
         if not (
-            e.metadata.get("warp_ramp_axis") is None
+            not e.metadata.get("warp_ramp_axes")
             and (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
             and (min(e.src, e.dst), max(e.src, e.dst)) in selected_pairs
         )

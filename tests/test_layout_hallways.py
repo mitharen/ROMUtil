@@ -846,14 +846,14 @@ class TestSeveredCorridorUncompaction:
         )
         assert uncompact_severed_corridors(orig, no_cuts) is no_cuts
 
-        # Only warp_ramp_axis severed chord -> kept compacted
+        # Only warp_ramp_axes severed chord -> kept compacted
         ramp_cut = LayoutEdge(
             src=1,
             dst=2,
             direction=int(Direction.east),
             weight=2,
             cut=True,
-            metadata={"corridor": corr, "is_corridor": True, "is_compacted": True, "warp_ramp_axis": 2},
+            metadata={"corridor": corr, "is_corridor": True, "is_compacted": True, "warp_ramp_axes": (2,)},
         )
         ramp_simp = SimplifiedGraph(
             graph=LayoutGraph(rooms={1: rooms[1], 2: rooms[2]}, edges=()),
@@ -923,7 +923,7 @@ class TestSeveredCorridorUncompaction:
                 "corridor": corr_ramp,
                 "is_corridor": True,
                 "is_compacted": True,
-                "warp_ramp_axis": 2,
+                "warp_ramp_axes": (2,),
             },
         )
         simp = SimplifiedGraph(
@@ -986,7 +986,7 @@ class TestSeveredCorridorUncompaction:
 
         res = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(lg, LayoutOptions())
 
-        # Weight-2 corridor 1 <-> [2] <-> 3 is severed without warp_ramp_axis, so room 2 is restored
+        # Weight-2 corridor 1 <-> [2] <-> 3 is severed without warp_ramp_axes, so room 2 is restored
         assert 2 in res.graph.rooms
         active_pairs = {(e.src, e.dst) for e in res.graph.edges if not e.cut}
         assert (1, 2) in active_pairs and (2, 1) in active_pairs
@@ -995,7 +995,7 @@ class TestSeveredCorridorUncompaction:
         assert {(c.start_vnum, c.end_vnum) for c in res.corridors} == {(1, 4), (3, 4)}
 
     def test_chained_simplifier_preserves_warp_ramp_compacted_corridor(self) -> None:
-        """ChainedSimplifier leaves compacted corridors intact when severed with warp_ramp_axis."""
+        """ChainedSimplifier leaves compacted corridors intact when severed with warp_ramp_axes."""
         # 3D Z-warp cycle: 1 <-> 2 (Down, w=3), 2 <-> [99] <-> 3 (East, w=2), 3 <-> 1 (West, w=3)
         # Wait: make 1 <-> 2 and 3 <-> 1 non-collinear/weighted so 2 <-> [99] <-> 3 is compacted & severed as Z warp ramp.
         rooms = {
@@ -1019,4 +1019,4 @@ class TestSeveredCorridorUncompaction:
         assert len(res.corridors) == 1
         assert res.corridors[0].intermediate_vnums == (99,)
         assert len(res.severed_chords) == 1
-        assert res.severed_chords[0].metadata.get("warp_ramp_axis") == 2
+        assert res.severed_chords[0].metadata.get("warp_ramp_axes") == (2,)

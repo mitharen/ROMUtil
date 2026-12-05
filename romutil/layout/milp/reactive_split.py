@@ -456,7 +456,7 @@ def solve_3d_deformation_diagnostic(
                 target_expr = target_expr + _delta_expr(t_id, t_delta_r, ax)
             model.align.add(base_expr == target_expr)
 
-    # Strictly cardinal ActiveEdge constraints (zero transverse slack unless permitted on warp_ramp_axis or sp_span)
+    # Strictly cardinal ActiveEdge constraints (zero transverse slack unless permitted on warp_ramp_axes or sp_span)
     edge_indices = list(range(len(inventory.active_edges)))
     model.sp_span_slack_p = pyo.VarList(domain=pyo.NonNegativeReals)
     model.sp_span_slack_m = pyo.VarList(domain=pyo.NonNegativeReals)
@@ -474,17 +474,17 @@ def solve_3d_deformation_diagnostic(
             dst_x, dst_y, dst_z = _diag_point(ae.dst)
             dx, dy, dz = ae.direction
             is_sp_span = ae.edge_id.startswith("sp_span_")
-            warp_axis = getattr(ae, "warp_ramp_axis", None)
+            warp_axes = getattr(ae, "warp_ramp_axes", ())
 
             axis_specs = (
                 (0, dx, src_x, dst_x, dy != 0 or dz != 0),
                 (1, dy, src_y, dst_y, dx != 0 or dz != 0),
-                (2, dz, src_z, dst_z, False),
+                (2, dz, src_z, dst_z, dx != 0 or dy != 0),
             )
             for ax_idx, d_val, s_coord, d_coord, can_sp_span in axis_specs:
                 if d_val != 0:
                     model.edge_eq.add(d_coord - s_coord == model.L[i] * d_val)
-                elif warp_axis == ax_idx:
+                elif ax_idx in warp_axes:
                     wp = model.warp_ramp_slack_p.add()
                     wm = model.warp_ramp_slack_m.add()
                     model.edge_eq.add(d_coord - s_coord == wp - wm)
@@ -914,11 +914,11 @@ def detect_planar_transverse_shear(
         dvx = p_dst.x - p_src.x
         dvy = p_dst.y - p_src.y
         dvz = p_dst.z - p_src.z
-        warp_axis = getattr(ae, "warp_ramp_axis", None)
+        warp_axes = getattr(ae, "warp_ramp_axes", ())
         deltas = (dvx, dvy, dvz)
         primary_axis = 0 if dx != 0 else 1
         for ax_idx in range(3):
-            if ax_idx != primary_axis and ax_idx != warp_axis and deltas[ax_idx] != 0:
+            if ax_idx != primary_axis and ax_idx not in warp_axes and deltas[ax_idx] != 0:
                 sheared.append((ae, ax_idx, deltas[ax_idx]))
 
     # Deterministic order: largest absolute shear first, then edge_id.

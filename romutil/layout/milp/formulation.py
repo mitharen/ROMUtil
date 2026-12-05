@@ -157,7 +157,7 @@ class ClusterFormulation:
         self._warp_ramp_edge_ids: set[str] = {
             ae.edge_id
             for ae in inventory.active_edges
-            if getattr(ae, "warp_ramp_axis", None) is not None
+            if getattr(ae, "warp_ramp_axes", ())
         }
         self._warp_ramp_expr: Any = 0
         self._build_model()
@@ -245,24 +245,25 @@ class ClusterFormulation:
                 src_x, src_y, src_z = self.get_point(ae.src)
                 dst_x, dst_y, dst_z = self.get_point(ae.dst)
                 dx, dy, dz = ae.direction
-                warp_axis = getattr(ae, "warp_ramp_axis", None)
+                warp_axes = getattr(ae, "warp_ramp_axes", ())
 
                 for ax_idx, ax_name, d_val, s_coord, d_coord, edge_constrs in (
                     (0, "x", dx, src_x, dst_x, model.edge_x),
                     (1, "y", dy, src_y, dst_y, model.edge_y),
                     (2, "z", dz, src_z, dst_z, model.edge_z),
                 ):
-                    is_ramp_axis = warp_axis == ax_idx
-                    is_horiz_transverse = (
-                        ax_idx in (0, 1)
-                        and ae.allow_transverse_slack
+                    is_ramp_axis = ax_idx in warp_axes
+                    is_transverse = (
+                        ae.allow_transverse_slack
                         and any(c != 0 for idx, c in enumerate((dx, dy, dz)) if idx != ax_idx)
                     )
                     if d_val != 0:
                         edge_constrs.add(d_coord - s_coord == model.L[i] * d_val)
-                    elif is_ramp_axis or is_horiz_transverse:
+                    elif is_ramp_axis or is_transverse:
                         sp = model.s_transverse_p.add()
                         sm = model.s_transverse_m.add()
+                        sp.set_value(0)
+                        sm.set_value(0)
                         edge_constrs.add(d_coord - s_coord == sp - sm)
                         key = (ae.edge_id, ax_name)
                         self._edge_transverse_slack[key] = (sp, sm)
@@ -416,23 +417,23 @@ class ClusterFormulation:
         src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
         dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
         t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
-        warp_axis = getattr(ae, "warp_ramp_axis", None)
+        warp_axes = getattr(ae, "warp_ramp_axes", ())
         use_slack = include_transverse_slack and (
-            ae.allow_transverse_slack or warp_axis is not None
+            ae.allow_transverse_slack or bool(warp_axes)
         )
         slack_x = (
             self._edge_transverse_slack.get((ae.edge_id, "x"))
-            if (use_slack or warp_axis == 0)
+            if (use_slack or 0 in warp_axes)
             else None
         )
         slack_y = (
             self._edge_transverse_slack.get((ae.edge_id, "y"))
-            if (use_slack or warp_axis == 1)
+            if (use_slack or 1 in warp_axes)
             else None
         )
         slack_z = (
             self._edge_transverse_slack.get((ae.edge_id, "z"))
-            if (use_slack or warp_axis == 2)
+            if (use_slack or 2 in warp_axes)
             else None
         )
 
@@ -522,7 +523,7 @@ class ClusterFormulation:
             sm.unfix()
 
     def unlock_vertical_transverse_slack(self) -> bool:
-        """Unfix non-warp-ramp transverse shear slack variables only for vertical (dz != 0) active edges."""
+        """Unfix non-warp-ramp planar (X, Y) transverse slack variables for vertical (dz != 0) edges."""
         vertical_ids = {
             ae.edge_id
             for ae in self.inventory.active_edges
@@ -531,20 +532,57 @@ class ClusterFormulation:
         if not vertical_ids:
             return False
         unfixed_any = False
-        for (edge_id, _axis), (sp, sm) in self._non_warp_transverse_slack().items():
-            if edge_id in vertical_ids and (sp.fixed or sm.fixed):
+        for (edge_id, axis), (sp, sm) in self._non_warp_transverse_slack().items():
+            if edge_id in vertical_ids and axis in ("x", "y") and (sp.fixed or sm.fixed):
                 sp.unfix()
                 sm.unfix()
                 unfixed_any = True
         return unfixed_any
+
+    def unlock_horizontal_transverse_slack(self) -> bool:
+        """Unfix non-warp-ramp planar (X, Y) transverse slack variables for horizontal (dz == 0) edges."""
+        horiz_ids = {
+            ae.edge_id
+            for ae in self.inventory.active_edges
+            if ae.direction[2] == 0 and ae.allow_transverse_slack
+        }
+        if not horiz_ids:
+            return False
+        unfixed_any = False
+        for (edge_id, axis), (sp, sm) in self._non_warp_transverse_slack().items():
+            if edge_id in horiz_ids and axis in ("x", "y") and (sp.fixed or sm.fixed):
+                sp.unfix()
+                sm.unfix()
+                unfixed_any = True
+        return unfixed_any
+
+    def unlock_z_transverse_slack(self) -> bool:
+        """Unfix non-warp-ramp Z-axis transverse shear slack variables."""
+        unfixed_any = False
+        for (_edge_id, axis), (sp, sm) in self._non_warp_transverse_slack().items():
+            if axis == "z" and (sp.fixed or sm.fixed):
+                sp.unfix()
+                sm.unfix()
+                unfixed_any = True
+        return unfixed_any
+
+    def has_locked_z_transverse_slack(self) -> bool:
+        """Return True if any non-warp-ramp Z-axis transverse slack variable is fixed."""
+        return any(
+            axis == "z" and (sp.fixed or sm.fixed)
+            for (_edge_id, axis), (sp, sm) in self._non_warp_transverse_slack().items()
+        )
 
     def enforce_min_transverse_slack(
         self,
         min_total: int = 1,
         *,
         horizontal_only: bool = False,
+        z_only: bool = False,
     ) -> bool:
         """Enforce a minimum total transverse shear slack to prune infeasible zero-shear regions."""
+        if horizontal_only and z_only:
+            return False
         non_warp = self._non_warp_transverse_slack()
         if horizontal_only:
             horiz_ids = {
@@ -554,11 +592,19 @@ class ClusterFormulation:
             }
             svars = [
                 v
-                for (eid, _axis), pair in non_warp.items()
-                if eid in horiz_ids
+                for (eid, axis), pair in non_warp.items()
+                if eid in horiz_ids and axis in ("x", "y")
                 for v in pair
             ]
             cname = "horizontal_transverse_slack_lb"
+        elif z_only:
+            svars = [
+                v
+                for (_eid, axis), pair in non_warp.items()
+                if axis == "z"
+                for v in pair
+            ]
+            cname = "z_transverse_slack_lb"
         else:
             svars = [v for pair in non_warp.values() for v in pair]
             cname = "transverse_slack_lb"
@@ -570,7 +616,11 @@ class ClusterFormulation:
 
     def clear_transverse_slack_lower_bounds(self) -> None:
         """Remove any temporary transverse slack lower-bound constraints from the model."""
-        for cname in ("transverse_slack_lb", "horizontal_transverse_slack_lb"):
+        for cname in (
+            "transverse_slack_lb",
+            "horizontal_transverse_slack_lb",
+            "z_transverse_slack_lb",
+        ):
             if hasattr(self.model, cname):
                 self.model.del_component(cname)
 
@@ -700,6 +750,7 @@ class ClusterFormulation:
             for cname in (
                 "transverse_slack_lb",
                 "horizontal_transverse_slack_lb",
+                "z_transverse_slack_lb",
                 "transverse_slack_ub",
             ):
                 if hasattr(self.model, cname):

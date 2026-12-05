@@ -311,34 +311,34 @@ def _safe_edge_displacement(edge: LayoutEdge) -> tuple[int, int, int] | None:
         return None
 
 
-def _find_single_failing_axis(
+def _find_failing_axes(
     cycle_vectors: Sequence[tuple[int, int, int]],
-) -> int | None:
-    """Return the unique axis index (0=X, 1=Y, 2=Z) failing 1D closure, or None."""
+) -> tuple[int, ...]:
+    """Return sorted failing coordinate axes (1 or 2) whose projection restores cycle closure."""
     if not cycle_vectors or is_euclidean_satisfiable(cycle_vectors):
-        return None
+        return ()
 
-    failing_axes: list[int] = []
+    failing: list[int] = []
     for axis in (0, 1, 2):
         vals = [vec[axis] for vec in cycle_vectors if vec[axis] != 0]
         if vals and (all(val > 0 for val in vals) or all(val < 0 for val in vals)):
-            failing_axes.append(axis)
+            failing.append(axis)
 
-    if len(failing_axes) != 1:
-        return None
+    if not failing or len(failing) == 3:
+        return ()
 
-    axis = failing_axes[0]
+    failing_set = set(failing)
     projected: list[tuple[int, int, int]] = [
         (
-            0 if axis == 0 else vec[0],
-            0 if axis == 1 else vec[1],
-            0 if axis == 2 else vec[2],
+            0 if 0 in failing_set else vec[0],
+            0 if 1 in failing_set else vec[1],
+            0 if 2 in failing_set else vec[2],
         )
         for vec in cycle_vectors
     ]
     if not is_euclidean_satisfiable(projected):
-        return None
-    return axis
+        return ()
+    return tuple(failing)
 
 
 def _extract_directed_cycle_vectors(
@@ -482,7 +482,7 @@ def _select_best_chord_pair(
     bidir_degree: Mapping[int, int],
     g: nx.Graph,
     *,
-    failing_axis: int | None = None,
+    failing_axes: tuple[int, ...] = (),
     rooms: Mapping[int, Any] | None = None,
     active_edges: Sequence[LayoutEdge] | None = None,
 ) -> tuple[int, int]:
@@ -490,43 +490,51 @@ def _select_best_chord_pair(
 
     def chord_score(
         pair: tuple[int, int],
-    ) -> tuple[int, int, int, int, int, int, int, int, int, tuple[int, int]]:
+    ) -> tuple[int, int, int, int, int, int, int, int, int, int, int, tuple[int, int]]:
         u_node, v_node = pair
         edges = undirected_edge_map.get(pair, [])
         is_bidirectional = _is_bidirectional_or_corridor(u_node, v_node, edges)
         reciprocity_rank = 1 if is_bidirectional else 0
         min_weight = min((e.weight for e in edges), default=1)
-        if is_bidirectional and failing_axis is not None:
-            rem_contradictions = (
-                _count_axis_contradictions(
-                    rooms,
-                    active_edges,
-                    failing_axis,
-                    excluded_pair=pair,
-                )
-                if rooms is not None and active_edges is not None
-                else 0
-            )
-            is_orthogonal = bool(edges) and all(
-                (d := _safe_edge_displacement(e)) is not None and d[failing_axis] == 0
-                for e in edges
-            )
-            on_axis_rank = 0 if is_orthogonal else 1
-        else:
-            rem_contradictions = 0
-            on_axis_rank = 0
         max_parallel = max(
             (incoming_counts.get((e.dst, e.direction), 0) for e in edges), default=1
         )
+        one_way_parallel_rank = 0 if (not is_bidirectional and max_parallel > 1) else 1
+        non_ramp_1way_weight = 0 if is_bidirectional else min_weight
+        if failing_axes:
+            is_ortho = bool(edges) and all(
+                (d := _safe_edge_displacement(e)) is not None
+                and all(d[ax] == 0 for ax in failing_axes)
+                for e in edges
+            )
+            on_axis_rank = 0 if is_ortho else 1
+            rem_contradictions = (
+                sum(
+                    _count_axis_contradictions(
+                        rooms,
+                        active_edges,
+                        ax,
+                        excluded_pair=pair,
+                    )
+                    for ax in failing_axes
+                )
+                if is_ortho and rooms is not None and active_edges is not None
+                else 0
+            )
+        else:
+            on_axis_rank = 0
+            rem_contradictions = 0
         parallel_rank = 0 if max_parallel > 1 else 1
         b_sum = bidir_degree.get(u_node, 0) + bidir_degree.get(v_node, 0)
         deg_sum = int(g.degree(u_node)) + int(g.degree(v_node))
         max_deg = max(int(g.degree(u_node)), int(g.degree(v_node)))
         return (
             reciprocity_rank,
-            min_weight,
-            rem_contradictions,
+            one_way_parallel_rank,
+            non_ramp_1way_weight,
             on_axis_rank,
+            rem_contradictions,
+            min_weight,
             parallel_rank,
             -max_parallel,
             b_sum,
@@ -581,9 +589,10 @@ def _find_global_axis_warp_cycle_with_axis(
             path_edges.reverse()
             cycle_edges = [strict_edge, *path_edges]
             cycle_vectors = _extract_directed_cycle_vectors(cycle_edges, axis)
-            is_single = _find_single_failing_axis(cycle_vectors) == axis
+            failing_axes = _find_failing_axes(cycle_vectors)
+            ramp_rank = 0 if failing_axes == (axis,) else (1 if axis in failing_axes else 2)
             key = (
-                0 if is_single else 1,
+                ramp_rank,
                 len(cycle_edges),
                 tuple((e.src, e.dst, int(e.direction)) for e in cycle_edges),
             )
@@ -647,15 +656,15 @@ def _is_collinear_deg2_rung(
     )
 
 
-def _pair_weighted_dz(
+def _pair_weighted_disp(
     undirected_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
     a: int,
     b: int,
-) -> int | None:
-    """Return signed weighted Z displacement (d_e[2] * max(1, e.weight)) along step a -> b."""
+) -> tuple[int, int, int] | None:
+    """Return signed weighted 3D displacement (d_e * max(1, e.weight)) along step a -> b."""
     pair = (min(a, b), max(a, b))
     edges = undirected_map.get(pair, ())
-    candidates: list[tuple[int, int, int, int, int, int]] = []
+    candidates: list[tuple[int, int, int, int, int, tuple[int, int, int]]] = []
     for edge in edges:
         disp = _safe_edge_displacement(edge)
         if disp is None:
@@ -664,19 +673,28 @@ def _pair_weighted_dz(
         sign = 1 if (edge.src == a and edge.dst == b) else -1
         fwd_rank = 0 if sign == 1 else 1
         candidates.append(
-            (w, fwd_rank, edge.src, edge.dst, int(edge.direction), sign * disp[2] * w)
+            (
+                w,
+                fwd_rank,
+                edge.src,
+                edge.dst,
+                int(edge.direction),
+                (sign * disp[0] * w, sign * disp[1] * w, sign * disp[2] * w),
+            )
         )
     if not candidates:
         return None
     return min(candidates)[5]
 
 
-def _sever_z_imbalanced_one_way_portals(
+def _sever_imbalanced_one_way_portals(
     rooms: Mapping[int, Any],
     active_edges: list[LayoutEdge],
     severed_chords: list[LayoutEdge],
+    *,
+    virtual_rooms: frozenset[int] = frozenset(),
 ) -> None:
-    """Sever non-corridor 1-way edges closing long Z-imbalanced cycles across distinct levels."""
+    """Sever non-corridor 1-way edges closing long axis-imbalanced cycles across X, Y, or Z."""
     while True:
         g = nx.Graph()
         g.add_nodes_from(sorted(rooms))
@@ -698,8 +716,11 @@ def _sever_z_imbalanced_one_way_portals(
             if len(edges) != 1:
                 continue
             edge = edges[0]
-            if edge.weight != 1 or _is_bidirectional_or_corridor(
-                pair[0], pair[1], edges
+            if (
+                edge.weight != 1
+                or _is_bidirectional_or_corridor(pair[0], pair[1], edges)
+                or edge.src in virtual_rooms
+                or edge.dst in virtual_rooms
             ):
                 continue
             disp = _safe_edge_displacement(edge)
@@ -724,24 +745,38 @@ def _sever_z_imbalanced_one_way_portals(
             if girth < 10:
                 continue
 
-            weighted_path_dz = 0
+            pos_w = [max(0, disp[ax]) for ax in range(3)]
+            neg_w = [max(0, -disp[ax]) for ax in range(3)]
             valid_path = True
             for a, b in zip(path, path[1:]):
-                step_dz = _pair_weighted_dz(undirected_map, a, b)
-                if step_dz is None:
+                step_disp = _pair_weighted_disp(undirected_map, a, b)
+                if step_disp is None:
                     valid_path = False
                     break
-                weighted_path_dz += step_dz
+                for ax in range(3):
+                    rev = -step_disp[ax]
+                    if rev > 0:
+                        pos_w[ax] += rev
+                    elif rev < 0:
+                        neg_w[ax] += -rev
             if not valid_path:
                 continue
 
-            cycle_dz = weighted_path_dz - disp[2]
-            if abs(cycle_dz) < 3:
+            imbalanced_axes: list[int] = []
+            for ax in (0, 1, 2):
+                lo = min(pos_w[ax], neg_w[ax])
+                hi = max(pos_w[ax], neg_w[ax])
+                if (hi - lo) >= 3 and hi >= 4 * lo:
+                    imbalanced_axes.append(ax)
+            if not imbalanced_axes:
                 continue
 
             score = (
-                0 if disp[2] == 0 else 1,
-                -abs(cycle_dz),
+                0 if any(disp[ax] == 0 for ax in imbalanced_axes) else 1,
+                -max(
+                    max(pos_w[ax], neg_w[ax]) - min(pos_w[ax], neg_w[ax])
+                    for ax in imbalanced_axes
+                ),
                 -max(deg_u, deg_v),
                 -girth,
                 pair,
@@ -760,27 +795,41 @@ def _sever_chord_pair(
     *,
     best_pair: tuple[int, int],
     edges_to_sever: Sequence[LayoutEdge],
-    failing_axis: int | None,
+    failing_axes: tuple[int, ...],
     virtual_rooms: frozenset[int],
     severed_chords: list[LayoutEdge],
     active_edges: list[LayoutEdge],
+    cycle_len: int | None = None,
+    incoming_counts: Mapping[tuple[int, int], int] | None = None,
 ) -> None:
-    """Sever selected edges for a chord pair, tagging orthogonal single-axis warp ramps."""
+    """Sever selected edges for a chord pair, tagging orthogonal warp ramps when eligible."""
+    norm_axes = tuple(sorted({int(ax) for ax in failing_axes if ax in (0, 1, 2)}))
+    counts = incoming_counts or {}
+    is_bidir_or_corr = _is_bidirectional_or_corridor(
+        best_pair[0], best_pair[1], edges_to_sever
+    )
+    is_short_non_convergent_one_way = (
+        cycle_len is not None
+        and cycle_len <= 6
+        and len(edges_to_sever) == 1
+        and edges_to_sever[0].weight == 1
+        and counts.get((edges_to_sever[0].dst, edges_to_sever[0].direction), 0) == 1
+    )
     tag_ramp = (
-        failing_axis is not None
+        bool(norm_axes)
         and best_pair[0] not in virtual_rooms
         and best_pair[1] not in virtual_rooms
-        and _is_bidirectional_or_corridor(best_pair[0], best_pair[1], edges_to_sever)
         and bool(edges_to_sever)
         and all(
             (disp := _safe_edge_displacement(edge)) is not None
-            and disp[failing_axis] == 0
+            and all(disp[ax] == 0 for ax in norm_axes)
             for edge in edges_to_sever
         )
+        and (is_bidir_or_corr or is_short_non_convergent_one_way)
     )
     for edge in edges_to_sever:
         meta = (
-            {**edge.metadata, "warp_ramp_axis": failing_axis}
+            {**edge.metadata, "warp_ramp_axes": norm_axes}
             if tag_ramp
             else edge.metadata
         )
@@ -909,7 +958,7 @@ class WarpSeverer:
 
                     if not is_euclidean_satisfiable(cycle_vectors):
                         found_warp = True
-                        failing_axis = _find_single_failing_axis(cycle_vectors)
+                        failing_axes = _find_failing_axes(cycle_vectors)
 
                         # Select minimal chord in the cycle to sever
                         candidate_pairs = [
@@ -926,17 +975,19 @@ class WarpSeverer:
                             incoming_counts,
                             bidir_degree,
                             g,
-                            failing_axis=failing_axis,
+                            failing_axes=failing_axes,
                             rooms=graph.rooms,
                             active_edges=active_edges,
                         )
                         _sever_chord_pair(
                             best_pair=best_pair,
                             edges_to_sever=list(undirected_edge_map[best_pair]),
-                            failing_axis=failing_axis,
+                            failing_axes=failing_axes,
                             virtual_rooms=graph.virtual_rooms,
                             severed_chords=severed_chords,
                             active_edges=active_edges,
+                            cycle_len=len(cycle),
+                            incoming_counts=incoming_counts,
                         )
 
                         # Recompute cycle basis with the severed chord removed
@@ -968,27 +1019,34 @@ class WarpSeverer:
                     active_edges.remove(edge_to_cut)
                 else:
                     scc_vectors = _extract_directed_cycle_vectors(scc_cycle, scc_axis)
-                    failing_axis = _find_single_failing_axis(scc_vectors)
+                    failing_axes = _find_failing_axes(scc_vectors)
                     best_pair = _select_best_chord_pair(
                         candidate_pairs,
                         undirected_edge_map,
                         incoming_counts,
                         bidir_degree,
                         g,
-                        failing_axis=failing_axis,
+                        failing_axes=failing_axes,
                         rooms=graph.rooms,
                         active_edges=active_edges,
                     )
                     _sever_chord_pair(
                         best_pair=best_pair,
                         edges_to_sever=list(undirected_edge_map[best_pair]),
-                        failing_axis=failing_axis,
+                        failing_axes=failing_axes,
                         virtual_rooms=graph.virtual_rooms,
                         severed_chords=severed_chords,
                         active_edges=active_edges,
+                        cycle_len=len(scc_cycle),
+                        incoming_counts=incoming_counts,
                     )
 
-        _sever_z_imbalanced_one_way_portals(graph.rooms, active_edges, severed_chords)
+        _sever_imbalanced_one_way_portals(
+            graph.rooms,
+            active_edges,
+            severed_chords,
+            virtual_rooms=graph.virtual_rooms,
+        )
 
         active_edges = _deduplicate_same_ray_entrances(
             graph, active_edges, severed_chords, virtual_only=True
