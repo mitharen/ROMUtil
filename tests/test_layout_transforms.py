@@ -2941,6 +2941,254 @@ class TestOrthogonalBridgePromotionPass:
         duplicates = {c: vs for c, vs in by_coord.items() if len(vs) > 1}
         assert not duplicates
 
+    @staticmethod
+    def _make_bridge_node(
+        node_id: str,
+        rooms: frozenset[int],
+        edge: tuple[int, int],
+        direction: Direction,
+        children: tuple[SolveTreeNode, ...] = (),
+    ) -> SolveTreeNode:
+        return SolveTreeNode(
+            node_id=node_id,
+            node_type=TreeNodeType.BLOCK,
+            rooms=rooms,
+            children=children,
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=edge,
+                    direction=int(direction),
+                    weight=1,
+                    anchor_vnum=edge[0],
+                )
+            },
+        )
+
+    def test_vertical_bridge_bubbles_past_collinear_horizontal_spine(self) -> None:
+        """Vertical 1-cut bridges bubble past collinear horizontal rungs and stop at hubs or turns."""
+        # Positive: Up and Down bridges each bubble past a 2-hop horizontal East spine
+        for vert_dir in (Direction.up, Direction.down):
+            vert_child = self._make_bridge_node("vert_child", frozenset({4}), (3, 4), vert_dir)
+            spine2 = self._make_bridge_node(
+                "spine_2", frozenset({3}), (2, 3), Direction.east, (vert_child,)
+            )
+            spine1 = self._make_bridge_node(
+                "spine_1", frozenset({2}), (1, 2), Direction.east, (spine2,)
+            )
+            root_block = self._make_bridge_node(
+                "root_block", frozenset({1}), (0, 1), Direction.north, (spine1,)
+            )
+            world = SolveTreeNode(
+                node_id="world_root",
+                node_type=TreeNodeType.WORLD_ROOT,
+                rooms=frozenset(),
+                children=(root_block,),
+            )
+            transformed = OrthogonalBridgePromotionPass().apply(
+                SolveTree(root=world, components=(root_block,))
+            )
+            assert [c.node_id for c in transformed.root.children[0].children] == [
+                "spine_1",
+                "vert_child",
+            ]
+
+        # Negative 1: Stops at non-collinear rung (South -> East -> Up)
+        vert_up = self._make_bridge_node("vert_up", frozenset({4}), (3, 4), Direction.up)
+        east_rung = self._make_bridge_node(
+            "east_rung", frozenset({3}), (2, 3), Direction.east, (vert_up,)
+        )
+        south_rung = self._make_bridge_node(
+            "south_rung", frozenset({2}), (1, 2), Direction.south, (east_rung,)
+        )
+        root = SolveTreeNode("root", TreeNodeType.BLOCK, frozenset({1}), children=(south_rung,))
+        res_turn = OrthogonalBridgePromotionPass().apply(SolveTree(root=root, components=(root,)))
+        assert len(res_turn.root.children) == 1
+        assert {c.node_id for c in res_turn.root.children[0].children} == {"east_rung", "vert_up"}
+
+        # Negative 2: Stops at branching hub (cannot bubble through or out of multi-child hub)
+        other_branch = self._make_bridge_node("other_branch", frozenset({5}), (2, 5), Direction.east)
+        hub_rung = self._make_bridge_node(
+            "hub_rung",
+            frozenset({2}),
+            (1, 2),
+            Direction.east,
+            (east_rung, other_branch),
+        )
+        hub_root = SolveTreeNode("root", TreeNodeType.BLOCK, frozenset({1}), children=(hub_rung,))
+        res_hub = OrthogonalBridgePromotionPass().apply(
+            SolveTree(root=hub_root, components=(hub_root,))
+        )
+        assert len(res_hub.root.children) == 1
+        assert {c.node_id for c in res_hub.root.children[0].children} == {
+            "east_rung",
+            "other_branch",
+            "vert_up",
+        }
+
+        direct_hub = self._make_bridge_node(
+            "direct_hub",
+            frozenset({2}),
+            (1, 2),
+            Direction.east,
+            (
+                self._make_bridge_node("vert_direct", frozenset({3}), (2, 3), Direction.up),
+                other_branch,
+            ),
+        )
+        direct_hub_root = SolveTreeNode(
+            "root", TreeNodeType.BLOCK, frozenset({1}), children=(direct_hub,)
+        )
+        res_direct_hub = OrthogonalBridgePromotionPass().apply(
+            SolveTree(root=direct_hub_root, components=(direct_hub_root,))
+        )
+        assert len(res_direct_hub.root.children) == 1
+        assert {c.node_id for c in res_direct_hub.root.children[0].children} == {
+            "vert_direct",
+            "other_branch",
+        }
+
+        # Negative 3: Non-orthogonal horizontal child stays under horizontal parent
+        collinear_child = self._make_bridge_node(
+            "collinear_child", frozenset({3}), (2, 3), Direction.east
+        )
+        collinear_parent = self._make_bridge_node(
+            "collinear_parent", frozenset({2}), (1, 2), Direction.east, (collinear_child,)
+        )
+        collinear_root = SolveTreeNode(
+            "root", TreeNodeType.BLOCK, frozenset({1}), children=(collinear_parent,)
+        )
+        res_non_orth = OrthogonalBridgePromotionPass().apply(
+            SolveTree(root=collinear_root, components=(collinear_root,))
+        )
+        assert [c.node_id for c in res_non_orth.root.children] == ["collinear_parent"]
+        assert [c.node_id for c in res_non_orth.root.children[0].children] == ["collinear_child"]
+
+    def test_horizontal_bridge_bubbles_past_collinear_vertical_spine(self) -> None:
+        """Horizontal 1-cut bridges bubble past collinear vertical rungs and stop at hubs or turns."""
+        # Positive: North bubbles past Up->Up, East bubbles past Down->Down
+        for spine_dir, horiz_dir in (
+            (Direction.up, Direction.north),
+            (Direction.down, Direction.east),
+        ):
+            horiz_child = self._make_bridge_node("horiz_child", frozenset({4}), (3, 4), horiz_dir)
+            vert2 = self._make_bridge_node(
+                "vert_2", frozenset({3}), (2, 3), spine_dir, (horiz_child,)
+            )
+            vert1 = self._make_bridge_node("vert_1", frozenset({2}), (1, 2), spine_dir, (vert2,))
+            root_block = self._make_bridge_node(
+                "root_block", frozenset({1}), (0, 1), Direction.west, (vert1,)
+            )
+            world = SolveTreeNode(
+                node_id="world_root",
+                node_type=TreeNodeType.WORLD_ROOT,
+                rooms=frozenset(),
+                children=(root_block,),
+            )
+            transformed = OrthogonalBridgePromotionPass().apply(
+                SolveTree(root=world, components=(root_block,))
+            )
+            assert [c.node_id for c in transformed.root.children[0].children] == [
+                "vert_1",
+                "horiz_child",
+            ]
+
+        # Negative 1: Stops at non-collinear rung (East -> Up -> North)
+        horiz_north = self._make_bridge_node("horiz_north", frozenset({4}), (3, 4), Direction.north)
+        up_rung = self._make_bridge_node(
+            "up_rung", frozenset({3}), (2, 3), Direction.up, (horiz_north,)
+        )
+        east_rung = self._make_bridge_node(
+            "east_rung", frozenset({2}), (1, 2), Direction.east, (up_rung,)
+        )
+        root = SolveTreeNode("root", TreeNodeType.BLOCK, frozenset({1}), children=(east_rung,))
+        res_turn = OrthogonalBridgePromotionPass().apply(SolveTree(root=root, components=(root,)))
+        assert len(res_turn.root.children) == 1
+        assert {c.node_id for c in res_turn.root.children[0].children} == {
+            "up_rung",
+            "horiz_north",
+        }
+
+        # Negative 2: Stops at branching hub on vertical spine
+        other_vert = self._make_bridge_node("other_vert", frozenset({5}), (2, 5), Direction.up)
+        vert_hub = self._make_bridge_node(
+            "vert_hub", frozenset({2}), (1, 2), Direction.up, (up_rung, other_vert)
+        )
+        hub_root = SolveTreeNode("root", TreeNodeType.BLOCK, frozenset({1}), children=(vert_hub,))
+        res_hub = OrthogonalBridgePromotionPass().apply(
+            SolveTree(root=hub_root, components=(hub_root,))
+        )
+        assert len(res_hub.root.children) == 1
+        assert {c.node_id for c in res_hub.root.children[0].children} == {
+            "up_rung",
+            "other_vert",
+            "horiz_north",
+        }
+
+        # Negative 3: Non-orthogonal vertical child (Down under Up) stays unpromoted
+        down_child = self._make_bridge_node("down_child", frozenset({3}), (2, 3), Direction.down)
+        up_parent = self._make_bridge_node(
+            "up_parent", frozenset({2}), (1, 2), Direction.up, (down_child,)
+        )
+        vert_root = SolveTreeNode("root", TreeNodeType.BLOCK, frozenset({1}), children=(up_parent,))
+        res_non_orth = OrthogonalBridgePromotionPass().apply(
+            SolveTree(root=vert_root, components=(vert_root,))
+        )
+        assert [c.node_id for c in res_non_orth.root.children] == ["up_parent"]
+        assert [c.node_id for c in res_non_orth.root.children[0].children] == ["down_child"]
+
+    def test_severed_vertical_bridge_edge_enables_horizontal_promotion(self) -> None:
+        """Severed vertical bridge edges count as incident parent directions for orthogonal promotion."""
+        from romutil.layout.ir import LayoutEdge
+        from romutil.models import Room
+
+        rooms = {v: Room(vnum=v, name=f"R{v}", description="", area_name="test") for v in (1, 2, 3, 10)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=int(Direction.north)),
+                LayoutEdge(src=10, dst=2, direction=int(Direction.up)),
+                LayoutEdge(src=2, dst=3, direction=int(Direction.north)),
+            ),
+        )
+        child = SolveTreeNode(
+            node_id="north_child",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({3}),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(2, 3),
+                    direction=int(Direction.north),
+                    weight=1,
+                    anchor_vnum=2,
+                )
+            },
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2}),
+            children=(child,),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2),
+                    direction=int(Direction.north),
+                    weight=1,
+                    anchor_vnum=1,
+                ),
+                "severed_bridge_edges": ((10, 2),),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1}),
+            children=(parent,),
+        )
+        transformed = OrthogonalBridgePromotionPass(graph).apply(
+            SolveTree(root=root, components=(root,), graph=graph)
+        )
+        assert {c.node_id for c in transformed.root.children} == {"parent", "north_child"}
+
 
 class TestBlockCutMonotoneBridgeGrouping:
     """Verify parameter-free 3-direction monotone bridge grouping in BlockCutDecompositionPass."""
@@ -3152,3 +3400,87 @@ class TestBlockCutMonotoneBridgeGrouping:
         grouped = comp_root.children[0]
         assert grouped.rooms == frozenset({1, 2, 3, 4, 5, 6})
         assert grouped.children == ()
+
+    def test_3d_monotone_grouping_absorbs_vertical_directions(self) -> None:
+        """3D monotone chains with < 4 distinct cardinal directions absorb up/down steps."""
+        base_cycle = [
+            (0, 10, Direction.north),
+            (10, 11, Direction.east),
+            (11, 0, Direction.south),
+        ]
+        # Case 1: E, N, Up (3 distinct 3D cardinal directions)
+        graph_up = self._graph_from_edges(
+            base_cycle
+            + [
+                (0, 1, Direction.east),
+                (1, 2, Direction.north),
+                (2, 3, Direction.up),
+            ]
+        )
+        tree_up = BlockCutDecompositionPass().apply(SolveTree.seed(graph_up))
+        assert len(tree_up.root.children) == 1
+        assert tree_up.root.children[0].rooms == frozenset({1, 2, 3})
+        assert tree_up.root.children[0].children == ()
+
+        # Case 2: E, Down, Up (3 distinct 3D cardinal directions)
+        graph_up_down = self._graph_from_edges(
+            base_cycle
+            + [
+                (0, 1, Direction.east),
+                (1, 2, Direction.down),
+                (2, 3, Direction.up),
+            ]
+        )
+        tree_up_down = BlockCutDecompositionPass().apply(SolveTree.seed(graph_up_down))
+        assert len(tree_up_down.root.children) == 1
+        assert tree_up_down.root.children[0].rooms == frozenset({1, 2, 3})
+        assert tree_up_down.root.children[0].children == ()
+
+    def test_fourth_cardinal_direction_cuts_3d_chain_with_three_planar_dirs(self) -> None:
+        """A 4th distinct cardinal direction cuts the window even when only 3 planar directions exist."""
+        base_cycle = [
+            (0, 10, Direction.north),
+            (10, 11, Direction.east),
+            (11, 0, Direction.south),
+        ]
+        # Case 1: 3 planar dirs (E, N, W) + 4th cardinal dir Up -> cuts at (3, 4) Up
+        graph_up_cut = self._graph_from_edges(
+            base_cycle
+            + [
+                (0, 1, Direction.east),
+                (1, 2, Direction.north),
+                (2, 3, Direction.west),
+                (3, 4, Direction.up),
+            ]
+        )
+        tree_up_cut = BlockCutDecompositionPass().apply(SolveTree.seed(graph_up_cut))
+        assert len(tree_up_cut.root.children) == 1
+        outer = tree_up_cut.root.children[0]
+        assert outer.rooms == frozenset({1, 2, 3})
+        assert len(outer.children) == 1
+        child = outer.children[0]
+        assert child.rooms == frozenset({4})
+        assert child.metadata.get("bridge_edge") == (3, 4)
+        assert child.metadata.get("direction") == int(Direction.up)
+        assert child.metadata.get("anchor_vnum") == 3
+
+        # Case 2: E, Up, Down (3 cardinal dirs) + 4th cardinal dir North -> cuts at (3, 4) North
+        graph_north_cut = self._graph_from_edges(
+            base_cycle
+            + [
+                (0, 1, Direction.east),
+                (1, 2, Direction.up),
+                (2, 3, Direction.down),
+                (3, 4, Direction.north),
+            ]
+        )
+        tree_north_cut = BlockCutDecompositionPass().apply(SolveTree.seed(graph_north_cut))
+        assert len(tree_north_cut.root.children) == 1
+        outer_2 = tree_north_cut.root.children[0]
+        assert outer_2.rooms == frozenset({1, 2, 3})
+        assert len(outer_2.children) == 1
+        child_2 = outer_2.children[0]
+        assert child_2.rooms == frozenset({4})
+        assert child_2.metadata.get("bridge_edge") == (3, 4)
+        assert child_2.metadata.get("direction") == int(Direction.north)
+        assert child_2.metadata.get("anchor_vnum") == 3

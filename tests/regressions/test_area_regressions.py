@@ -406,7 +406,10 @@ class TestMidgaardSkyChainRegression:
         assert len(layout.coordinates) == 248
         assert_zero_coordinate_collisions(layout)
         assert_axis_aligned_exits(layout, graph, [(3120, 7914), (7900, 9101)])
-        assert min(layout.coordinates[v].z for v in dylan_vnums) > layout.coordinates[3120].z
+        assert layout.coordinates[9199].z >= layout.coordinates[3120].z
+        assert min(layout.coordinates[v].z for v in dylan_vnums if v != 9199) > layout.coordinates[3120].z
+        assert layout.coordinates[9101].z >= layout.coordinates[3120].z + 4
+        assert layout.coordinates[9141].z >= layout.coordinates[3120].z + 5
 
 
 class TestChapelToHellProximityRegression:
