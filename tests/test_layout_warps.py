@@ -807,13 +807,14 @@ class TestGeneralizedSingleAxisWarpRamps:
         return tuple(out)
 
     def test_single_axis_warp_prefers_orthogonal_chord_for_x_y_and_z(self) -> None:
-        """All three axes select an orthogonal chord and tag warp_ramp_axis while multi-axis fails return None."""
-        from romutil.layout.simplification.warps import _find_single_failing_axis
+        """All three axes select an orthogonal chord and tag warp_ramp_axes while 3-axis fails return ()."""
+        from romutil.layout.simplification.warps import _find_failing_axes
 
-        assert _find_single_failing_axis([(1, 0, 0)]) == 0
-        assert _find_single_failing_axis([(0, -1, 0)]) == 1
-        assert _find_single_failing_axis([(0, 0, 2)]) == 2
-        assert _find_single_failing_axis([(1, 1, 0)]) is None
+        assert _find_failing_axes([(1, 0, 0)]) == (0,)
+        assert _find_failing_axes([(0, -1, 0)]) == (1,)
+        assert _find_failing_axes([(0, 0, 2)]) == (2,)
+        assert _find_failing_axes([(1, 1, 0)]) == (0, 1)
+        assert _find_failing_axes([(1, 1, 1)]) == ()
 
         rooms = {v: _make_room(v) for v in (1, 2, 3)}
         # Each 3-cycle has one on-axis step (1 <-> 2) and two orthogonal steps along another axis.
@@ -830,11 +831,11 @@ class TestGeneralizedSingleAxisWarpRamps:
             ])
             simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=edges))
             assert len(simplified.severed_chords) == 2
-            assert all(c.metadata.get("warp_ramp_axis") == expected_axis for c in simplified.severed_chords)
+            assert all(c.metadata.get("warp_ramp_axes") == (expected_axis,) for c in simplified.severed_chords)
             uncut_1_2 = [e for e in simplified.graph.edges if not e.cut and {e.src, e.dst} == {1, 2}]
             assert len(uncut_1_2) == 2
 
-        # Multi-axis contradiction (fails on X, Y, and Z simultaneously) does not tag warp_ramp_axis.
+        # Multi-axis contradiction (fails on X, Y, and Z simultaneously) does not tag warp_ramp_axes.
         multi_edges = self._bidir_chain([
             (1, 2, Direction.east, 1),
             (2, 3, Direction.north, 1),
@@ -842,7 +843,7 @@ class TestGeneralizedSingleAxisWarpRamps:
         ])
         multi_simp = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=multi_edges))
         assert len(multi_simp.severed_chords) == 2
-        assert all("warp_ramp_axis" not in c.metadata for c in multi_simp.severed_chords)
+        assert all("warp_ramp_axes" not in c.metadata for c in multi_simp.severed_chords)
 
     def test_scc_contradiction_reduction_beats_degree_sum_and_preserves_delegate(self) -> None:
         """Minimizing remaining axis-k SCC contradictions picks shared orthogonal choke over peripheral loops."""
@@ -872,7 +873,7 @@ class TestGeneralizedSingleAxisWarpRamps:
         simplified = WarpSeverer().simplify(LayoutGraph(rooms=rooms, edges=edges))
         severed_pairs = {(min(c.src, c.dst), max(c.src, c.dst)) for c in simplified.severed_chords}
         assert severed_pairs == {(1, 2)}
-        assert all(c.metadata.get("warp_ramp_axis") == 2 for c in simplified.severed_chords)
+        assert all(c.metadata.get("warp_ramp_axes") == (2,) for c in simplified.severed_chords)
         assert any(not e.cut and {e.src, e.dst} == {2, 5} for e in simplified.graph.edges)
         assert _find_global_axis_warp_cycle(rooms, simplified.graph.edges) is None
         assert _find_global_axis_warp_cycle_with_axis(rooms, simplified.graph.edges) is None
@@ -916,7 +917,7 @@ class TestGeneralizedSingleAxisWarpRamps:
         assert len(simplified.severed_chords) == 2
         assert {(min(c.src, c.dst), max(c.src, c.dst)) for c in simplified.severed_chords} == {(2, 3)}
         for chord in simplified.severed_chords:
-            assert chord.metadata.get("warp_ramp_axis") == 2
+            assert chord.metadata.get("warp_ramp_axes") == (2,)
             assert chord.metadata.get("is_corridor") is True
             assert chord.metadata.get("transverse_extent") == (1, 1)
 
@@ -1078,3 +1079,217 @@ class TestZImbalancedOneWayPortalSevering:
             LayoutGraph(rooms=rooms_small_dz, edges=tuple(edges_small_dz))
         )
         assert simplified_small_dz.severed_chords == ()
+
+
+class TestMultiAxisWarpRampsAndImbalancedPortals:
+    """Tests for multi-axis warp ramp tagging and axis-uniform imbalanced portals."""
+
+    @staticmethod
+    def _build_graph(
+        vnums: list[int],
+        edges: list[tuple[int, int, Direction, int, bool]],
+        virtual_rooms: frozenset[int] = frozenset(),
+    ) -> LayoutGraph:
+        from romutil.layout.ir import LayoutEdge, LayoutGraph
+        from romutil.models import Room
+
+        rooms = {
+            v: Room(vnum=v, name=f"Room {v}", description="", exits=())
+            for v in vnums
+        }
+        layout_edges: list[LayoutEdge] = []
+        for u, v, d, w, bidir in edges:
+            layout_edges.append(
+                LayoutEdge(src=u, dst=v, direction=int(d), weight=w)
+            )
+            if bidir:
+                layout_edges.append(
+                    LayoutEdge(src=v, dst=u, direction=int(d.invert()), weight=w)
+                )
+        return LayoutGraph(
+            rooms=rooms,
+            edges=layout_edges,
+            virtual_rooms=virtual_rooms,
+        )
+
+    def test_find_failing_axes_multi_and_three_axis_cases(self) -> None:
+        from romutil.layout.simplification.warps import _find_failing_axes
+
+        assert _find_failing_axes([(1, 1, 0), (2, 1, 0)]) == (0, 1)
+        assert _find_failing_axes([(-1, 0, 2), (-2, 0, 1)]) == (0, 2)
+        assert _find_failing_axes([(1, 1, 1), (1, 2, 1)]) == ()
+        assert _find_failing_axes([(1, 1, 0), (-1, 1, 0)]) == (1,)
+
+    def test_warp_ramp_chord_normalizes_axes_tuple(self) -> None:
+        from romutil.layout.ir import WarpRampChord
+
+        chord = WarpRampChord(
+            src=5,
+            dst=2,
+            direction=int(Direction.up),
+            warp_ramp_axes=(2, 0, 2),
+        )
+        assert chord.warp_ramp_axes == (0, 2)
+
+    def test_two_axis_warp_cycle_tags_both_axes_and_three_axis_skips(self) -> None:
+        from romutil.layout.simplification.warps import WarpSeverer
+
+        # 5-cycle failing on X (+2) and Y (+1) while Z sums to 0 (+1 - 1).
+        # Leaf stubs on rooms 1 and 5 bias degree tie-breakers toward (3, 4).
+        graph_2ax = self._build_graph(
+            [1, 2, 3, 4, 5, 101, 102, 103, 104],
+            [
+                (1, 2, Direction.east, 1, True),
+                (2, 3, Direction.north, 1, True),
+                (3, 4, Direction.up, 1, True),
+                (4, 5, Direction.east, 1, True),
+                (5, 1, Direction.down, 1, True),
+                (1, 101, Direction.west, 1, True),
+                (1, 102, Direction.south, 1, True),
+                (5, 103, Direction.north, 1, True),
+                (5, 104, Direction.south, 1, True),
+            ],
+        )
+        res_2ax = WarpSeverer().simplify(graph_2ax)
+        ramp_chords = [
+            e
+            for e in res_2ax.severed_chords
+            if e.metadata and e.metadata.get("warp_ramp_axes")
+        ]
+        assert ramp_chords
+        assert all(e.metadata["warp_ramp_axes"] == (0, 1) for e in ramp_chords)
+        assert {(e.src, e.dst) for e in ramp_chords} == {(3, 4), (4, 3)}
+
+        # 3-cycle failing simultaneously on X, Y, and Z cannot be repaired.
+        graph_3ax = self._build_graph(
+            [1, 2, 3],
+            [
+                (1, 2, Direction.east, 1, True),
+                (2, 3, Direction.north, 1, True),
+                (3, 1, Direction.up, 1, True),
+            ],
+        )
+        res_3ax = WarpSeverer().simplify(graph_3ax)
+        assert res_3ax.severed_chords
+        assert all(
+            not (e.metadata and e.metadata.get("warp_ramp_axes"))
+            for e in res_3ax.severed_chords
+        )
+
+    def test_short_non_convergent_one_way_ramp_vs_convergent_and_long_cycles(
+        self,
+    ) -> None:
+        from romutil.layout.simplification.warps import WarpSeverer
+
+        # Short (len=4 <= 6), non-convergent (incoming == 1) 1-way Up edge
+        # orthogonal to the failing X axis (+2) receives warp_ramp_axes=(0,).
+        short_nonconv = self._build_graph(
+            [1, 2, 3, 4],
+            [
+                (1, 2, Direction.up, 1, False),
+                (2, 3, Direction.east, 1, True),
+                (3, 4, Direction.east, 1, True),
+                (4, 1, Direction.down, 1, True),
+            ],
+        )
+        res_short = WarpSeverer().simplify(short_nonconv)
+        assert [(e.src, e.dst) for e in res_short.severed_chords] == [(1, 2)]
+        assert res_short.severed_chords[0].metadata is not None
+        assert res_short.severed_chords[0].metadata.get("warp_ramp_axes") == (0,)
+
+        # Adding another incoming Up portal into room 2 makes (2, Up) convergent.
+        convergent = self._build_graph(
+            [1, 2, 3, 4, 99],
+            [
+                (1, 2, Direction.up, 1, False),
+                (99, 2, Direction.up, 1, False),
+                (2, 3, Direction.east, 1, True),
+                (3, 4, Direction.east, 1, True),
+                (4, 1, Direction.down, 1, True),
+            ],
+        )
+        res_conv = WarpSeverer().simplify(convergent)
+        assert [(e.src, e.dst) for e in res_conv.severed_chords] == [(1, 2)]
+        assert not (
+            res_conv.severed_chords[0].metadata
+            and res_conv.severed_chords[0].metadata.get("warp_ramp_axes")
+        )
+
+        # Long cycle (len=7 > 6) keeps its 1-way Up edge untagged.
+        long_cycle = self._build_graph(
+            [1, 2, 3, 4, 5, 6, 7],
+            [
+                (1, 2, Direction.up, 1, False),
+                (2, 3, Direction.east, 1, True),
+                (3, 4, Direction.east, 1, True),
+                (4, 5, Direction.east, 1, True),
+                (5, 6, Direction.east, 1, True),
+                (6, 7, Direction.east, 1, True),
+                (7, 1, Direction.down, 1, True),
+            ],
+        )
+        res_long = WarpSeverer().simplify(long_cycle)
+        assert [(e.src, e.dst) for e in res_long.severed_chords] == [(1, 2)]
+        assert not (
+            res_long.severed_chords[0].metadata
+            and res_long.severed_chords[0].metadata.get("warp_ramp_axes")
+        )
+
+    @pytest.mark.parametrize(
+        ("primary_pos", "primary_neg", "ortho_pos", "ortho_neg"),
+        [
+            (Direction.east, Direction.west, Direction.north, Direction.south),
+            (Direction.north, Direction.south, Direction.east, Direction.west),
+            (Direction.up, Direction.down, Direction.east, Direction.west),
+        ],
+    )
+    def test_imbalanced_one_way_portal_severed_uniformly_across_axes(
+        self,
+        primary_pos: Direction,
+        primary_neg: Direction,
+        ortho_pos: Direction,
+        ortho_neg: Direction,
+    ) -> None:
+        from romutil.layout.simplification.warps import WarpSeverer
+
+        # Girth-12 spine: +6 primary, +3 ortho, -3 ortho, plus 1-way -1 primary return.
+        # Both + and - exist along primary and ortho so basis-cycle check accepts it,
+        # leaving imbalanced 1-way portal detection (6 vs 1) to sever (12, 0).
+        edges: list[tuple[int, int, Direction, int, bool]] = []
+        for idx in range(6):
+            edges.append((idx, idx + 1, primary_pos, 1, True))
+        for idx in range(6, 9):
+            edges.append((idx, idx + 1, ortho_pos, 1, True))
+        for idx in range(9, 12):
+            edges.append((idx, idx + 1, ortho_neg, 1, True))
+        edges.append((12, 0, primary_neg, 1, False))
+
+        graph = self._build_graph(list(range(13)), edges)
+        res = WarpSeverer().simplify(graph)
+        assert [(e.src, e.dst) for e in res.severed_chords] == [(12, 0)]
+
+        # Virtual endpoints must never be severed by imbalanced portal pruning.
+        virtual_graph = self._build_graph(
+            list(range(13)), edges, virtual_rooms=frozenset({12})
+        )
+        res_virt = WarpSeverer().simplify(virtual_graph)
+        assert res_virt.severed_chords == ()
+
+    def test_stretched_on_axis_corridor_ledge_two_vs_five_is_preserved(self) -> None:
+        from romutil.layout.simplification.warps import WarpSeverer
+
+        # 5 positive East steps balanced against 2 negative West steps (ratio 5/2 < 4)
+        # across a girth-10 spine must remain unsevered.
+        edges: list[tuple[int, int, Direction, int, bool]] = []
+        for idx in range(5):
+            edges.append((idx, idx + 1, Direction.east, 1, True))
+        for idx in range(5, 7):
+            edges.append((idx, idx + 1, Direction.north, 1, True))
+        for idx in range(7, 9):
+            edges.append((idx, idx + 1, Direction.south, 1, True))
+        edges.append((9, 10, Direction.west, 1, True))
+        edges.append((10, 0, Direction.west, 1, False))
+
+        graph = self._build_graph(list(range(11)), edges)
+        res = WarpSeverer().simplify(graph)
+        assert res.severed_chords == ()

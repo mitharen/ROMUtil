@@ -8184,3 +8184,236 @@ class TestUnsatisfiablePhysicalCollisionEarlyExit:
 
         assert ext is clean_ext
         assert solve_mock.call_count == 2
+
+
+class TestUniform3DStage3ClusterEscalation:
+    """Tests for Stage-3 Z-slack escalation, Z-probe recovery, and rigid deadlock fast-fail."""
+
+    def test_stage3_z_slack_resolves_horizontal_z_tension_in_solve_cluster(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+        from romutil.layout.milp.formulation import ClusterFormulation
+
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 4, 10, 11}),
+        )
+        inv = ClusterInventory(
+            node=root,
+            rooms=(1, 2, 4, 10, 11),
+            children=(),
+            child_solutions={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="e12",
+                    src=1,
+                    dst=2,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e24",
+                    src=2,
+                    dst=4,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({2, 4}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e1_10",
+                    src=1,
+                    dst=10,
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 10}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e10_11",
+                    src=10,
+                    dst=11,
+                    direction=(0, 0, 1),
+                    min_length=1,
+                    associated_rooms=frozenset({10, 11}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e11_4",
+                    src=11,
+                    dst=4,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({11, 4}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+
+        stages: list[tuple[str, bool]] = []
+        orig_h = ClusterFormulation.unlock_horizontal_transverse_slack
+        orig_z = ClusterFormulation.unlock_z_transverse_slack
+
+        def _spy_h(self: ClusterFormulation) -> bool:
+            res = orig_h(self)
+            stages.append(("h", res))
+            return res
+
+        def _spy_z(self: ClusterFormulation) -> bool:
+            res = orig_z(self)
+            stages.append(("z", res))
+            return res
+
+        monkeypatch.setattr(
+            ClusterFormulation, "unlock_horizontal_transverse_slack", _spy_h
+        )
+        monkeypatch.setattr(
+            ClusterFormulation, "unlock_z_transverse_slack", _spy_z
+        )
+
+        form = formulate_cluster_model(inv)
+        ext = solve_cluster_with_cutting_planes(
+            form, root, options=LayoutOptions(timeout_seconds=10.0)
+        )
+        assert stages == [("h", True), ("z", True)]
+        coords = ext.raw_parent_coords
+        assert coords[4][2] == coords[1][2]
+        assert coords[11][2] >= coords[1][2] + 1
+
+    def test_unsatisfiable_collision_z_probe_recovers_while_rigid_deadlock_fast_fails(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from romutil.layout.milp.clearance import ClearanceConstraintBuilder
+        from romutil.layout.milp.cluster import (
+            UnresolvableCollisionError,
+            solve_cluster_with_cutting_planes,
+        )
+
+        child = SolveTreeNode(
+            node_id="child",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11, 12, 13, 14}),
+        )
+        child_sol = NodeSolution(
+            node_id="child",
+            local_coordinates={
+                10: Coord3D(0, 1, 0),
+                11: Coord3D(2, 1, 0),
+                12: Coord3D(1, 0, 0),
+                13: Coord3D(1, 2, 0),
+                14: Coord3D(1, 1, 0),
+            },
+            sub_boxes=(BoundingBox3D(0, 2, 0, 2, 0, 0),),
+            port_coordinates={
+                10: Coord3D(0, 1, 0),
+                11: Coord3D(2, 1, 0),
+                12: Coord3D(1, 0, 0),
+                13: Coord3D(1, 2, 0),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset({1}),
+            children=(child,),
+        )
+
+        def _make_inv(allow_slack: bool) -> ClusterInventory:
+            return ClusterInventory(
+                node=root,
+                rooms=(1,),
+                children=(child,),
+                child_solutions={"child": child_sol},
+                boundary_ports=frozenset(),
+                active_edges=(
+                    ActiveEdge(
+                        edge_id="ew_in",
+                        src=("child", 10),
+                        dst=1,
+                        direction=(1, 0, 0),
+                        min_length=1,
+                        associated_rooms=frozenset({1, 10}),
+                        associated_children=frozenset({"child"}),
+                        allow_transverse_slack=allow_slack,
+                    ),
+                    ActiveEdge(
+                        edge_id="ew_out",
+                        src=1,
+                        dst=("child", 11),
+                        direction=(1, 0, 0),
+                        min_length=1,
+                        associated_rooms=frozenset({1, 11}),
+                        associated_children=frozenset({"child"}),
+                        allow_transverse_slack=allow_slack,
+                    ),
+                    ActiveEdge(
+                        edge_id="ns_in",
+                        src=("child", 12),
+                        dst=1,
+                        direction=(0, 1, 0),
+                        min_length=1,
+                        associated_rooms=frozenset({1, 12}),
+                        associated_children=frozenset({"child"}),
+                        allow_transverse_slack=allow_slack,
+                    ),
+                    ActiveEdge(
+                        edge_id="ns_out",
+                        src=1,
+                        dst=("child", 13),
+                        direction=(0, 1, 0),
+                        min_length=1,
+                        associated_rooms=frozenset({1, 13}),
+                        associated_children=frozenset({"child"}),
+                        allow_transverse_slack=allow_slack,
+                    ),
+                ),
+                child_alignments=(),
+                gateway_anchors={},
+                aligned_children=frozenset(),
+                equated_children=frozenset(),
+                child_sub_boxes={"child": (BoundingBox3D(0, 2, 0, 2, 0, 0),)},
+            )
+
+        reset_calls: list[int] = []
+        orig_reset = ClearanceConstraintBuilder.reset_for_z_slack_unlock
+
+        def _spy_reset(self: ClearanceConstraintBuilder) -> None:
+            reset_calls.append(len(self.unsatisfiable_collisions))
+            orig_reset(self)
+
+        monkeypatch.setattr(
+            ClearanceConstraintBuilder, "reset_for_z_slack_unlock", _spy_reset
+        )
+
+        # With allow_transverse_slack=True, 2D deadlock triggers Z-probe, resets
+        # clearance cuts, and solves collision-free by shifting child vertically.
+        form_slack = formulate_cluster_model(_make_inv(allow_slack=True))
+        res_slack = solve_cluster_with_cutting_planes(
+            form_slack, root, options=LayoutOptions(timeout_seconds=10.0)
+        )
+        assert len(reset_calls) == 1
+        assert reset_calls[0] >= 1
+        assert res_slack.raw_child_offsets["child"][2] != res_slack.raw_parent_coords[1][2]
+
+        # With allow_transverse_slack=False, no locked Z-slack exists so rigid deadlock fast-fails.
+        form_rigid = formulate_cluster_model(_make_inv(allow_slack=False))
+        with pytest.raises(UnresolvableCollisionError):
+            solve_cluster_with_cutting_planes(
+                form_rigid, root, options=LayoutOptions(timeout_seconds=10.0)
+            )

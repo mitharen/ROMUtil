@@ -3369,6 +3369,7 @@ class TestFixedShearStretchPolishFormulation:
             ("e_vert", "x"): (0, 1),
             ("e_vert", "y"): (0, 0),
             ("e_horiz", "y"): (0, 0),
+            ("e_horiz", "z"): (0, 0),
         }
 
     def test_fixed_transverse_slack_stretch_polish_cleanup_on_exception(self) -> None:
@@ -3666,3 +3667,214 @@ class TestConditionedShearSearchObjectiveFormulation:
         form.restore_base_objective()
         assert not hasattr(form.model, "_conditioned_shear_obj")
         assert form.model.obj.active
+
+
+class TestUniform3DTransverseSlackStages:
+    """Tests for 3D Z transverse slack lifecycle, DAG handling, and clearance reset."""
+
+    @staticmethod
+    def _build_two_room_inventory(
+        *,
+        direction: tuple[int, int, int] = (1, 0, 0),
+        allow_transverse_slack: bool = True,
+        warp_ramp_axes: tuple[int, ...] = (),
+    ) -> ClusterInventory:
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+        )
+        edge = ActiveEdge(
+            edge_id="e_horiz",
+            src=1,
+            dst=2,
+            direction=direction,
+            min_length=1,
+            associated_rooms=frozenset({1, 2}),
+            associated_children=frozenset(),
+            allow_transverse_slack=allow_transverse_slack,
+            warp_ramp_axes=warp_ramp_axes,
+        )
+        return ClusterInventory(
+            node=root,
+            rooms=(1, 2),
+            children=(),
+            child_solutions={},
+            boundary_ports=frozenset(),
+            active_edges=(edge,),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+
+    def test_horizontal_z_slack_lifecycle_and_lower_bound_control(self) -> None:
+        inv = self._build_two_room_inventory(
+            direction=(1, 0, 0),
+            allow_transverse_slack=True,
+        )
+        form = formulate_cluster_model(inv)
+        form.lock_transverse_slack()
+
+        assert ("e_horiz", "y") in form._edge_transverse_slack
+        assert ("e_horiz", "z") in form._edge_transverse_slack
+        sp_y, sm_y = form._edge_transverse_slack[("e_horiz", "y")]
+        sp_z, sm_z = form._edge_transverse_slack[("e_horiz", "z")]
+        assert sp_y.fixed and sm_y.fixed
+        assert sp_z.fixed and sm_z.fixed
+        assert form.has_locked_z_transverse_slack() is True
+
+        assert form.unlock_vertical_transverse_slack() is False
+        assert sp_y.fixed and sp_z.fixed
+
+        assert form.unlock_horizontal_transverse_slack() is True
+        assert not sp_y.fixed and not sm_y.fixed
+        assert sp_z.fixed and sm_z.fixed
+        assert form.has_locked_z_transverse_slack() is True
+
+        assert form.unlock_z_transverse_slack() is True
+        assert not sp_z.fixed and not sm_z.fixed
+        assert form.has_locked_z_transverse_slack() is False
+        assert form.unlock_z_transverse_slack() is False
+
+        assert form.enforce_min_transverse_slack(1, z_only=True) is True
+        assert hasattr(form.model, "z_transverse_slack_lb")
+        form.clear_transverse_slack_lower_bounds()
+        assert not hasattr(form.model, "z_transverse_slack_lb")
+
+    def test_positional_dag_respects_allow_z_slack_and_multi_axis_warp_ramp(
+        self,
+    ) -> None:
+        from romutil.layout.milp.spatial_dag import ClusterPositionalDAG
+
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+        )
+        e_horiz = ActiveEdge(
+            edge_id="e_horiz",
+            src=1,
+            dst=2,
+            direction=(1, 0, 0),
+            min_length=1,
+            associated_rooms=frozenset({1, 2}),
+            associated_children=frozenset(),
+            allow_transverse_slack=True,
+        )
+        e_ramp = ActiveEdge(
+            edge_id="e_ramp",
+            src=2,
+            dst=3,
+            direction=(0, 0, 1),
+            min_length=1,
+            associated_rooms=frozenset({2, 3}),
+            associated_children=frozenset(),
+            allow_transverse_slack=False,
+            warp_ramp_axes=(0, 1),
+        )
+        inv = ClusterInventory(
+            node=root,
+            rooms=(1, 2, 3),
+            children=(),
+            child_solutions={},
+            boundary_ports=frozenset(),
+            active_edges=(e_horiz, e_ramp),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = formulate_cluster_model(inv)
+
+        dag_2d = ClusterPositionalDAG.from_formulation(form, allow_z_slack=False)
+        assert dag_2d.can_add_edge(axis=2, u=1, v=2, weight=1) is False
+        assert dag_2d.can_add_edge(axis=0, u=2, v=3, weight=1) is True
+        assert dag_2d.can_add_edge(axis=1, u=2, v=3, weight=1) is True
+
+        dag_3d = ClusterPositionalDAG.from_formulation(form, allow_z_slack=True)
+        assert dag_3d.can_add_edge(axis=2, u=1, v=2, weight=1) is True
+        assert dag_3d.can_add_edge(axis=0, u=2, v=3, weight=1) is True
+        assert dag_3d.can_add_edge(axis=1, u=2, v=3, weight=1) is True
+
+    def test_reset_for_z_slack_unlock_clears_cuts_and_injected_model_components(
+        self,
+    ) -> None:
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4, 5}),
+        )
+        inv = ClusterInventory(
+            node=root,
+            rooms=(1, 2, 3, 4, 5),
+            children=(),
+            child_solutions={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="e12",
+                    src=1,
+                    dst=2,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e24",
+                    src=2,
+                    dst=4,
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({2, 4}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e13",
+                    src=1,
+                    dst=3,
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 3}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="e35",
+                    src=3,
+                    dst=5,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({3, 5}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = formulate_cluster_model(inv)
+        ext = solve_and_extract(form)
+        cols = detect_cluster_collisions(form, ext)
+        assert cols
+        builder = ClearanceConstraintBuilder(form)
+
+        cuts = builder.inject_clearance_cuts(cols, extraction=ext)
+        assert cuts > 0
+        assert len(builder._injected_model_components) > 0
+        injected_names = list(builder._injected_model_components)
+        assert all(hasattr(form.model, name) for name in injected_names)
+
+        builder.reset_for_z_slack_unlock()
+        assert builder._injected_model_components == []
+        assert all(not hasattr(form.model, name) for name in injected_names)
+
+        # Builder remains operational for fresh Stage-3 3D cut injection.
+        cuts_after = builder.inject_clearance_cuts(cols, extraction=ext)
+        assert cuts_after > 0
+        assert len(builder._injected_model_components) > 0

@@ -368,7 +368,12 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
         return valid_dirs, pruned_reasons
 
     @classmethod
-    def from_formulation(cls, formulation: ClusterFormulation) -> ClusterPositionalDAG:
+    def from_formulation(
+        cls,
+        formulation: ClusterFormulation,
+        *,
+        allow_z_slack: bool = False,
+    ) -> ClusterPositionalDAG:
         """Instantiate and seed a ClusterPositionalDAG from a ClusterFormulation instance.
 
         Extracts directional minimum distance bounds from active edges and exact coordinate
@@ -401,7 +406,7 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
                 dx, dy, dz = ae.direction
                 min_len = int(getattr(ae, "min_length", 1))
                 allow_transverse = bool(getattr(ae, "allow_transverse_slack", False))
-                warp_axis = getattr(ae, "warp_ramp_axis", None)
+                warp_axes = getattr(ae, "warp_ramp_axes", ())
 
                 src_node, src_off = resolve_endpoint_node_offset(ae.src, inventory)
                 dst_node, dst_off = resolve_endpoint_node_offset(ae.dst, inventory)
@@ -414,9 +419,15 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
                     elif d_val < 0:
                         w = min_len * (-d_val) + dst_off[axis] - src_off[axis]
                         dag.add_edge(axis, dst_node, src_node, w)
-                    elif warp_axis != axis:
-                        if axis != AXIS_Z and allow_transverse and any(
-                            other_d != 0 for other_ax, other_d in dims if other_ax != axis
+                    elif axis not in warp_axes:
+                        if (
+                            (axis != AXIS_Z or allow_z_slack)
+                            and allow_transverse
+                            and any(
+                                other_d != 0
+                                for other_ax, other_d in dims
+                                if other_ax != axis
+                            )
                         ):
                             continue
                         dag.add_equality(axis, src_node, dst_node, src_off[axis] - dst_off[axis])

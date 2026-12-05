@@ -46,7 +46,7 @@ class ActiveEdge:
     src_extent: tuple[int, int] = (0, 0)
     dst_extent: tuple[int, int] = (0, 0)
     transverse_extent: tuple[int, int] = (0, 0)
-    warp_ramp_axis: int | None = None
+    warp_ramp_axes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1830,7 +1830,7 @@ def _build_warp_ramp_edges(
                 stage0_dag.add_edge(
                     axis, dn, sn, ae.min_length * (-d_val) + do[axis] - so[axis]
                 )
-            elif ae.warp_ramp_axis != axis:
+            elif axis not in getattr(ae, "warp_ramp_axes", ()):
                 stage0_dag.add_equality(axis, sn, dn, so[axis] - do[axis])
 
     warp_edges: list[ActiveEdge] = []
@@ -1871,10 +1871,10 @@ def _build_warp_ramp_edges(
 
         sn, so = resolve_endpoint_node_offset_from_solutions(ep_src, child_solutions)
         dn, do = resolve_endpoint_node_offset_from_solutions(ep_dst, child_solutions)
-        warp_axis = chord.warp_ramp_axis
+        warp_axes = tuple(sorted({int(a) for a in chord.warp_ramp_axes}))
         compatible = (
-            warp_axis in (0, 1, 2)
-            and disp[warp_axis] == 0
+            bool(warp_axes)
+            and all(ax in (0, 1, 2) and disp[ax] == 0 for ax in warp_axes)
             and any(d != 0 for d in disp)
         )
         pending_edges: list[tuple[int, NodeRef, NodeRef, int]] = []
@@ -1911,7 +1911,7 @@ def _build_warp_ramp_edges(
                     src_extent=src_ext,
                     dst_extent=dst_ext,
                     transverse_extent=chord.transverse_extent,
-                    warp_ramp_axis=warp_axis,
+                    warp_ramp_axes=warp_axes,
                 )
             )
         else:

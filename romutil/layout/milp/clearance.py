@@ -161,6 +161,23 @@ class ClearanceConstraintBuilder:
         self.unsatisfiable_collisions: list[ClearanceViolation] = []
         self.unsatisfiable_collision_reasons: list[dict[str, str]] = []
         self._cut_grower: ExactCollisionCutGrower | None = None
+        self._injected_model_components: list[str] = []
+
+    def reset_for_z_slack_unlock(self) -> None:
+        """Remove previously injected cuts and rebuild spatial DAG with Z slack enabled."""
+        model = getattr(self.formulation, "model", None)
+        if model is not None:
+            for comp_name in self._injected_model_components:
+                if hasattr(model, comp_name):
+                    model.del_component(comp_name)
+        self._injected_model_components.clear()
+        self.separated_pairs.clear()
+        self.unsatisfiable_collisions.clear()
+        self.unsatisfiable_collision_reasons.clear()
+        self._cut_grower = None
+        self.spatial_dag = ClusterPositionalDAG.from_formulation(
+            self.formulation, allow_z_slack=True
+        )
 
     def _get_cut_grower(self) -> ExactCollisionCutGrower | None:
         """Lazily initialize the exact collision cut grower when cluster inventory supports it."""
@@ -660,12 +677,18 @@ class ClearanceConstraintBuilder:
             "corridor_child": (self.get_corridor_interior_box, self.formulation.get_child_sub_box),
             "corridor_crossing": (self.get_corridor_full_box, self.get_corridor_full_box),
         }
+        model = self.formulation.model
+        before_names = (
+            set(model.component_map().keys())
+            if hasattr(model, "component_map") and callable(model.component_map)
+            else set()
+        )
         for cat, pairs in std_pairs_by_cat.items():
             getters = std_box_getters.get(cat)
             if getters is None:
                 continue
             add_disjunctive_box_separation(
-                model=self.formulation.model,
+                model=model,
                 pairs=pairs,
                 get_box_a=getters[0],
                 get_box_b=getters[1],
@@ -682,7 +705,7 @@ class ClearanceConstraintBuilder:
         for kind, pairs in grown_pairs_by_kind.items():
             getters = grown_box_getters[kind]
             add_disjunctive_box_separation(
-                model=self.formulation.model,
+                model=model,
                 pairs=pairs,
                 get_box_a=getters[0],
                 get_box_b=getters[1],
@@ -690,6 +713,11 @@ class ClearanceConstraintBuilder:
                 m_big=self.formulation.m_big,
                 allowed_directions=grown_dirs_by_kind[kind],
             )
+
+        if hasattr(model, "component_map") and callable(model.component_map):
+            for comp_name in model.component_map().keys():
+                if comp_name not in before_names:
+                    self._injected_model_components.append(comp_name)
 
         return len(selected)
 

@@ -1505,10 +1505,10 @@ class TestGeneralizedWarpRamps:
             (7, 8, Direction.west, 1),
             (8, 5, Direction.south, 1),
         ]) + (
-            LayoutEdge(src=1, dst=6, direction=int(Direction.south), weight=1, cut=True, metadata={"warp_ramp_axis": 2}),
-            LayoutEdge(src=6, dst=1, direction=int(Direction.north), weight=1, cut=True, metadata={"warp_ramp_axis": 2}),
-            LayoutEdge(src=5, dst=7, direction=int(Direction.east), weight=1, cut=True, metadata={"warp_ramp_axis": 1}),
-            LayoutEdge(src=7, dst=5, direction=int(Direction.west), weight=1, cut=True, metadata={"warp_ramp_axis": 1}),
+            LayoutEdge(src=1, dst=6, direction=int(Direction.south), weight=1, cut=True, metadata={"warp_ramp_axes": (2,)}),
+            LayoutEdge(src=6, dst=1, direction=int(Direction.north), weight=1, cut=True, metadata={"warp_ramp_axes": (2,)}),
+            LayoutEdge(src=5, dst=7, direction=int(Direction.east), weight=1, cut=True, metadata={"warp_ramp_axes": (1,)}),
+            LayoutEdge(src=7, dst=5, direction=int(Direction.west), weight=1, cut=True, metadata={"warp_ramp_axes": (1,)}),
         )
         graph = LayoutGraph(rooms=rooms, edges=edges)
         chords = tuple(e for e in edges if e.cut)
@@ -1528,14 +1528,14 @@ class TestGeneralizedWarpRamps:
         assert tree.root.node_id in chord_holders
         assert len(tree.root.warp_ramp_chords) == 1
         assert tree.root.warp_ramp_chords[0] == WarpRampChord(
-            src=1, dst=6, direction=int(Direction.south), warp_ramp_axis=2, weight=1
+            src=1, dst=6, direction=int(Direction.south), warp_ramp_axes=(2,), weight=1
         )
         internal_holders = [cs for nid, cs in chord_holders.items() if nid != tree.root.node_id]
         assert len(internal_holders) == 1
-        assert internal_holders[0][0].warp_ramp_axis == 1
+        assert internal_holders[0][0].warp_ramp_axes == (1,)
         assert {internal_holders[0][0].src, internal_holders[0][0].dst} == {5, 7}
 
-        # Stage-0 primary compatible chord -> ActiveEdge(warp_ramp_axis=2); conflicting -> SoftAttractionEdge.
+        # Stage-0 primary compatible chord -> ActiveEdge(warp_ramp_axes=(2,)); conflicting -> SoftAttractionEdge.
         g_rooms = {
             1: Room(vnum=1, name="1", description="", area_name="t", exits=()),
             2: Room(vnum=2, name="2", description="", area_name="t", exits=(Exit(direction=Direction.down, dst_vnum=3),)),
@@ -1560,15 +1560,15 @@ class TestGeneralizedWarpRamps:
             rooms=frozenset({1, 2, 3, 4}),
             metadata={
                 "warp_ramp_chords": (
-                    WarpRampChord(src=1, dst=3, direction=int(Direction.south), warp_ramp_axis=2, weight=1),
-                    WarpRampChord(src=1, dst=4, direction=int(Direction.east), warp_ramp_axis=2, weight=1),
+                    WarpRampChord(src=1, dst=3, direction=int(Direction.south), warp_ramp_axes=(2,), weight=1),
+                    WarpRampChord(src=1, dst=4, direction=int(Direction.east), warp_ramp_axes=(2,), weight=1),
                 )
             },
         )
         inv = inventory_cluster(inv_node, {}, LayoutGraph(rooms=g_rooms, edges=g_edges), LayoutOptions())
-        warp_aes = [ae for ae in inv.active_edges if ae.warp_ramp_axis is not None]
+        warp_aes = [ae for ae in inv.active_edges if ae.warp_ramp_axes]
         assert len(warp_aes) == 1
-        assert warp_aes[0].src == 1 and warp_aes[0].dst == 4 and warp_aes[0].warp_ramp_axis == 2
+        assert warp_aes[0].src == 1 and warp_aes[0].dst == 4 and warp_aes[0].warp_ramp_axes == (2,)
         assert len(inv.soft_attraction_edges) == 1
         assert inv.soft_attraction_edges[0].src == 1 and inv.soft_attraction_edges[0].dst == 3
 
@@ -1605,7 +1605,7 @@ class TestGeneralizedWarpRamps:
                         frozenset({1, 2}),
                         frozenset(),
                         allow_transverse_slack=False,
-                        warp_ramp_axis=warp_ax,
+                        warp_ramp_axes=(warp_ax,),
                     ),
                 ),
                 soft_attraction_edges=(
@@ -1660,7 +1660,7 @@ class TestGeneralizedWarpRamps:
             rooms=frozenset({1, 2, 3}),
             metadata={
                 "warp_ramp_chords": (
-                    WarpRampChord(src=3, dst=1, direction=int(Direction.west), warp_ramp_axis=2, weight=1),
+                    WarpRampChord(src=3, dst=1, direction=int(Direction.west), warp_ramp_axes=(2,), weight=1),
                 )
             },
         )
@@ -1675,8 +1675,8 @@ class TestGeneralizedWarpRamps:
         assert p3[0] > p2[0] and p3[1] == p2[1] and p3[2] == p2[2]
         assert p1[0] < p3[0] and p1[1] == p3[1] and p1[2] > p3[2]
 
-    def test_spatial_dag_uniformly_skips_warp_ramp_axis_equality(self) -> None:
-        """ClusterPositionalDAG skips equality constraints specifically on each edge's warp_ramp_axis."""
+    def test_spatial_dag_uniformly_skips_warp_ramp_axes_equality(self) -> None:
+        """ClusterPositionalDAG skips equality constraints specifically on each edge's warp_ramp_axes."""
         from romutil.layout.milp.inventory import ClusterInventory
         from romutil.layout.milp.spatial_dag import ClusterPositionalDAG
         from romutil.layout.positional_dag import AXIS_X, AXIS_Y, AXIS_Z
@@ -1691,9 +1691,9 @@ class TestGeneralizedWarpRamps:
             child_solutions={},
             child_sub_boxes={},
             active_edges=(
-                ActiveEdge("wx", 1, 2, (0, 1, 0), 1, frozenset({1, 2}), frozenset(), warp_ramp_axis=0),
-                ActiveEdge("wy", 2, 3, (0, 0, -1), 1, frozenset({2, 3}), frozenset(), warp_ramp_axis=1),
-                ActiveEdge("wz", 3, 4, (1, 0, 0), 1, frozenset({3, 4}), frozenset(), warp_ramp_axis=2),
+                ActiveEdge("wx", 1, 2, (0, 1, 0), 1, frozenset({1, 2}), frozenset(), warp_ramp_axes=(0,)),
+                ActiveEdge("wy", 2, 3, (0, 0, -1), 1, frozenset({2, 3}), frozenset(), warp_ramp_axes=(1,)),
+                ActiveEdge("wz", 3, 4, (1, 0, 0), 1, frozenset({3, 4}), frozenset(), warp_ramp_axes=(2,)),
             ),
             child_alignments=(),
             gateway_anchors={},
@@ -1704,7 +1704,7 @@ class TestGeneralizedWarpRamps:
         form = formulate_cluster_model(inv, LayoutOptions())
         dag = ClusterPositionalDAG.from_formulation(form)
 
-        # Equalities on warp_ramp_axis (X for 1->2, Y for 2->3, Z for 3->4) must be omitted.
+        # Equalities on warp_ramp_axes (X for 1->2, Y for 2->3, Z for 3->4) must be omitted.
         assert dag.can_add_edge(AXIS_X, 1, 2, 1) and dag.can_add_edge(AXIS_X, 2, 1, 1)
         assert dag.can_add_edge(AXIS_Y, 2, 3, 1) and dag.can_add_edge(AXIS_Y, 3, 2, 1)
         assert dag.can_add_edge(AXIS_Z, 3, 4, 1) and dag.can_add_edge(AXIS_Z, 4, 3, 1)
@@ -1748,7 +1748,7 @@ class TestGeneralizedWarpRamps:
                     frozenset({2}),
                     frozenset({"sp"}),
                     allow_transverse_slack=True,
-                    warp_ramp_axis=2,
+                    warp_ramp_axes=(2,),
                 ),
                 ActiveEdge("gw_1", 1, ("sp", 10), (1, 0, 0), 1, frozenset({1}), frozenset({"sp"})),
                 ActiveEdge("bridge", 1, 2, (0, 1, 0), 1, frozenset({1, 2}), frozenset()),
@@ -1760,7 +1760,7 @@ class TestGeneralizedWarpRamps:
             graph=graph,
         )
 
-        # Zero planar shear when only Z varies on a warp_ramp_axis=2 East edge.
+        # Zero planar shear when only Z varies on a warp_ramp_axes=(2,) East edge.
         sol_z_only = NodeSolution("p", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 0, 0)}, metadata={"child_offsets": {"sp": Coord3D(1, 0, 0)}})
         assert detect_planar_transverse_shear(sol_z_only, inv, (sp_child,), {"sp": sp_sol}) == []
         # Non-warp axis Y shear still gets flagged.
@@ -1768,7 +1768,7 @@ class TestGeneralizedWarpRamps:
         sheared = detect_planar_transverse_shear(sol_y_shear, inv, (sp_child,), {"sp": sp_sol})
         assert len(sheared) == 1 and sheared[0][1] == 1 and sheared[0][2] == -2
 
-        # Diagnostic LP absorbs Z on warp_ramp_axis=2 without reporting Z deformation.
+        # Diagnostic LP absorbs Z on warp_ramp_axes=(2,) without reporting Z deformation.
         inv_z_free = ClusterInventory(
             node=parent,
             rooms=(1, 2),
@@ -1787,7 +1787,7 @@ class TestGeneralizedWarpRamps:
                     frozenset({2}),
                     frozenset({"sp"}),
                     allow_transverse_slack=True,
-                    warp_ramp_axis=2,
+                    warp_ramp_axes=(2,),
                 ),
                 ActiveEdge("eq_y", 1, 2, (0, 0, 1), 1, frozenset({1, 2}), frozenset()),
             ),
@@ -1916,19 +1916,19 @@ class TestInfeasibilityReactiveDiagnosticSplit:
         """HierarchicalTreeSolver invokes solve_3d_deformation_diagnostic on LayoutInfeasibleError to split a rigid multi-floor child."""
         import romutil.layout.milp.tree as tree_mod
 
-        rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11, 12, 13, 14)}
+        rooms = {v: _room(v) for v in (1, 2, 20, 21, 3, 4, 10, 11)}
         pairs = [
-            # Child 2-cut bridge: 1 -E-> 2 -Up-> 3 -E-> 4 (child solve fixes dz(3 - 2) == +1).
-            (1, 2, Direction.east, 1),
-            (2, 3, Direction.up, 1),
-            (3, 4, Direction.east, 1),
-            # Parallel parent track at y=+1 requires dz(4 - 1) >= +2, contradicting rigid child dz == +1 until split!
+            # Child 2-cut bridge: 1 -Up-> 2 -E-> 20 -D-> 21 -N-> 3 -Up-> 4
+            # (vertical boundary attachments cannot Z-shear, forcing z(4) - z(1) >= +1).
+            (1, 2, Direction.up, 1),
+            (2, 20, Direction.east, 1),
+            (20, 21, Direction.down, 1),
+            (21, 3, Direction.north, 1),
+            (3, 4, Direction.up, 1),
+            # Rigid planar parent track forces z(4) == z(1) even at Stage 3.
             (1, 10, Direction.north, 1),
-            (10, 11, Direction.up, 1),
-            (11, 12, Direction.up, 1),
-            (12, 13, Direction.east, 1),
-            (13, 14, Direction.east, 1),
-            (14, 4, Direction.south, 1),
+            (10, 11, Direction.east, 1),
+            (11, 4, Direction.south, 1),
         ]
         graph = LayoutGraph(rooms=rooms, edges=_bidir_edges(pairs))
         simplified = SimplifiedGraph(graph=graph, corridors=(), severed_chords=())
@@ -1936,7 +1936,7 @@ class TestInfeasibilityReactiveDiagnosticSplit:
         child_sp = SolveTreeNode(
             node_id="sp_multifloor",
             node_type=TreeNodeType.SERIES_LOOP,
-            rooms=frozenset({2, 3}),
+            rooms=frozenset({2, 20, 21, 3}),
             metadata={
                 "cut_type": CutType.SPLIT_PAIR,
                 "cut_contract": SplitPairCut(poles=(1, 4)),
@@ -1946,7 +1946,7 @@ class TestInfeasibilityReactiveDiagnosticSplit:
         root = SolveTreeNode(
             node_id="root",
             node_type=TreeNodeType.RIGID_CLUSTER,
-            rooms=frozenset({1, 4, 10, 11, 12, 13, 14}),
+            rooms=frozenset({1, 4, 10, 11}),
             children=(child_sp,),
         )
         tree = SolveTree(root=root, components=(root,), graph=graph)
@@ -1973,13 +1973,54 @@ class TestInfeasibilityReactiveDiagnosticSplit:
             for req in batch
         )
         assert_zero_coordinate_collisions(assembled)
-        assert assembled.coordinates[3].z - assembled.coordinates[2].z >= 2
-        assert assembled.coordinates[12].z - assembled.coordinates[1].z >= 2
+        assert assembled.coordinates[20].z - assembled.coordinates[3].z >= 2
+        assert assembled.coordinates[4].z == assembled.coordinates[1].z
 
     def test_infeasible_parent_reraises_when_3d_diagnostic_finds_no_split(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """When solve_3d_deformation_diagnostic yields no valid splits, LayoutInfeasibleError still propagates."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 20, 21, 3, 4, 10, 11)}
+        pairs = [
+            (1, 2, Direction.up, 1),
+            (2, 20, Direction.east, 1),
+            (20, 21, Direction.down, 1),
+            (21, 3, Direction.north, 1),
+            (3, 4, Direction.up, 1),
+            (1, 10, Direction.north, 1),
+            (10, 11, Direction.east, 1),
+            (11, 4, Direction.south, 1),
+        ]
+        graph = LayoutGraph(rooms=rooms, edges=_bidir_edges(pairs))
+        child_sp = SolveTreeNode(
+            node_id="sp_multifloor",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({2, 20, 21, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10, 11}),
+            children=(child_sp,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        monkeypatch.setattr(tree_mod, "solve_3d_deformation_diagnostic", lambda **_kw: [])
+        with pytest.raises(LayoutInfeasibleError):
+            HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+
+    def test_stage3_z_shear_recovery_triggers_transverse_shear_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Horizontal ext_* Z-slack solves in Stage 3 and reactive shear diagnostic splits the child to eliminate shear."""
+        import romutil.layout.milp.reactive_split as rs_mod
         import romutil.layout.milp.tree as tree_mod
 
         rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11, 12, 13, 14)}
@@ -1995,6 +2036,7 @@ class TestInfeasibilityReactiveDiagnosticSplit:
             (14, 4, Direction.south, 1),
         ]
         graph = LayoutGraph(rooms=rooms, edges=_bidir_edges(pairs))
+        simplified = SimplifiedGraph(graph=graph, corridors=(), severed_chords=())
         child_sp = SolveTreeNode(
             node_id="sp_multifloor",
             node_type=TreeNodeType.SERIES_LOOP,
@@ -2013,6 +2055,226 @@ class TestInfeasibilityReactiveDiagnosticSplit:
         )
         tree = SolveTree(root=root, components=(root,), graph=graph)
 
-        monkeypatch.setattr(tree_mod, "solve_3d_deformation_diagnostic", lambda **_kw: [])
-        with pytest.raises(LayoutInfeasibleError):
-            HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        shear_batches: list[list[tuple[ActiveEdge, int, int]]] = []
+        diag_calls: list[list[tuple[str, set[int], set[int], tuple[int, int, int]]]] = []
+        orig_detect = tree_mod.detect_planar_transverse_shear
+        orig_diag = rs_mod.solve_3d_deformation_diagnostic
+
+        def _spy_detect(*args: object, **kwargs: object):
+            res = orig_detect(*args, **kwargs)  # type: ignore[arg-type]
+            shear_batches.append(res)
+            return res
+
+        def _spy_diag(*args: object, **kwargs: object):
+            res = orig_diag(*args, **kwargs)  # type: ignore[arg-type]
+            diag_calls.append(res)
+            return res
+
+        monkeypatch.setattr(tree_mod, "detect_planar_transverse_shear", _spy_detect)
+        monkeypatch.setattr(rs_mod, "solve_3d_deformation_diagnostic", _spy_diag)
+
+        opts = LayoutOptions(timeout_seconds=10)
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, opts)
+        assembled = HierarchicalLayoutAssembler().assemble(tree, tree_sol, simplified, opts)
+
+        assert assembled.diagnostics.status == SolverStatus.OPTIMAL
+        assert shear_batches and shear_batches[0]
+        assert any(axis == 2 for _edge, axis, _mag in shear_batches[0])
+        assert shear_batches[-1] == []
+        assert diag_calls and any(
+            req[0] == "sp_multifloor" and req[3] == (0, 0, 1)
+            for batch in diag_calls
+            for req in batch
+        )
+        assert_zero_coordinate_collisions(assembled)
+        assert assembled.coordinates[3].z - assembled.coordinates[2].z >= 2
+        assert assembled.coordinates[12].z - assembled.coordinates[1].z >= 2
+
+
+class TestSpSpanZSlackInDiagnostic:
+    """Tests for 3D Z transverse slack parity on sp_span edges in deformation diagnostic."""
+
+    def test_horizontal_sp_span_z_slack_allows_3d_diagnostic_to_identify_split(
+        self,
+    ) -> None:
+        child = SolveTreeNode(
+            node_id="child_sp",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 20, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+            },
+        )
+        child_sol = NodeSolution(
+            node_id="child_sp",
+            local_coordinates={
+                2: Coord3D(0, 0, 0),
+                20: Coord3D(1, 0, 0),
+                3: Coord3D(1, 0, 1),
+            },
+            sub_boxes=(BoundingBox3D(0, 1, 0, 0, 0, 1),),
+            port_coordinates={
+                2: Coord3D(0, 0, 0),
+                3: Coord3D(1, 0, 1),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset({1, 4, 10, 11, 12, 13, 14, 15}),
+            children=(child,),
+        )
+        graph = LayoutGraph(
+            rooms={v: _room(v) for v in [1, 2, 20, 3, 4, 10, 11, 12, 13, 14, 15]},
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=int(Direction.east), weight=1),
+                LayoutEdge(src=2, dst=20, direction=int(Direction.east), weight=1),
+                LayoutEdge(src=20, dst=3, direction=int(Direction.up), weight=1),
+                LayoutEdge(src=3, dst=4, direction=int(Direction.east), weight=1),
+            ),
+        )
+        inv = ClusterInventory(
+            node=root,
+            rooms=(1, 4, 10, 11, 12, 13, 14, 15),
+            children=(child,),
+            child_solutions={"child_sp": child_sol},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="sp_span_1_4",
+                    src=1,
+                    dst=4,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 4}),
+                    associated_children=frozenset({"child_sp"}),
+                    allow_transverse_slack=True,
+                ),
+                ActiveEdge(
+                    edge_id="ext_child_sp_1_2",
+                    src=1,
+                    dst=("child_sp", 2),
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset({"child_sp"}),
+                    allow_transverse_slack=True,
+                ),
+                ActiveEdge(
+                    edge_id="ext_child_sp_3_4",
+                    src=("child_sp", 3),
+                    dst=4,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({3, 4}),
+                    associated_children=frozenset({"child_sp"}),
+                    allow_transverse_slack=True,
+                ),
+                ActiveEdge(
+                    edge_id="p_1_10",
+                    src=1,
+                    dst=10,
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 10}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="p_10_11",
+                    src=10,
+                    dst=11,
+                    direction=(0, 0, 1),
+                    min_length=1,
+                    associated_rooms=frozenset({10, 11}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="p_11_12",
+                    src=11,
+                    dst=12,
+                    direction=(0, 0, 1),
+                    min_length=1,
+                    associated_rooms=frozenset({11, 12}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="p_12_13",
+                    src=12,
+                    dst=13,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({12, 13}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="p_13_14",
+                    src=13,
+                    dst=14,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({13, 14}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="p_14_15",
+                    src=14,
+                    dst=15,
+                    direction=(1, 0, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({14, 15}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+                ActiveEdge(
+                    edge_id="p_15_4",
+                    src=15,
+                    dst=4,
+                    direction=(0, -1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({15, 4}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        reqs = solve_3d_deformation_diagnostic(inv, [child], graph=graph)
+        assert reqs == [("child_sp", {2}, {3}, (0, 0, 1))]
+
+        # Contrast: without allow_transverse_slack on sp_span_1_4, Z cannot deform
+        # so the diagnostic LP is infeasible under rigid Z=0.
+        rigid_edges = (
+            ActiveEdge(
+                edge_id="sp_span_1_4",
+                src=1,
+                dst=4,
+                direction=(1, 0, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 4}),
+                associated_children=frozenset({"child_sp"}),
+                allow_transverse_slack=False,
+            ),
+            *inv.active_edges[1:],
+        )
+        inv_rigid = ClusterInventory(
+            node=root,
+            rooms=inv.rooms,
+            children=inv.children,
+            child_solutions=inv.child_solutions,
+            boundary_ports=inv.boundary_ports,
+            active_edges=rigid_edges,
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        assert solve_3d_deformation_diagnostic(inv_rigid, [child], graph=graph) == []

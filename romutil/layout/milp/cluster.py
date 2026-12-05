@@ -13,7 +13,11 @@ from typing import Any, Mapping, NoReturn, Sequence
 import pyomo.environ as pyo
 
 from romutil.layout.ir import LayoutGraph, NodeSolution, SolveTreeNode, TreeNodeType
-from romutil.layout.milp.clearance import ClearanceViolation, detect_cluster_collisions
+from romutil.layout.milp.clearance import (
+    ClearanceViolation,
+    _normalize_violation_pair,
+    detect_cluster_collisions,
+)
 from romutil.layout.milp.formulation import ClusterFormulation, formulate_cluster_model
 from romutil.layout.milp.inventory import (
     ActiveEdge,
@@ -32,6 +36,7 @@ from romutil.layout.milp.solver import (
     SolvedClusterExtraction,
     solve_and_extract,
 )
+from romutil.layout.milp.spatial_dag import ClusterPositionalDAG
 from romutil.types import LayoutOptions, LayoutSolverError, SolverStatus
 
 
@@ -652,9 +657,11 @@ def solve_cluster_with_cutting_planes(
     caps total transverse slack to ``4 * coord_unit`` via ``enforce_max_transverse_slack`` to
     prevent large-shear branch-and-bound thrashing, relaxing via
     ``clear_transverse_slack_upper_bound`` to unbounded Stage 1 before ever adding
-    ``horizontal_transverse_slack_lb`` or escalating to Stage 2; whenever a ``> 20``-entity
-    cluster escalates out of Stage 0 (into Stage 1 or directly into Stage 2), it also activates a
-    conditioned Stage-1/2 search objective (``search_weight=2000.0`` via
+    ``horizontal_transverse_slack_lb`` or escalating to Stage 2 (planar X/Y horizontal slack)
+    and Stage 3 (Z transverse slack, resetting planar-pruned cuts via ``reset_for_z_slack_unlock``);
+    whenever a ``> 20``-entity
+    cluster escalates out of Stage 0 (into Stage 1, Stage 2, or Stage 3), it also activates a
+    conditioned search objective (``search_weight=2000.0`` via
     ``activate_conditioned_shear_objective``) while preserving canonical ``w_transverse`` on
     ``model.obj`` for incumbent evaluation via ``_extract_objective_value`` and restoring
     ``model.obj`` in ``finally``. For medium clusters (``<= 50`` entities), intermediate CBC
@@ -736,14 +743,14 @@ def solve_cluster_with_cutting_planes(
     intermediate_timeouts = 0
 
     has_slack = isinstance(formulation, ClusterFormulation) and formulation.has_transverse_slack()
-    slack_stage = 0 if has_slack else 2
+    slack_stage = 0 if has_slack else 3
     stage1_shear_cap_active = False
     if has_slack:
         formulation.lock_transverse_slack()
 
     def _escalate_transverse_slack(*, proven_infeasible: bool = False) -> bool:
         nonlocal slack_stage, stage1_shear_cap_active
-        if not has_slack or slack_stage >= 2:
+        if not has_slack or slack_stage >= 3:
             return False
         if slack_stage == 0:
             if proven_infeasible:
@@ -755,21 +762,39 @@ def solve_cluster_with_cutting_planes(
                     stage1_shear_cap_active = formulation.enforce_max_transverse_slack(4 * coord_unit)
                     formulation.activate_conditioned_shear_objective()
                 return True
-            formulation.unlock_transverse_slack()
+            if formulation.unlock_horizontal_transverse_slack():
+                slack_stage = 2
+                if n_entities > 20:
+                    formulation.activate_conditioned_shear_objective()
+                return True
             slack_stage = 2
-            if n_entities > 20:
-                formulation.activate_conditioned_shear_objective()
-            return True
         if slack_stage == 1:
             if stage1_shear_cap_active:
                 formulation.clear_transverse_slack_upper_bound()
                 stage1_shear_cap_active = False
                 return True
-            if proven_infeasible:
-                formulation.enforce_min_transverse_slack(1, horizontal_only=True)
-            formulation.unlock_transverse_slack()
+            if formulation.unlock_horizontal_transverse_slack():
+                if proven_infeasible:
+                    formulation.enforce_min_transverse_slack(1, horizontal_only=True)
+                slack_stage = 2
+                return True
             slack_stage = 2
-            return True
+        if slack_stage == 2:
+            if formulation.unlock_z_transverse_slack():
+                if proven_infeasible:
+                    formulation.enforce_min_transverse_slack(1, z_only=True)
+                if stage1_shear_cap_active:
+                    formulation.clear_transverse_slack_upper_bound()
+                    stage1_shear_cap_active = False
+                if n_entities > 20 and not hasattr(formulation.model, "_conditioned_shear_obj"):
+                    formulation.activate_conditioned_shear_objective()
+                cb = getattr(formulation, "clearance_builder", None)
+                if cb is not None and hasattr(cb, "reset_for_z_slack_unlock"):
+                    cb.reset_for_z_slack_unlock()
+                slack_stage = 3
+                return True
+            slack_stage = 3
+            return False
         return False
 
     try:
@@ -972,10 +997,16 @@ def solve_cluster_with_cutting_planes(
                 )
                 cb = getattr(formulation, "clearance_builder", None)
                 raw_unsat = getattr(cb, "unsatisfiable_collisions", ())
-                if isinstance(raw_unsat, (list, tuple)) and any(
-                    getattr(v, "category", None) != "corridor_crossing"
-                    for v in raw_unsat
-                ):
+                phys_unsat = (
+                    [
+                        v
+                        for v in raw_unsat
+                        if getattr(v, "category", None) != "corridor_crossing"
+                    ]
+                    if isinstance(raw_unsat, (list, tuple))
+                    else []
+                )
+                if phys_unsat:
                     verified_incumbent = _select_verified_incumbent(
                         best_clean_extraction, best_physical_extraction
                     )
@@ -983,6 +1014,35 @@ def solve_cluster_with_cutting_planes(
                         extraction = verified_incumbent
                         phase = ClusterSolvePhase.DONE
                         break
+                    if (
+                        slack_stage < 3
+                        and isinstance(formulation, ClusterFormulation)
+                        and formulation.has_locked_z_transverse_slack()
+                    ):
+                        z_dag = ClusterPositionalDAG.from_formulation(
+                            formulation, allow_z_slack=True
+                        )
+                        inventory = formulation.inventory
+                        has_z_resolution = any(
+                            z_dag.filter_candidate_directions(
+                                pair[0], pair[1], cat, inventory
+                            )[0]
+                            for viol in phys_unsat
+                            for cat, _norm_key, pair in (_normalize_violation_pair(viol),)
+                        )
+                        if has_z_resolution:
+                            formulation.unlock_transverse_slack()
+                            if stage1_shear_cap_active:
+                                formulation.clear_transverse_slack_upper_bound()
+                                stage1_shear_cap_active = False
+                            if n_entities > 20 and not hasattr(
+                                formulation.model, "_conditioned_shear_obj"
+                            ):
+                                formulation.activate_conditioned_shear_objective()
+                            if cb is not None and hasattr(cb, "reset_for_z_slack_unlock"):
+                                cb.reset_for_z_slack_unlock()
+                            slack_stage = 3
+                            continue
                     _raise_collision_error(
                         formulation,
                         node.node_id,
@@ -1258,7 +1318,7 @@ def solve_cluster_with_cutting_planes(
             formulation.restore_base_objective()
             formulation.clear_transverse_slack_lower_bounds()
             formulation.clear_transverse_slack_upper_bound()
-            if slack_stage < 2:
+            if slack_stage < 3:
                 formulation.unlock_transverse_slack()
     return extraction
 
