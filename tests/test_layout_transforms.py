@@ -2209,6 +2209,58 @@ class TestTransformHelpersAndEdgeCases:
         assert {c.node_id for c in lca_res.children} == {"pole_holder", "s_direct_a", "s_direct_b"}
         assert lca_res.metadata.get("severed_bridge_edges") == ((10, 11),)
 
+    def test_direct_s_node_at_articulation_block_root_does_not_escape_block(self) -> None:
+        """Direct S-node under an articulation block root adopts split pieces at that block root."""
+        graph = _make_graph(
+            rooms=[0, 1, 2, 3, 10, 11, 20],
+            edges=[
+                (0, 1, Direction.north),
+                (1, 3, Direction.north),
+                (3, 2, Direction.north),
+                (1, 10, Direction.north),
+                (10, 11, Direction.east),
+                (11, 20, Direction.north),
+                (2, 20, Direction.south),
+            ],
+        )
+        s_child = SolveTreeNode(
+            node_id="s_child",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({10, 11, 20}),
+            children=(),
+            metadata={
+                "poles": (1, 2),
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 2)),
+            },
+        )
+        art_block_root = SolveTreeNode(
+            node_id="art_block_root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            children=(s_child,),
+            metadata={
+                "anchor_vnum": 1,
+                "cut_type": CutType.ARTICULATION_POINT,
+                "cut_contract": ArticulationPointCut(anchor_vnum=1),
+            },
+        )
+        outer_parent = SolveTreeNode(
+            node_id="outer_parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({0, 1}),
+            children=(art_block_root,),
+        )
+        tree = SolveTree(root=outer_parent, components=(outer_parent,), graph=graph)
+        transformed = TransverseSNodeSplitPass(graph).apply(tree)
+
+        outer_res = transformed.root
+        assert [c.node_id for c in outer_res.children] == ["art_block_root"]
+        assert "severed_bridge_edges" not in outer_res.metadata
+        art_res = outer_res.children[0]
+        assert {c.node_id for c in art_res.children} == {"s_child_a", "s_child_b"}
+        assert art_res.metadata.get("severed_bridge_edges") == ((10, 11),)
+
 
 class TestUnifiedHierarchicalPipeline:
     """Verify SolveTree.seed, decomposition passes, and unified pipeline tree construction."""

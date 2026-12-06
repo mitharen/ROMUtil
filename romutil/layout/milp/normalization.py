@@ -162,17 +162,10 @@ def normalize_cluster_solution(
     if active_edges:
         all_parent_and_port_coords = dict(norm_parent_coords)
         all_parent_and_port_coords.update(norm_port_coords)
-        for ae in active_edges:
-            if ae.edge_id.startswith("sp_"):
-                continue
+
+        def _iter_aligned_corridor_cells(ae: ActiveEdge) -> list[tuple[int, Coord3D]]:
             src_vnum = ae.src[1] if isinstance(ae.src, tuple) else ae.src
             dst_vnum = ae.dst[1] if isinstance(ae.dst, tuple) else ae.dst
-            is_boundary_edge = (
-                src_vnum in norm_port_coords or dst_vnum in norm_port_coords
-            )
-            if is_boundary_edge:
-                continue
-
             p1 = (
                 all_parent_and_port_coords.get(src_vnum)
                 if isinstance(ae.src, int)
@@ -184,31 +177,55 @@ def normalize_cluster_solution(
                 else all_room_coords.get(dst_vnum)
             )
             if p1 is None or p2 is None:
-                continue
+                return []
 
             dx, dy, dz = ae.direction
             dist = abs(p2.x - p1.x) + abs(p2.y - p1.y) + abs(p2.z - p1.z)
-            if dist > 1 and (
+            if dist <= 1 or not (
                 p2.x - p1.x == dist * dx
                 and p2.y - p1.y == dist * dy
                 and p2.z - p1.z == dist * dz
             ):
-                ext_src = getattr(ae, "src_extent", None)
-                ext_dst = getattr(ae, "dst_extent", None)
-                if not ext_src and room_extents and isinstance(src_vnum, int):
-                    ext_src = room_extents.get(src_vnum, (0, 0))
-                if not ext_dst and room_extents and isinstance(dst_vnum, int):
-                    ext_dst = room_extents.get(dst_vnum, (0, 0))
-                s_lo, s_hi = ext_src or (0, 0)
-                d_lo, d_hi = ext_dst or (0, 0)
-                if dx != 0 or dy != 0:
-                    pos_dir = (dx > 0) or (dy > 0)
-                    t_start = (s_hi + 1) if pos_dir else (s_lo + 1)
-                    t_stop = dist - (d_lo if pos_dir else d_hi)
-                else:
-                    t_start, t_stop = 1, dist
-                for t in range(t_start, t_stop):
-                    corr_pt = Coord3D(p1.x + t * dx, p1.y + t * dy, p1.z + t * dz)
+                return []
+
+            ext_src = getattr(ae, "src_extent", None)
+            ext_dst = getattr(ae, "dst_extent", None)
+            if not ext_src and room_extents and isinstance(src_vnum, int):
+                ext_src = room_extents.get(src_vnum, (0, 0))
+            if not ext_dst and room_extents and isinstance(dst_vnum, int):
+                ext_dst = room_extents.get(dst_vnum, (0, 0))
+            s_lo, s_hi = ext_src or (0, 0)
+            d_lo, d_hi = ext_dst or (0, 0)
+            if dx != 0 or dy != 0:
+                pos_dir = (dx > 0) or (dy > 0)
+                t_start = (s_hi + 1) if pos_dir else (s_lo + 1)
+                t_stop = dist - (d_lo if pos_dir else d_hi)
+            else:
+                t_start, t_stop = 1, dist
+            return [
+                (t, Coord3D(p1.x + t * dx, p1.y + t * dy, p1.z + t * dz))
+                for t in range(t_start, t_stop)
+            ]
+
+        boundary_corridor_cells: set[Coord3D] = set()
+        for ae in active_edges:
+            if ae.edge_id.startswith(("sp_", "wr_")):
+                continue
+            src_vnum = ae.src[1] if isinstance(ae.src, tuple) else ae.src
+            dst_vnum = ae.dst[1] if isinstance(ae.dst, tuple) else ae.dst
+            if (src_vnum in norm_port_coords) != (dst_vnum in norm_port_coords):
+                for _t, corr_pt in _iter_aligned_corridor_cells(ae):
+                    boundary_corridor_cells.add(corr_pt)
+
+        for ae in active_edges:
+            if ae.edge_id.startswith("sp_"):
+                continue
+            src_vnum = ae.src[1] if isinstance(ae.src, tuple) else ae.src
+            dst_vnum = ae.dst[1] if isinstance(ae.dst, tuple) else ae.dst
+            if src_vnum in norm_port_coords or dst_vnum in norm_port_coords:
+                continue
+            for t, corr_pt in _iter_aligned_corridor_cells(ae):
+                if corr_pt not in boundary_corridor_cells:
                     all_room_coords[f"corridor_{src_vnum}_{dst_vnum}_{t}"] = corr_pt
 
     # Collect sub-boxes per child

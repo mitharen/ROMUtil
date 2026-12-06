@@ -656,7 +656,7 @@ class TransverseSNodeSplitPass:
             owning_node: SolveTreeNode | None = None
             if p0 in node_subtree_rooms and p1 in node_subtree_rooms:
                 owning_node = node
-            else:
+            elif not is_block_root:
                 for i in range(len(ancestor_stack) - 1, -1, -1):
                     anc = ancestor_stack[i]
                     if anc.node_type == TreeNodeType.WORLD_ROOT:

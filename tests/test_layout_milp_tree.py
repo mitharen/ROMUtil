@@ -2126,6 +2126,71 @@ class TestDynamicBridgeRaySplit:
             cr = sb_sol.local_coordinates[r_vnum]
             assert not (cr.x > c1.x and cr.y == c1.y and cr.z == c1.z)
 
+    def test_resolve_severed_bridge_ray_blockage_defers_sub_boxes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Skips derive_child_sub_boxes when a port has no horizontal outward dirs and computes at most once per port."""
+        import romutil.layout.milp.tree as tree_module
+
+        call_count = 0
+        orig_derive = tree_module.derive_child_sub_boxes
+
+        def _spy_derive(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return orig_derive(*args, **kwargs)
+
+        monkeypatch.setattr(tree_module, "derive_child_sub_boxes", _spy_derive)
+
+        # Port 1 only has an outward UP neighbor (no horizontal outward directions)
+        g_vert = LayoutGraph(
+            rooms={v: _make_room(v) for v in (1, 2, 10)},
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.up, weight=1),
+                LayoutEdge(src=1, dst=2, direction=Direction.north, weight=1),
+            ),
+        )
+        vert_node = SolveTreeNode(
+            node_id="bridge_vert",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1, 2}),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(10, 1),
+                    direction=int(Direction.down),
+                    weight=1,
+                    anchor_vnum=1,
+                )
+            },
+        )
+        vert_sol = NodeSolution("bridge_vert", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 1, 0)})
+        assert _try_resolve_severed_bridge_ray_blockage(vert_node, vert_sol, {}, g_vert, None) is None
+        assert call_count == 0
+
+        # Port 1 has two unobstructed horizontal outward rays (East & South): derives sub_boxes once for port 1
+        g_horiz = LayoutGraph(
+            rooms={v: _make_room(v) for v in (1, 2, 10, 11)},
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.east, weight=1),
+                LayoutEdge(src=1, dst=11, direction=Direction.south, weight=1),
+                LayoutEdge(src=1, dst=2, direction=Direction.north, weight=1),
+            ),
+        )
+        horiz_node = SolveTreeNode(
+            node_id="bridge_horiz",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1, 2}),
+            metadata={
+                "cut_contract": BridgeCut(
+                    bridge_edge=(10, 1),
+                    direction=int(Direction.west),
+                    weight=1,
+                    anchor_vnum=1,
+                )
+            },
+        )
+        horiz_sol = NodeSolution("bridge_horiz", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 1, 0)})
+        assert _try_resolve_severed_bridge_ray_blockage(horiz_node, horiz_sol, {}, g_horiz, None) is None
+        assert call_count == 1
+
 
 class TestCrossComponentSeveredAnchoring:
     """Tests for cross-component severed-edge attachment and anchored WORLD_ROOT packing."""

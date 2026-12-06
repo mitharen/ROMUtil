@@ -475,6 +475,70 @@ def _count_axis_contradictions(
     return len(contradictions)
 
 
+def _pair_needs_parallel_scc(edges: Sequence[LayoutEdge]) -> bool:
+    """Return True if a multi-edge pair cannot be trivially satisfied as a direct inverse pair."""
+    if len(edges) < 2:
+        return False
+    if len(edges) == 2:
+        e1, e2 = edges
+        if e1.src == e2.dst and e1.dst == e2.src:
+            d1 = _safe_edge_displacement(e1)
+            d2 = _safe_edge_displacement(e2)
+            if (
+                d1 is not None
+                and d2 is not None
+                and (d1[0] + d2[0], d1[1] + d2[1], d1[2] + d2[2]) == (0, 0, 0)
+            ):
+                return False
+    return True
+
+
+def _find_divergent_one_way_hubs(
+    undirected_edge_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
+    bidir_degree: Mapping[int, int],
+) -> frozenset[int]:
+    """Identify one-way-only hub nodes fanning out to >= 3 distinct destinations."""
+    distinct_dsts: dict[int, set[int]] = collections.defaultdict(set)
+    for (u_pair, v_pair), edges in undirected_edge_map.items():
+        if _is_bidirectional_or_corridor(u_pair, v_pair, edges):
+            continue
+        for edge in edges:
+            distinct_dsts[edge.src].add(edge.dst)
+    return frozenset(
+        v
+        for v, dsts in distinct_dsts.items()
+        if bidir_degree.get(v, 0) == 0 and len(dsts) >= 3
+    )
+
+
+def _has_short_alternative_path(
+    g: nx.Graph,
+    u: int,
+    v: int,
+    max_hops: int = 9,
+) -> bool:
+    """Return True if an alternative path between u and v exists within max_hops without (u, v)."""
+    if u == v or max_hops <= 0 or u not in g or v not in g:
+        return False
+    visited: set[int] = {u}
+    frontier: set[int] = {u}
+    for _ in range(max_hops):
+        nxt: set[int] = set()
+        for curr in frontier:
+            for nbr in g.neighbors(curr):
+                if (curr == u and nbr == v) or (curr == v and nbr == u):
+                    continue
+                if nbr == v:
+                    return True
+                if nbr not in visited:
+                    visited.add(nbr)
+                    nxt.add(nbr)
+        if not nxt:
+            return False
+        frontier = nxt
+    return False
+
+
 def _select_best_chord_pair(
     candidate_pairs: Sequence[tuple[int, int]],
     undirected_edge_map: Mapping[tuple[int, int], Sequence[LayoutEdge]],
@@ -485,12 +549,29 @@ def _select_best_chord_pair(
     failing_axes: tuple[int, ...] = (),
     rooms: Mapping[int, Any] | None = None,
     active_edges: Sequence[LayoutEdge] | None = None,
+    cycle_len: int | None = None,
+    initial_fanout_hubs: frozenset[int] = frozenset(),
 ) -> tuple[int, int]:
     """Select the minimal-impact cycle chord to sever based on reciprocity, weight, contradictions, and orthogonality."""
 
     def chord_score(
         pair: tuple[int, int],
-    ) -> tuple[int, int, int, int, int, int, int, int, int, int, int, tuple[int, int]]:
+    ) -> tuple[
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        int,
+        tuple[int, int],
+    ]:
         u_node, v_node = pair
         edges = undirected_edge_map.get(pair, [])
         is_bidirectional = _is_bidirectional_or_corridor(u_node, v_node, edges)
@@ -501,7 +582,17 @@ def _select_best_chord_pair(
         )
         one_way_parallel_rank = 0 if (not is_bidirectional and max_parallel > 1) else 1
         non_ramp_1way_weight = 0 if is_bidirectional else min_weight
-        if failing_axes:
+        ramp_eligible = bool(failing_axes) and (
+            is_bidirectional
+            or cycle_len is None
+            or (
+                cycle_len <= 6
+                and len(edges) == 1
+                and edges[0].weight == 1
+                and max_parallel == 1
+            )
+        )
+        if ramp_eligible:
             is_ortho = bool(edges) and all(
                 (d := _safe_edge_displacement(e)) is not None
                 and all(d[ax] == 0 for ax in failing_axes)
@@ -528,9 +619,34 @@ def _select_best_chord_pair(
         b_sum = bidir_degree.get(u_node, 0) + bidir_degree.get(v_node, 0)
         deg_sum = int(g.degree(u_node)) + int(g.degree(v_node))
         max_deg = max(int(g.degree(u_node)), int(g.degree(v_node)))
+        if not is_bidirectional and cycle_len is not None and cycle_len >= 10:
+            fanout_rank = (
+                0 if any(e.src in initial_fanout_hubs for e in edges) else 1
+            )
+            long_range_rank = (
+                1 if _has_short_alternative_path(g, u_node, v_node, max_hops=9) else 0
+            )
+            return (
+                reciprocity_rank,
+                one_way_parallel_rank,
+                fanout_rank,
+                long_range_rank,
+                non_ramp_1way_weight,
+                on_axis_rank,
+                rem_contradictions,
+                min_weight,
+                parallel_rank,
+                -max_parallel,
+                -max_deg,
+                -b_sum,
+                -deg_sum,
+                pair,
+            )
         return (
             reciprocity_rank,
             one_way_parallel_rank,
+            1,
+            1,
             non_ramp_1way_weight,
             on_axis_rank,
             rem_contradictions,
@@ -693,6 +809,7 @@ def _sever_imbalanced_one_way_portals(
     severed_chords: list[LayoutEdge],
     *,
     virtual_rooms: frozenset[int] = frozenset(),
+    initial_fanout_hubs: frozenset[int] = frozenset(),
 ) -> None:
     """Sever non-corridor 1-way edges closing long axis-imbalanced cycles across X, Y, or Z."""
     while True:
@@ -709,11 +826,25 @@ def _sever_imbalanced_one_way_portals(
         for (u_pair, v_pair), edges in sorted(undirected_map.items()):
             g.add_edge(u_pair, v_pair, weight=min(max(1, e.weight) for e in edges))
 
-        best_score: tuple[int, int, int, int, tuple[int, int]] | None = None
+        bcc_of_pair: dict[tuple[int, int], int] = {}
+        bcc_graphs: list[nx.Graph] = []
+        for bcc in nx.biconnected_components(g):
+            if len(bcc) < 3:
+                continue
+            comp_idx = len(bcc_graphs)
+            sub = g.subgraph(sorted(bcc)).copy()
+            bcc_graphs.append(sub)
+            for u_e, v_e in sub.edges():
+                bcc_of_pair[(min(u_e, v_e), max(u_e, v_e))] = comp_idx
+
+        best_score: tuple[int, int, int, int, int, tuple[int, int]] | None = None
         best_edge: LayoutEdge | None = None
 
         for pair, edges in sorted(undirected_map.items()):
             if len(edges) != 1:
+                continue
+            b_idx = bcc_of_pair.get(pair)
+            if b_idx is None:
                 continue
             edge = edges[0]
             if (
@@ -730,18 +861,19 @@ def _sever_imbalanced_one_way_portals(
             if _is_collinear_deg2_rung(g, undirected_map, u, v):
                 continue
 
+            sub = bcc_graphs[b_idx]
             deg_u = int(g.degree(u))
             deg_v = int(g.degree(v))
-            edge_w = int(g[pair[0]][pair[1]]["weight"])
-            g.remove_edge(pair[0], pair[1])
+            edge_w = int(sub[pair[0]][pair[1]]["weight"])
+            sub.remove_edge(pair[0], pair[1])
             try:
-                if not nx.has_path(g, u, v):
+                if not nx.has_path(sub, u, v):
                     continue
-                path = nx.shortest_path(g, u, v, weight="weight")
+                path = nx.shortest_path(sub, u, v, weight="weight")
             finally:
-                g.add_edge(pair[0], pair[1], weight=edge_w)
+                sub.add_edge(pair[0], pair[1], weight=edge_w)
 
-            girth = sum(int(g[a][b]["weight"]) for a, b in zip(path, path[1:]))
+            girth = sum(int(sub[a][b]["weight"]) for a, b in zip(path, path[1:]))
             if girth < 10:
                 continue
 
@@ -771,7 +903,9 @@ def _sever_imbalanced_one_way_portals(
             if not imbalanced_axes:
                 continue
 
+            fanout_rank = 0 if edge.src in initial_fanout_hubs else 1
             score = (
+                fanout_rank,
                 0 if any(disp[ax] == 0 for ax in imbalanced_axes) else 1,
                 -max(
                     max(pos_w[ax], neg_w[ax]) - min(pos_w[ax], neg_w[ax])
@@ -851,9 +985,10 @@ class WarpSeverer:
 
         active_edges: list[LayoutEdge] = [e for e in graph.edges if not e.cut]
         severed_chords: list[LayoutEdge] = []
+        removed_ids: set[int] = set()
 
         # Check for non-Euclidean self-loops (1-cycles)
-        for edge in list(active_edges):
+        for edge in active_edges:
             if edge.src == edge.dst:
                 try:
                     disp = direction_to_displacement(edge.direction)
@@ -861,24 +996,26 @@ class WarpSeverer:
                 except ValueError:
                     satisfiable = False
                 if not satisfiable:
-                    severed_edge = replace(edge, cut=True)
-                    severed_chords.append(severed_edge)
-                    active_edges.remove(edge)
+                    severed_chords.append(replace(edge, cut=True))
+                    removed_ids.add(id(edge))
 
         # Check for non-Euclidean 2-cycles (antiparallel edges between same pair of rooms)
         pair_to_edges: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(list)
         for edge in active_edges:
-            pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
-            pair_to_edges[pair].append(edge)
+            if id(edge) not in removed_ids:
+                pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
+                pair_to_edges[pair].append(edge)
 
         for pair, pair_edges in sorted(pair_to_edges.items()):
             if len(pair_edges) < 2:
                 continue
             for i in range(len(pair_edges)):
+                e1 = pair_edges[i]
+                if id(e1) in removed_ids:
+                    continue
                 for j in range(i + 1, len(pair_edges)):
-                    e1 = pair_edges[i]
                     e2 = pair_edges[j]
-                    if e1 not in active_edges or e2 not in active_edges:
+                    if id(e1) in removed_ids or id(e2) in removed_ids:
                         continue
                     try:
                         d1 = direction_to_displacement(e1.direction)
@@ -888,87 +1025,231 @@ class WarpSeverer:
                     if e1.src == e2.dst and e1.dst == e2.src:
                         if not is_euclidean_satisfiable([d1, d2]):
                             edge_to_cut = e2 if e2.weight <= e1.weight else e1
-                            severed_edge = replace(edge_to_cut, cut=True)
-                            severed_chords.append(severed_edge)
-                            active_edges.remove(edge_to_cut)
+                            severed_chords.append(replace(edge_to_cut, cut=True))
+                            removed_ids.add(id(edge_to_cut))
 
-        while True:
-            # Construct undirected view of remaining active edges
-            g = nx.Graph()
-            for vnum in graph.rooms:
-                g.add_node(vnum)
+        if removed_ids:
+            active_edges = [e for e in active_edges if id(e) not in removed_ids]
+            removed_ids.clear()
 
-            undirected_edge_map: dict[tuple[int, int], list[LayoutEdge]] = (
-                collections.defaultdict(list)
-            )
-            for edge in active_edges:
+        # Construct incremental undirected view and degree inventories
+        g = nx.Graph()
+        g.add_nodes_from(sorted(graph.rooms))
+        undirected_edge_map: dict[tuple[int, int], list[LayoutEdge]] = (
+            collections.defaultdict(list)
+        )
+        incoming_counts: dict[tuple[int, int], int] = collections.defaultdict(int)
+        for edge in active_edges:
+            if edge.dst in graph.rooms:
+                incoming_counts[(edge.dst, edge.direction)] += 1
+            if edge.src != edge.dst:
+                pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
+                undirected_edge_map[pair].append(edge)
+
+        bidir_degree: dict[int, int] = collections.defaultdict(int)
+        for pair, edges in sorted(undirected_edge_map.items()):
+            u_pair, v_pair = pair
+            g.add_edge(u_pair, v_pair)
+            if _is_bidirectional_or_corridor(u_pair, v_pair, edges):
+                bidir_degree[u_pair] += 1
+                bidir_degree[v_pair] += 1
+
+        initial_fanout_hubs = _find_divergent_one_way_hubs(
+            undirected_edge_map, bidir_degree
+        )
+
+        def _remove_edges(edges_to_remove: Sequence[LayoutEdge]) -> None:
+            touched_pairs: set[tuple[int, int]] = set()
+            remove_batch: set[int] = set()
+            for edge in edges_to_remove:
+                eid = id(edge)
+                if eid in removed_ids:
+                    continue
+                removed_ids.add(eid)
+                remove_batch.add(eid)
+                if edge.dst in graph.rooms:
+                    incoming_counts[(edge.dst, edge.direction)] -= 1
                 if edge.src != edge.dst:
-                    g.add_edge(edge.src, edge.dst)
-                    pair = (min(edge.src, edge.dst), max(edge.src, edge.dst))
-                    undirected_edge_map[pair].append(edge)
+                    touched_pairs.add((min(edge.src, edge.dst), max(edge.src, edge.dst)))
+            for touched_pair in touched_pairs:
+                old_edges = undirected_edge_map[touched_pair]
+                was_bidir = _is_bidirectional_or_corridor(
+                    touched_pair[0], touched_pair[1], old_edges
+                )
+                remaining = [e for e in old_edges if id(e) not in remove_batch]
+                if not remaining:
+                    del undirected_edge_map[touched_pair]
+                    if g.has_edge(touched_pair[0], touched_pair[1]):
+                        g.remove_edge(touched_pair[0], touched_pair[1])
+                    if was_bidir:
+                        bidir_degree[touched_pair[0]] -= 1
+                        bidir_degree[touched_pair[1]] -= 1
+                else:
+                    undirected_edge_map[touched_pair] = remaining
+                    if was_bidir and not _is_bidirectional_or_corridor(
+                        touched_pair[0], touched_pair[1], remaining
+                    ):
+                        bidir_degree[touched_pair[0]] -= 1
+                        bidir_degree[touched_pair[1]] -= 1
 
-            # Count active incoming edges by destination and direction to identify
-            # parallel-convergent exits (e.g. multiple distinct rooms entering the same
-            # pit sink or transit room along the same cardinal direction).
-            incoming_counts: dict[tuple[int, int], int] = collections.defaultdict(int)
-            for e in active_edges:
-                if e.dst in graph.rooms:
-                    incoming_counts[(e.dst, e.direction)] += 1
+        # Resolve 2-node parallel multi-edge axis contradictions up front
+        for pair in sorted(list(undirected_edge_map)):
+            if pair[0] not in graph.rooms or pair[1] not in graph.rooms:
+                continue
+            while pair in undirected_edge_map and _pair_needs_parallel_scc(
+                undirected_edge_map[pair]
+            ):
+                pair_rooms = {
+                    pair[0]: graph.rooms[pair[0]],
+                    pair[1]: graph.rooms[pair[1]],
+                }
+                pair_scc = _find_global_axis_warp_cycle_with_axis(
+                    pair_rooms, undirected_edge_map[pair]
+                )
+                if pair_scc is None:
+                    break
+                scc_cycle, _scc_axis = pair_scc
+                edge_to_cut = min(
+                    scc_cycle,
+                    key=lambda e: (
+                        1 if _is_corridor_edge(e) else 0,
+                        e.weight,
+                        -e.src,
+                        -e.dst,
+                        -int(e.direction),
+                    ),
+                )
+                severed_chords.append(replace(edge_to_cut, cut=True))
+                _remove_edges([edge_to_cut])
 
-            # Calculate node degree in reciprocal physical street network
-            bidir_degree: dict[int, int] = collections.defaultdict(int)
-            for pair, edges in undirected_edge_map.items():
-                u_pair, v_pair = pair
-                if _is_bidirectional_or_corridor(u_pair, v_pair, edges):
-                    bidir_degree[u_pair] += 1
-                    bidir_degree[v_pair] += 1
+        # Resolve cycle-basis and per-axis Tarjan SCC contradictions independently per BCC
+        initial_bccs = sorted(
+            (frozenset(b) for b in nx.biconnected_components(g) if len(b) >= 3),
+            key=lambda b: (-len(b), min(b)),
+        )
+        for init_bcc in initial_bccs:
+            stack: list[frozenset[int]] = [init_bcc]
+            while stack:
+                nodes = stack.pop()
+                if len(nodes) < 3:
+                    continue
+                sub_g = nx.Graph()
+                sub_g.add_nodes_from(sorted(nodes))
+                sub_edges_list: list[LayoutEdge] = []
+                for u in sorted(nodes):
+                    for v in sorted(g.neighbors(u)):
+                        if v in nodes and u < v:
+                            sub_g.add_edge(u, v)
+                            sub_edges_list.extend(undirected_edge_map[(u, v)])
 
-            cycles = _extract_canonical_cycle_basis(g)
-            found_warp = False
-            if cycles:
-                # Deterministic ordering of cycles by length and vertex IDs
-                cycles.sort(key=lambda c: (len(c), sorted(c)))
+                sub_bccs = sorted(
+                    (frozenset(b) for b in nx.biconnected_components(sub_g) if len(b) >= 3),
+                    key=lambda b: (-len(b), min(b)),
+                )
+                if len(sub_bccs) != 1 or sub_bccs[0] != nodes:
+                    for bcc in reversed(sub_bccs):
+                        stack.append(bcc)
+                    continue
 
-                for cycle in cycles:
-                    p = len(cycle)
-                    cycle_vectors: list[tuple[int, int, int]] = []
-                    cycle_steps_valid = True
+                sub_rooms = {v: graph.rooms[v] for v in nodes if v in graph.rooms}
+                cycles = nx.cycle_basis(sub_g, root=min(nodes))
+                found_warp = False
+                if cycles:
+                    cycles.sort(key=lambda c: (len(c), sorted(c)))
+                    for cycle in cycles:
+                        p = len(cycle)
+                        cycle_vectors: list[tuple[int, int, int]] = []
+                        cycle_steps_valid = True
 
-                    for i in range(p):
-                        u = cycle[i]
-                        v = cycle[(i + 1) % p]
-                        pair = (min(u, v), max(u, v))
-                        edges_between = undirected_edge_map[pair]
+                        for i in range(p):
+                            u = cycle[i]
+                            v = cycle[(i + 1) % p]
+                            pair = (min(u, v), max(u, v))
+                            edges_between = undirected_edge_map[pair]
 
-                        fwd_edges = [e for e in edges_between if e.src == u and e.dst == v]
-                        edge = fwd_edges[0] if fwd_edges else edges_between[0]
-                        reverse = not bool(fwd_edges)
+                            fwd_edges = [
+                                e for e in edges_between if e.src == u and e.dst == v
+                            ]
+                            edge = fwd_edges[0] if fwd_edges else edges_between[0]
+                            reverse = not bool(fwd_edges)
 
-                        try:
-                            vec = direction_to_displacement(edge.direction)
-                            if reverse:
-                                vec = (-vec[0], -vec[1], -vec[2])
-                        except ValueError:
-                            cycle_steps_valid = False
-                            break
-                        cycle_vectors.append(vec)
+                            try:
+                                vec = direction_to_displacement(edge.direction)
+                                if reverse:
+                                    vec = (-vec[0], -vec[1], -vec[2])
+                            except ValueError:
+                                cycle_steps_valid = False
+                                break
+                            cycle_vectors.append(vec)
 
-                    if not cycle_steps_valid:
-                        continue
+                        if not cycle_steps_valid:
+                            continue
 
-                    if not is_euclidean_satisfiable(cycle_vectors):
-                        found_warp = True
-                        failing_axes = _find_failing_axes(cycle_vectors)
-
-                        # Select minimal chord in the cycle to sever
-                        candidate_pairs = [
-                            (
-                                min(cycle[i], cycle[(i + 1) % p]),
-                                max(cycle[i], cycle[(i + 1) % p]),
+                        if not is_euclidean_satisfiable(cycle_vectors):
+                            found_warp = True
+                            failing_axes = _find_failing_axes(cycle_vectors)
+                            candidate_pairs = [
+                                (
+                                    min(cycle[i], cycle[(i + 1) % p]),
+                                    max(cycle[i], cycle[(i + 1) % p]),
+                                )
+                                for i in range(p)
+                            ]
+                            best_pair = _select_best_chord_pair(
+                                candidate_pairs,
+                                undirected_edge_map,
+                                incoming_counts,
+                                bidir_degree,
+                                g,
+                                failing_axes=failing_axes,
+                                rooms=sub_rooms,
+                                active_edges=sub_edges_list,
+                                cycle_len=len(cycle),
+                                initial_fanout_hubs=initial_fanout_hubs,
                             )
-                            for i in range(p)
-                        ]
+                            edges_to_sever = list(undirected_edge_map[best_pair])
+                            _sever_chord_pair(
+                                best_pair=best_pair,
+                                edges_to_sever=edges_to_sever,
+                                failing_axes=failing_axes,
+                                virtual_rooms=graph.virtual_rooms,
+                                severed_chords=severed_chords,
+                                active_edges=list(edges_to_sever),
+                                cycle_len=len(cycle),
+                                incoming_counts=incoming_counts,
+                            )
+                            _remove_edges(edges_to_sever)
+                            stack.append(nodes)
+                            break
 
+                if not found_warp:
+                    scc_result = _find_global_axis_warp_cycle_with_axis(
+                        sub_rooms, sub_edges_list
+                    )
+                    if scc_result is None:
+                        continue
+                    scc_cycle, scc_axis = scc_result
+                    candidate_pairs = [
+                        (min(e.src, e.dst), max(e.src, e.dst)) for e in scc_cycle
+                    ]
+                    if len(set(candidate_pairs)) == 1:
+                        edge_to_cut = min(
+                            scc_cycle,
+                            key=lambda e: (
+                                1 if _is_corridor_edge(e) else 0,
+                                e.weight,
+                                -e.src,
+                                -e.dst,
+                                -int(e.direction),
+                            ),
+                        )
+                        severed_chords.append(replace(edge_to_cut, cut=True))
+                        _remove_edges([edge_to_cut])
+                    else:
+                        scc_vectors = _extract_directed_cycle_vectors(
+                            scc_cycle, scc_axis
+                        )
+                        failing_axes = _find_failing_axes(scc_vectors)
                         best_pair = _select_best_chord_pair(
                             candidate_pairs,
                             undirected_edge_map,
@@ -976,76 +1257,34 @@ class WarpSeverer:
                             bidir_degree,
                             g,
                             failing_axes=failing_axes,
-                            rooms=graph.rooms,
-                            active_edges=active_edges,
+                            rooms=sub_rooms,
+                            active_edges=sub_edges_list,
+                            cycle_len=len(scc_cycle),
+                            initial_fanout_hubs=initial_fanout_hubs,
                         )
+                        edges_to_sever = list(undirected_edge_map[best_pair])
                         _sever_chord_pair(
                             best_pair=best_pair,
-                            edges_to_sever=list(undirected_edge_map[best_pair]),
+                            edges_to_sever=edges_to_sever,
                             failing_axes=failing_axes,
                             virtual_rooms=graph.virtual_rooms,
                             severed_chords=severed_chords,
-                            active_edges=active_edges,
-                            cycle_len=len(cycle),
+                            active_edges=list(edges_to_sever),
+                            cycle_len=len(scc_cycle),
                             incoming_counts=incoming_counts,
                         )
+                        _remove_edges(edges_to_sever)
+                    stack.append(nodes)
 
-                        # Recompute cycle basis with the severed chord removed
-                        break
-
-            if not found_warp:
-                scc_result = _find_global_axis_warp_cycle_with_axis(
-                    graph.rooms, active_edges
-                )
-                if scc_result is None:
-                    break
-                scc_cycle, scc_axis = scc_result
-                candidate_pairs = [
-                    (min(e.src, e.dst), max(e.src, e.dst)) for e in scc_cycle
-                ]
-                unique_pairs = set(candidate_pairs)
-                if len(unique_pairs) == 1:
-                    edge_to_cut = min(
-                        scc_cycle,
-                        key=lambda e: (
-                            1 if _is_corridor_edge(e) else 0,
-                            e.weight,
-                            -e.src,
-                            -e.dst,
-                            -int(e.direction),
-                        ),
-                    )
-                    severed_chords.append(replace(edge_to_cut, cut=True))
-                    active_edges.remove(edge_to_cut)
-                else:
-                    scc_vectors = _extract_directed_cycle_vectors(scc_cycle, scc_axis)
-                    failing_axes = _find_failing_axes(scc_vectors)
-                    best_pair = _select_best_chord_pair(
-                        candidate_pairs,
-                        undirected_edge_map,
-                        incoming_counts,
-                        bidir_degree,
-                        g,
-                        failing_axes=failing_axes,
-                        rooms=graph.rooms,
-                        active_edges=active_edges,
-                    )
-                    _sever_chord_pair(
-                        best_pair=best_pair,
-                        edges_to_sever=list(undirected_edge_map[best_pair]),
-                        failing_axes=failing_axes,
-                        virtual_rooms=graph.virtual_rooms,
-                        severed_chords=severed_chords,
-                        active_edges=active_edges,
-                        cycle_len=len(scc_cycle),
-                        incoming_counts=incoming_counts,
-                    )
+        if removed_ids:
+            active_edges = [e for e in active_edges if id(e) not in removed_ids]
 
         _sever_imbalanced_one_way_portals(
             graph.rooms,
             active_edges,
             severed_chords,
             virtual_rooms=graph.virtual_rooms,
+            initial_fanout_hubs=initial_fanout_hubs,
         )
 
         active_edges = _deduplicate_same_ray_entrances(

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Collection, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
+import weakref
 
 from romutil.layout.geometry import BoundingBox3D, decompose_into_orthogonal_sub_boxes
 from romutil.layout.ir import (
@@ -28,6 +29,22 @@ from romutil.models import compute_room_footprints, scale_to_extent
 from romutil.types import Coord3D, LayoutOptions
 
 EndpointRef = int | tuple[str, int]
+
+_ExtendedFootprintCacheEntry = tuple[
+    weakref.ref[LayoutGraph],
+    dict[
+        frozenset[tuple[Any, int]] | None,
+        tuple[int, dict[int, int], dict[int, tuple[int, int]]],
+    ],
+]
+_EXTENDED_FOOTPRINT_CACHE: dict[int, _ExtendedFootprintCacheEntry] = {}
+
+_GraphEdgeLookup = tuple[
+    dict[tuple[int, int, tuple[int, int, int]], LayoutEdge],
+    dict[tuple[int, int], LayoutEdge],
+    dict[frozenset[int], LayoutEdge],
+]
+_GRAPH_EDGE_LOOKUP_CACHE: dict[int, tuple[weakref.ref[LayoutGraph], _GraphEdgeLookup]] = {}
 
 
 @dataclass(frozen=True)
@@ -357,6 +374,45 @@ def _expand_room_cells(
     }
 
 
+def _boxes_overlap(a: BoundingBox3D, b: BoundingBox3D) -> bool:
+    """Return True if two inclusive axis-aligned 3D boxes intersect."""
+    return (
+        a.min_x <= b.max_x
+        and b.min_x <= a.max_x
+        and a.min_y <= b.max_y
+        and b.min_y <= a.max_y
+        and a.min_z <= b.max_z
+        and b.min_z <= a.max_z
+    )
+
+
+def _subtract_box(box: BoundingBox3D, hole: BoundingBox3D) -> list[BoundingBox3D]:
+    """Return disjoint axis-aligned boxes partitioning ``box \\ hole``."""
+    if not _boxes_overlap(box, hole):
+        return [box]
+    ix0 = max(box.min_x, hole.min_x)
+    ix1 = min(box.max_x, hole.max_x)
+    iy0 = max(box.min_y, hole.min_y)
+    iy1 = min(box.max_y, hole.max_y)
+    iz0 = max(box.min_z, hole.min_z)
+    iz1 = min(box.max_z, hole.max_z)
+
+    out: list[BoundingBox3D] = []
+    if box.min_x < ix0:
+        out.append(BoundingBox3D(box.min_x, ix0 - 1, box.min_y, box.max_y, box.min_z, box.max_z))
+    if ix1 < box.max_x:
+        out.append(BoundingBox3D(ix1 + 1, box.max_x, box.min_y, box.max_y, box.min_z, box.max_z))
+    if box.min_y < iy0:
+        out.append(BoundingBox3D(ix0, ix1, box.min_y, iy0 - 1, box.min_z, box.max_z))
+    if iy1 < box.max_y:
+        out.append(BoundingBox3D(ix0, ix1, iy1 + 1, box.max_y, box.min_z, box.max_z))
+    if box.min_z < iz0:
+        out.append(BoundingBox3D(ix0, ix1, iy0, iy1, box.min_z, iz0 - 1))
+    if iz1 < box.max_z:
+        out.append(BoundingBox3D(ix0, ix1, iy0, iy1, iz1 + 1, box.max_z))
+    return out
+
+
 def derive_child_sub_boxes(
     child: SolveTreeNode,
     child_solution: NodeSolution,
@@ -381,44 +437,63 @@ def derive_child_sub_boxes(
         boundary_ports = frozenset(get_child_boundary_ports(child))
     extents = room_extents or {}
 
-    boundary_port_coords: set[Coord3D] = set()
+    port_footprints: list[tuple[Coord3D, tuple[int, int]]] = []
+    seen_port_footprints: set[tuple[Coord3D, tuple[int, int]]] = set()
+
+    def _add_port_footprint(coord: Coord3D, ext: tuple[int, int]) -> None:
+        key = (coord, ext)
+        if key not in seen_port_footprints:
+            seen_port_footprints.add(key)
+            port_footprints.append(key)
+
     for u, coord in child_solution.local_coordinates.items():
         if u in boundary_ports:
-            boundary_port_coords.update(_expand_room_cells(coord, extents.get(u, (0, 0))))
+            _add_port_footprint(coord, extents.get(u, (0, 0)))
     if hasattr(child_solution, "port_coordinates"):
         for u, coord in child_solution.port_coordinates.items():
             if u in boundary_ports:
-                boundary_port_coords.update(_expand_room_cells(coord, extents.get(u, (0, 0))))
+                _add_port_footprint(coord, extents.get(u, (0, 0)))
     if "all_room_coordinates" in child_solution.metadata:
         all_rooms = child_solution.metadata["all_room_coordinates"]
         for u in boundary_ports:
             if u in all_rooms:
-                boundary_port_coords.update(_expand_room_cells(all_rooms[u], extents.get(u, (0, 0))))
+                _add_port_footprint(all_rooms[u], extents.get(u, (0, 0)))
 
     # If the child solution has pre-computed sub-boxes (e.g. from normalization or explicit test fixture)
     if child_solution.sub_boxes:
-        has_boundary_overlap = any(
-            Coord3D(x, y, z) in boundary_port_coords
+        boundary_port_boxes = [
+            BoundingBox3D(
+                coord.x - lo,
+                coord.x + hi,
+                coord.y - lo,
+                coord.y + hi,
+                coord.z,
+                coord.z,
+            )
+            for coord, (lo, hi) in port_footprints
+            if -lo <= hi
+        ]
+        if not boundary_port_boxes or not any(
+            _boxes_overlap(sbox, hole)
             for sbox in child_solution.sub_boxes
-            for x in range(sbox.min_x, sbox.max_x + 1)
-            for y in range(sbox.min_y, sbox.max_y + 1)
-            for z in range(sbox.min_z, sbox.max_z + 1)
-        )
-        if not has_boundary_overlap:
+            for hole in boundary_port_boxes
+        ):
             return child_solution.sub_boxes
 
-        # If any sub-box overlaps boundary ports, carve out the boundary port cells and re-decompose
-        interior_cells: set[Coord3D] = {
-            Coord3D(x, y, z)
-            for sbox in child_solution.sub_boxes
-            for x in range(sbox.min_x, sbox.max_x + 1)
-            for y in range(sbox.min_y, sbox.max_y + 1)
-            for z in range(sbox.min_z, sbox.max_z + 1)
-            if Coord3D(x, y, z) not in boundary_port_coords
-        }
-        if not interior_cells:
-            return ()
-        return decompose_into_orthogonal_sub_boxes(interior_cells)
+        # Carve boundary port footprints geometrically without voxel enumeration
+        remaining = list(child_solution.sub_boxes)
+        for hole in boundary_port_boxes:
+            next_remaining: list[BoundingBox3D] = []
+            for sbox in remaining:
+                next_remaining.extend(_subtract_box(sbox, hole))
+            remaining = next_remaining
+            if not remaining:
+                return ()
+        return tuple(remaining)
+
+    boundary_port_coords: set[Coord3D] = set()
+    for coord, ext in port_footprints:
+        boundary_port_coords.update(_expand_room_cells(coord, ext))
 
     # For leaf children without pre-computed sub-boxes
     if not child.children:
@@ -677,12 +752,29 @@ class SplitPairHandler:
         gateway_anchors: dict[str, set[int]] = {c.node_id: set() for c in self.children}
         aligned_children: set[str] = set()
         seen_split_corridors: set[frozenset[EndpointRef]] = set()
+        other_split_children: list[
+            tuple[SolveTreeNode, Mapping[int, Coord3D], set[int]]
+        ] = [
+            (
+                other,
+                get_all_child_coordinates(self.child_solutions[other.node_id])
+                if other.node_id in self.child_solutions
+                else {},
+                get_child_boundary_ports(other),
+            )
+            for other in self.children
+            if (
+                other.cut_type == CutType.SPLIT_PAIR
+                or isinstance(other.cut_contract, SplitPairCut)
+                or other.metadata.get("cut_type") in (CutType.SPLIT_PAIR, "split_pair")
+            )
+        ]
 
         for (p0, p1), split_children in split_children_by_poles.items():
             for sc in split_children:
                 c_coords = get_all_child_coordinates(self.child_solutions[sc.node_id])
                 for edge in self.graph.edges:
-                    if edge.cut:
+                    if edge.cut or (edge.src not in c_coords and edge.dst not in c_coords):
                         continue
                     if {edge.src, edge.dst} == {p0, p1}:
                         continue
@@ -734,30 +826,18 @@ class SplitPairHandler:
                             aligned_children.add(sc.node_id)
                     else:
                         # Inter-child edge to split-pair boundary ports
-                        for other in self.children:
+                        for other, other_coords, other_ports in other_split_children:
                             if other.node_id == sc.node_id:
-                                continue
-                            if not (
-                                other.cut_type == CutType.SPLIT_PAIR
-                                or isinstance(other.cut_contract, SplitPairCut)
-                                or other.metadata.get("cut_type") in (CutType.SPLIT_PAIR, "split_pair")
-                            ):
                                 continue
                             if frozenset({other.node_id, sc.node_id}) in equated_children:
                                 continue
                             if edge.src == edge.dst:
                                 continue
-                            other_coords = (
-                                get_all_child_coordinates(self.child_solutions[other.node_id])
-                                if other.node_id in self.child_solutions
-                                else {}
-                            )
                             if (edge.src in c_coords and edge.dst in c_coords) or (
                                 edge.src in other_coords and edge.dst in other_coords
                             ):
                                 continue
 
-                            other_ports = get_child_boundary_ports(other)
                             if (
                                 edge.src in other_ports
                                 and edge.dst in c_coords
@@ -1648,6 +1728,28 @@ def _collect_extended_footprints(
 ) -> tuple[int, dict[int, int], dict[int, tuple[int, int]]]:
     """Compute world-coherent footprints including compacted corridor intermediate rooms."""
     terrain_scales = options.terrain_scales if options is not None else None
+    scales_key: frozenset[tuple[Any, int]] | None = (
+        frozenset((k, int(v)) for k, v in terrain_scales.items())
+        if terrain_scales is not None
+        else None
+    )
+
+    graph_id = id(graph)
+    cache_bucket: (
+        dict[
+            frozenset[tuple[Any, int]] | None,
+            tuple[int, dict[int, int], dict[int, tuple[int, int]]],
+        ]
+        | None
+    ) = None
+    entry = _EXTENDED_FOOTPRINT_CACHE.get(graph_id)
+    if entry is not None and entry[0]() is graph:
+        cache_bucket = entry[1]
+        cached = cache_bucket.get(scales_key)
+        if cached is not None:
+            coord_unit, cached_scales, cached_extents = cached
+            return coord_unit, dict(cached_scales), dict(cached_extents)
+
     corridor_scales: dict[int, int] = {}
     for edge in graph.edges:
         corr = edge.metadata.get("corridor") if edge.metadata else None
@@ -1671,16 +1773,31 @@ def _collect_extended_footprints(
     for vnum, scale in corridor_scales.items():
         room_scales.setdefault(vnum, scale)
         room_extents.setdefault(vnum, scale_to_extent(scale, coord_unit))
+
+    if cache_bucket is None:
+        try:
+            def _evict_footprint(ref: weakref.ref[LayoutGraph], gid: int = graph_id) -> None:
+                cur = _EXTENDED_FOOTPRINT_CACHE.get(gid)
+                if cur is not None and cur[0] is ref:
+                    _EXTENDED_FOOTPRINT_CACHE.pop(gid, None)
+
+            graph_ref = weakref.ref(graph, _evict_footprint)
+            cache_bucket = {}
+            _EXTENDED_FOOTPRINT_CACHE[graph_id] = (graph_ref, cache_bucket)
+        except TypeError:
+            cache_bucket = None
+
+    if cache_bucket is not None:
+        cache_bucket[scales_key] = (coord_unit, dict(room_scales), dict(room_extents))
     return coord_unit, room_scales, room_extents
 
 
-def _finalize_active_edges(
-    active_edges: Sequence[ActiveEdge],
-    graph: LayoutGraph,
-    room_extents: Mapping[int, tuple[int, int]],
-) -> tuple[ActiveEdge, ...]:
-    """Populate endpoint footprints, corridor transverse extents, and terrain-scaled min lengths."""
-    from dataclasses import replace
+def _get_graph_edge_lookup(graph: LayoutGraph) -> _GraphEdgeLookup:
+    """Build or retrieve cached (exact_map, dir_map, undir_map) lookups for a LayoutGraph."""
+    graph_id = id(graph)
+    entry = _GRAPH_EDGE_LOOKUP_CACHE.get(graph_id)
+    if entry is not None and entry[0]() is graph:
+        return entry[1]
 
     exact_map: dict[tuple[int, int, tuple[int, int, int]], LayoutEdge] = {}
     dir_map: dict[tuple[int, int], LayoutEdge] = {}
@@ -1695,6 +1812,33 @@ def _finalize_active_edges(
         exact_map.setdefault((edge.src, edge.dst, disp), edge)
         dir_map.setdefault((edge.src, edge.dst), edge)
         undir_map.setdefault(frozenset({edge.src, edge.dst}), edge)
+
+    lookup: _GraphEdgeLookup = (exact_map, dir_map, undir_map)
+    try:
+        def _evict_lookup(ref: weakref.ref[LayoutGraph], gid: int = graph_id) -> None:
+            cur = _GRAPH_EDGE_LOOKUP_CACHE.get(gid)
+            if cur is not None and cur[0] is ref:
+                _GRAPH_EDGE_LOOKUP_CACHE.pop(gid, None)
+
+        graph_ref = weakref.ref(graph, _evict_lookup)
+        _GRAPH_EDGE_LOOKUP_CACHE[graph_id] = (graph_ref, lookup)
+    except TypeError:
+        pass
+    return lookup
+
+
+def _finalize_active_edges(
+    active_edges: Sequence[ActiveEdge],
+    graph: LayoutGraph,
+    room_extents: Mapping[int, tuple[int, int]],
+) -> tuple[ActiveEdge, ...]:
+    """Populate endpoint footprints, corridor transverse extents, and terrain-scaled min lengths."""
+    from dataclasses import replace
+
+    if not active_edges:
+        return ()
+
+    exact_map, dir_map, undir_map = _get_graph_edge_lookup(graph)
 
     finalized: list[ActiveEdge] = []
     for ae in active_edges:

@@ -706,28 +706,23 @@ def _try_resolve_severed_bridge_ray_blockage(
 
     _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
     node_boundary_ports = frozenset(get_child_boundary_ports(node))
+    need_sub_boxes = isinstance(contract, BridgeCut) and contract.anchor_vnum is not None
     blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = []
     for port in sorted(candidate_ports):
         origin = get_child_coordinate(node_sol, port)
         if origin is None:
             continue
-        sub_boxes = (
-            derive_child_sub_boxes(
-                node,
-                node_sol,
-                boundary_ports=node_boundary_ports | {port},
-                room_extents=room_extents,
-            )
-            if isinstance(contract, BridgeCut) and contract.anchor_vnum is not None
-            else ()
-        )
+        outward_dirs = [
+            (d, nbrs)
+            for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+            if (nbrs := _collect_outward_neighbors_in_direction(port, d, subtree_rooms, graph))
+        ]
+        if not outward_dirs:
+            continue
+
+        sub_boxes: tuple[BoundingBox3D, ...] | None = None
         p_lo, p_hi = room_extents.get(port, (0, 0))
-        for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
-            outward_nbrs = _collect_outward_neighbors_in_direction(
-                port, d, subtree_rooms, graph
-            )
-            if not outward_nbrs:
-                continue
+        for d, outward_nbrs in outward_dirs:
             max_nbr_lo = max(room_extents.get(nbr, (0, 0))[0] for nbr in outward_nbrs)
             max_nbr_hi = max(room_extents.get(nbr, (0, 0))[1] for nbr in outward_nbrs)
             eff_ext = (max(p_lo, max_nbr_lo), max(p_hi, max_nbr_hi))
@@ -740,15 +735,24 @@ def _try_resolve_severed_bridge_ray_blockage(
                 direction=d,
                 graph=graph,
                 room_extents=room_extents,
-            ) or any(
-                _ray_hits_box_with_extent(
-                    origin,
-                    eff_ext,
-                    d,
-                    (sb.min_x, sb.max_x, sb.min_y, sb.max_y, sb.min_z, sb.max_z),
-                )
-                for sb in sub_boxes
             )
+            if not blocked and need_sub_boxes:
+                if sub_boxes is None:
+                    sub_boxes = derive_child_sub_boxes(
+                        node,
+                        node_sol,
+                        boundary_ports=node_boundary_ports | {port},
+                        room_extents=room_extents,
+                    )
+                blocked = any(
+                    _ray_hits_box_with_extent(
+                        origin,
+                        eff_ext,
+                        d,
+                        (sb.min_x, sb.max_x, sb.min_y, sb.max_y, sb.min_z, sb.max_z),
+                    )
+                    for sb in sub_boxes
+                )
             if blocked:
                 blocked_port_rays.append((port, d, eff_ext))
 

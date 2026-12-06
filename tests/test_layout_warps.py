@@ -1293,3 +1293,256 @@ class TestMultiAxisWarpRampsAndImbalancedPortals:
         graph = self._build_graph(list(range(11)), edges)
         res = WarpSeverer().simplify(graph)
         assert res.severed_chords == ()
+
+
+class TestLongCycleTeleportPortalAndBccSevering:
+    """Tests for long-cycle teleport portal selection, fan-out hubs, and BCC helpers."""
+
+    @staticmethod
+    def _build_graph(
+        vnums: list[int],
+        edges: list[tuple[int, int, Direction, int, bool]],
+    ) -> LayoutGraph:
+        rooms = {v: _make_room(v) for v in vnums}
+        layout_edges: list[LayoutEdge] = []
+        for u, v, d, w, bidir in edges:
+            layout_edges.append(
+                LayoutEdge(src=u, dst=v, direction=int(d), weight=w)
+            )
+            if bidir:
+                layout_edges.append(
+                    LayoutEdge(src=v, dst=u, direction=int(d.invert()), weight=w)
+                )
+        return LayoutGraph(rooms=rooms, edges=layout_edges)
+
+    def test_long_cycle_recall_chain_severs_hub_portal_not_passage(self) -> None:
+        """On a >= 10 cycle with a 1-way passage chain into a hub, the hub-incident recall edge is severed."""
+        # Hub 100 has 3 extra bidirectional spurs (101..103) and anchors a 12-cycle:
+        # 100 <-> 10 (Up), 10 <-> 11 (Up), 11..18 (East, 7 steps),
+        # then 1-way chain 18 -> 20 (West), 20 -> 21 (West), 21 -> 100 (Up).
+        # Pure positive Z (+3) fails Euclidean closure; (21, 100) must sever over (18, 20) or (20, 21).
+        edges: list[tuple[int, int, Direction, int, bool]] = [
+            (100, 101, Direction.south, 1, True),
+            (100, 102, Direction.north, 1, True),
+            (100, 103, Direction.west, 1, True),
+            (100, 10, Direction.up, 1, True),
+            (10, 11, Direction.up, 1, True),
+            (11, 12, Direction.east, 1, True),
+            (12, 13, Direction.east, 1, True),
+            (13, 14, Direction.east, 1, True),
+            (14, 15, Direction.east, 1, True),
+            (15, 16, Direction.east, 1, True),
+            (16, 17, Direction.east, 1, True),
+            (17, 18, Direction.east, 1, True),
+            (18, 20, Direction.west, 1, False),
+            (20, 21, Direction.west, 1, False),
+            (21, 100, Direction.up, 1, False),
+        ]
+        vnums = [100, 101, 102, 103, *range(10, 19), 20, 21]
+        res = WarpSeverer().simplify(self._build_graph(vnums, edges))
+
+        severed_pairs = {(e.src, e.dst) for e in res.severed_chords}
+        active_pairs = {(e.src, e.dst) for e in res.graph.edges if not e.cut}
+        assert severed_pairs == {(21, 100)}
+        assert (18, 20) in active_pairs
+        assert (20, 21) in active_pairs
+
+    def test_long_cycle_prefers_high_degree_drop_over_low_degree_doorway(self) -> None:
+        """On a >= 10 non-Euclidean cycle, a high-degree interior drop severs ahead of a low-degree doorway."""
+        # Hub 100 (with 4 spurs) <-> 110 (Up), 1-way doorway 110 -> 120 (North),
+        # planar Area B spine 120..127 (East/South), 1-way drop 127 -> 100 (Up).
+        # Cycle length is 10 with pure positive Z; (127, 100) has max_deg=6 vs doorway (110, 120) max_deg=2.
+        edges: list[tuple[int, int, Direction, int, bool]] = [
+            (100, 101, Direction.west, 1, True),
+            (100, 102, Direction.south, 1, True),
+            (100, 103, Direction.east, 1, True),
+            (100, 104, Direction.north, 1, True),
+            (100, 110, Direction.up, 1, True),
+            (110, 120, Direction.north, 1, False),
+            (120, 121, Direction.east, 1, True),
+            (121, 122, Direction.east, 1, True),
+            (122, 123, Direction.east, 1, True),
+            (123, 124, Direction.south, 1, True),
+            (124, 125, Direction.west, 1, True),
+            (125, 126, Direction.west, 1, True),
+            (126, 127, Direction.west, 1, True),
+            (127, 100, Direction.up, 1, False),
+        ]
+        vnums = [100, 101, 102, 103, 104, 110, *range(120, 128)]
+        res = WarpSeverer().simplify(self._build_graph(vnums, edges))
+
+        assert {(e.src, e.dst) for e in res.severed_chords} == {(127, 100)}
+        assert (110, 120) in {(e.src, e.dst) for e in res.graph.edges if not e.cut}
+
+    def test_divergent_one_way_fanout_hub_severs_all_outgoing_keeps_entry(self) -> None:
+        """A zero-bidirectional >=3-way teleport hub severs all outgoing portals while retaining its entry."""
+        # Spine hub 10 connects three long loops back through teleport hub 500 (entry 10 -> 500):
+        # 1) 1..10 spine (1..5 Down, 5..10 East) with 500 -> 1 (Down): 11-cycle failing Z.
+        # 2) 10..19 spine (10..14 East, 14..19 North) with 500 -> 19 (South): 11-cycle failing Y.
+        # 3) 10 -> 20 (North) -> 21..22 (West) -> 23..30 (South, 8 steps) -> 31..33 (East) with 500 -> 33 (North):
+        #    girth-15 balanced-sign loop caught by imbalanced portal pruning (+Y=10 vs -Y=2).
+        edges: list[tuple[int, int, Direction, int, bool]] = [
+            # Entry to divergent hub 500
+            (10, 500, Direction.south, 1, False),
+            # Wing 1 (Z-failing 11-cycle)
+            (1, 2, Direction.down, 1, True),
+            (2, 3, Direction.down, 1, True),
+            (3, 4, Direction.down, 1, True),
+            (4, 5, Direction.down, 1, True),
+            (5, 6, Direction.east, 1, True),
+            (6, 7, Direction.east, 1, True),
+            (7, 8, Direction.east, 1, True),
+            (8, 9, Direction.east, 1, True),
+            (9, 10, Direction.east, 1, True),
+            (500, 1, Direction.down, 1, False),
+            # Wing 2 (Y-failing 11-cycle)
+            (10, 11, Direction.east, 1, True),
+            (11, 12, Direction.east, 1, True),
+            (12, 13, Direction.east, 1, True),
+            (13, 14, Direction.east, 1, True),
+            (14, 15, Direction.north, 1, True),
+            (15, 16, Direction.north, 1, True),
+            (16, 17, Direction.north, 1, True),
+            (17, 18, Direction.north, 1, True),
+            (18, 19, Direction.north, 1, True),
+            (500, 19, Direction.south, 1, False),
+            # Wing 3 (Y-imbalanced long cycle: +Y=10 vs -Y=2)
+            (10, 20, Direction.north, 1, True),
+            (20, 21, Direction.west, 1, True),
+            (21, 22, Direction.west, 1, True),
+            (22, 23, Direction.south, 1, True),
+            (23, 24, Direction.south, 1, True),
+            (24, 25, Direction.south, 1, True),
+            (25, 26, Direction.south, 1, True),
+            (26, 27, Direction.south, 1, True),
+            (27, 28, Direction.south, 1, True),
+            (28, 29, Direction.south, 1, True),
+            (29, 30, Direction.south, 1, True),
+            (30, 31, Direction.east, 1, True),
+            (31, 32, Direction.east, 1, True),
+            (32, 33, Direction.east, 1, True),
+            (500, 33, Direction.north, 1, False),
+        ]
+        vnums = [*range(1, 34), 500]
+        res = WarpSeverer().simplify(self._build_graph(vnums, edges))
+
+        severed_pairs = {(e.src, e.dst) for e in res.severed_chords}
+        active_pairs = {(e.src, e.dst) for e in res.graph.edges if not e.cut}
+        assert severed_pairs == {(500, 1), (500, 19), (500, 33)}
+        assert (10, 500) in active_pairs
+
+    def test_long_cycle_preserves_local_one_way_with_short_alt_path(self) -> None:
+        """A long cycle severs its non-local portal rather than a local high-degree drop with a <= 9 hop detour."""
+        # Long 12-cycle failing on Z:
+        # 1..3 (Up), 3..8 (East), local 1-way drop 8 -> 9 with 4-hop Euclidean detour 8..40..42..9,
+        # 9..12 (West), cross-region 1-way portal 12 -> 1 (Up).
+        # Extra spurs on 8 and 9 give (8, 9) higher degree than (12, 1), yet (8, 9) has a
+        # 4-hop alternative path while (12, 1) does not, so (12, 1) must be severed.
+        edges: list[tuple[int, int, Direction, int, bool]] = [
+            (1, 2, Direction.up, 1, True),
+            (2, 3, Direction.up, 1, True),
+            (3, 4, Direction.east, 1, True),
+            (4, 5, Direction.east, 1, True),
+            (5, 6, Direction.east, 1, True),
+            (6, 7, Direction.east, 1, True),
+            (7, 8, Direction.east, 1, True),
+            # Local 1-way step 8 -> 9 (North) with valid 4-hop Euclidean detour 8..40..42..9
+            (8, 9, Direction.north, 1, False),
+            (8, 40, Direction.east, 1, True),
+            (40, 41, Direction.north, 1, True),
+            (41, 42, Direction.west, 1, True),
+            (42, 9, Direction.west, 1, True),
+            # Extra spurs raising deg(8) and deg(9) above deg(12)/deg(1)
+            (8, 81, Direction.south, 1, True),
+            (8, 82, Direction.down, 1, True),
+            (9, 91, Direction.north, 1, True),
+            (9, 92, Direction.up, 1, True),
+            # Return and cross-region warp portal 12 -> 1 (Up)
+            (9, 10, Direction.west, 1, True),
+            (10, 11, Direction.west, 1, True),
+            (11, 12, Direction.west, 1, True),
+            (12, 1, Direction.up, 1, False),
+        ]
+        vnums = [*range(1, 13), 40, 41, 42, 81, 82, 91, 92]
+        res = WarpSeverer().simplify(self._build_graph(vnums, edges))
+
+        assert {(e.src, e.dst) for e in res.severed_chords} == {(12, 1)}
+        assert (8, 9) in {(e.src, e.dst) for e in res.graph.edges if not e.cut}
+
+    def test_short_cycle_still_severs_peripheral_and_helper_boundaries(self) -> None:
+        """Short cycles (< 10) retain peripheral severing, and new helpers enforce exact boundary guards."""
+        import networkx as nx
+        from romutil.layout.simplification.warps import (
+            _find_divergent_one_way_hubs,
+            _has_short_alternative_path,
+            _pair_needs_parallel_scc,
+        )
+
+        # Short 4-cycle (1 -> 2 -> 3 -> 4 -> 1) with hubs at 1 and 2 still severs peripheral (3, 4)
+        short_edges: list[tuple[int, int, Direction, int, bool]] = [
+            (1, 2, Direction.north, 1, False),
+            (2, 3, Direction.north, 1, False),
+            (3, 4, Direction.north, 1, False),
+            (4, 1, Direction.north, 1, False),
+            (1, 10, Direction.east, 1, True),
+            (1, 11, Direction.west, 1, True),
+            (2, 20, Direction.east, 1, True),
+            (2, 21, Direction.west, 1, True),
+        ]
+        res_short = WarpSeverer().simplify(
+            self._build_graph([1, 2, 3, 4, 10, 11, 20, 21], short_edges)
+        )
+        assert {(e.src, e.dst) for e in res_short.severed_chords} == {(3, 4)}
+
+        # _pair_needs_parallel_scc boundary cases
+        assert _pair_needs_parallel_scc([LayoutEdge(1, 2, int(Direction.north))]) is False
+        assert (
+            _pair_needs_parallel_scc(
+                [
+                    LayoutEdge(1, 2, int(Direction.north)),
+                    LayoutEdge(2, 1, int(Direction.south)),
+                ]
+            )
+            is False
+        )
+        assert (
+            _pair_needs_parallel_scc(
+                [
+                    LayoutEdge(1, 2, int(Direction.north)),
+                    LayoutEdge(1, 2, int(Direction.east)),
+                ]
+            )
+            is True
+        )
+        assert (
+            _pair_needs_parallel_scc(
+                [
+                    LayoutEdge(1, 2, int(Direction.north)),
+                    LayoutEdge(2, 1, int(Direction.south)),
+                    LayoutEdge(1, 2, int(Direction.up)),
+                ]
+            )
+            is True
+        )
+
+        # _has_short_alternative_path within vs beyond cutoff
+        path_g = nx.path_graph([1, 2, 3, 4, 5])
+        path_g.add_edge(1, 5)
+        assert _has_short_alternative_path(path_g, 1, 5, max_hops=4) is True
+        assert _has_short_alternative_path(path_g, 1, 5, max_hops=3) is False
+        assert _has_short_alternative_path(path_g, 1, 1, max_hops=5) is False
+        assert _has_short_alternative_path(path_g, 1, 999, max_hops=5) is False
+
+        # _find_divergent_one_way_hubs requires bdeg == 0 and >= 3 distinct destinations
+        umap = {
+            (1, 2): [LayoutEdge(1, 2, 0)],
+            (1, 3): [LayoutEdge(1, 3, 1)],
+            (1, 4): [LayoutEdge(1, 4, 2)],
+            (10, 2): [LayoutEdge(10, 2, 0)],
+            (10, 3): [LayoutEdge(10, 3, 1)],
+            (10, 4): [LayoutEdge(10, 4, 2)],
+            (20, 2): [LayoutEdge(20, 2, 0), LayoutEdge(20, 2, 1)],
+            (20, 3): [LayoutEdge(20, 3, 2)],
+        }
+        hubs = _find_divergent_one_way_hubs(umap, {1: 0, 10: 1, 20: 0})
+        assert hubs == frozenset({1})
