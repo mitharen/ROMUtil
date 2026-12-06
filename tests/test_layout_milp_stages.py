@@ -2515,6 +2515,123 @@ class TestStage5Normalization:
         assert norm_sol.metadata["all_room_coordinates"][10] == Coord3D(0, 0, 0)
         assert norm_sol.metadata["all_room_coordinates"][20] == Coord3D(2, 3, 0)
 
+    def test_normalize_cluster_solution_omits_corridor_cell_on_boundary_gateway_crossing(self) -> None:
+        """Internal corridor voxel crossing a non-warp boundary gateway edge is omitted from all_room_coordinates."""
+        node = SolveTreeNode(
+            node_id="art_child",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3, 4}),
+            metadata={
+                "anchor_vnum": 1,
+                "cut_type": CutType.ARTICULATION_POINT,
+                "cut_contract": ArticulationPointCut(anchor_vnum=1),
+            },
+        )
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={
+                1: (3, 0, 0),
+                2: (3, 6, 0),
+                3: (0, 3, 0),
+                4: (6, 3, 0),
+            },
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        active_edges = (
+            ActiveEdge(
+                edge_id="int_1_2",
+                src=1,
+                dst=2,
+                direction=(0, 1, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 2}),
+                associated_children=frozenset(),
+            ),
+            ActiveEdge(
+                edge_id="int_3_4",
+                src=3,
+                dst=4,
+                direction=(1, 0, 0),
+                min_length=1,
+                associated_rooms=frozenset({3, 4}),
+                associated_children=frozenset(),
+            ),
+        )
+        norm_sol = normalize_cluster_solution(
+            extraction=extraction,
+            node=node,
+            children=(),
+            child_solutions={},
+            active_edges=active_edges,
+        )
+        all_coords = norm_sol.metadata["all_room_coordinates"]
+        assert "corridor_3_4_3" not in all_coords
+        assert Coord3D(3, 3, 0) not in all_coords.values()
+        for t in (1, 2, 4, 5):
+            assert all_coords[f"corridor_3_4_{t}"] == Coord3D(t, 3, 0)
+        for vnum, expected in (
+            (1, Coord3D(3, 0, 0)),
+            (2, Coord3D(3, 6, 0)),
+            (3, Coord3D(0, 3, 0)),
+            (4, Coord3D(6, 3, 0)),
+        ):
+            assert all_coords[vnum] == expected
+
+    @pytest.mark.parametrize("boundary_edge_id", ["wr_1_2", "sp_1_2"])
+    def test_normalize_cluster_solution_warp_ramp_boundary_does_not_suppress_internal_corridor(
+        self, boundary_edge_id: str
+    ) -> None:
+        """Boundary edges prefixed with wr_ or sp_ do not suppress internal corridor keep-out cells."""
+        node = SolveTreeNode(
+            node_id="art_child",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3, 4}),
+            metadata={
+                "anchor_vnum": 1,
+                "cut_type": CutType.ARTICULATION_POINT,
+                "cut_contract": ArticulationPointCut(anchor_vnum=1),
+            },
+        )
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={
+                1: (3, 0, 0),
+                2: (3, 6, 0),
+                3: (0, 3, 0),
+                4: (6, 3, 0),
+            },
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        active_edges = (
+            ActiveEdge(
+                edge_id=boundary_edge_id,
+                src=1,
+                dst=2,
+                direction=(0, 1, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 2}),
+                associated_children=frozenset(),
+            ),
+            ActiveEdge(
+                edge_id="int_3_4",
+                src=3,
+                dst=4,
+                direction=(1, 0, 0),
+                min_length=1,
+                associated_rooms=frozenset({3, 4}),
+                associated_children=frozenset(),
+            ),
+        )
+        norm_sol = normalize_cluster_solution(
+            extraction=extraction,
+            node=node,
+            children=(),
+            child_solutions={},
+            active_edges=active_edges,
+        )
+        all_coords = norm_sol.metadata["all_room_coordinates"]
+        assert all_coords["corridor_3_4_3"] == Coord3D(3, 3, 0)
+
     def test_solve_and_extract_timeout_and_missing_child_offset(self) -> None:
         """Timeout status returns SolverStatus.TIMEOUT and missing child offset raises error."""
         child = SolveTreeNode(node_id="c_to", node_type="leaf", rooms=frozenset({1}))

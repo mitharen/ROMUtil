@@ -677,12 +677,29 @@ class SplitPairHandler:
         gateway_anchors: dict[str, set[int]] = {c.node_id: set() for c in self.children}
         aligned_children: set[str] = set()
         seen_split_corridors: set[frozenset[EndpointRef]] = set()
+        other_split_children: list[
+            tuple[SolveTreeNode, Mapping[int, Coord3D], set[int]]
+        ] = [
+            (
+                other,
+                get_all_child_coordinates(self.child_solutions[other.node_id])
+                if other.node_id in self.child_solutions
+                else {},
+                get_child_boundary_ports(other),
+            )
+            for other in self.children
+            if (
+                other.cut_type == CutType.SPLIT_PAIR
+                or isinstance(other.cut_contract, SplitPairCut)
+                or other.metadata.get("cut_type") in (CutType.SPLIT_PAIR, "split_pair")
+            )
+        ]
 
         for (p0, p1), split_children in split_children_by_poles.items():
             for sc in split_children:
                 c_coords = get_all_child_coordinates(self.child_solutions[sc.node_id])
                 for edge in self.graph.edges:
-                    if edge.cut:
+                    if edge.cut or (edge.src not in c_coords and edge.dst not in c_coords):
                         continue
                     if {edge.src, edge.dst} == {p0, p1}:
                         continue
@@ -734,30 +751,18 @@ class SplitPairHandler:
                             aligned_children.add(sc.node_id)
                     else:
                         # Inter-child edge to split-pair boundary ports
-                        for other in self.children:
+                        for other, other_coords, other_ports in other_split_children:
                             if other.node_id == sc.node_id:
-                                continue
-                            if not (
-                                other.cut_type == CutType.SPLIT_PAIR
-                                or isinstance(other.cut_contract, SplitPairCut)
-                                or other.metadata.get("cut_type") in (CutType.SPLIT_PAIR, "split_pair")
-                            ):
                                 continue
                             if frozenset({other.node_id, sc.node_id}) in equated_children:
                                 continue
                             if edge.src == edge.dst:
                                 continue
-                            other_coords = (
-                                get_all_child_coordinates(self.child_solutions[other.node_id])
-                                if other.node_id in self.child_solutions
-                                else {}
-                            )
                             if (edge.src in c_coords and edge.dst in c_coords) or (
                                 edge.src in other_coords and edge.dst in other_coords
                             ):
                                 continue
 
-                            other_ports = get_child_boundary_ports(other)
                             if (
                                 edge.src in other_ports
                                 and edge.dst in c_coords
