@@ -69,6 +69,11 @@ _MIDGAARD_REGION_FILES = (
     "pyramid.are",
     "redferne.are",
     "dylan.are",
+    "air.are",
+    "astral.are",
+    "hitower.are",
+    "draconia.are",
+    "galaxy.are",
 )
 
 # Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales])

@@ -433,3 +433,104 @@ class TestChapelToHellProximityRegression:
         assert len(layout.coordinates) == 208
         assert_zero_coordinate_collisions(layout)
         assert _manhattan_distance(layout.coordinates[3458], layout.coordinates[3472]) <= 12
+
+
+class TestMidgaardUpperSkyAstralWingRegression:
+    """Regression suite for Midgaard + Redferne + Dylan + Air + Astral at 1:1:1 and 1:1:2."""
+
+    @pytest.mark.parametrize(
+        ("scale_label", "terrain_scales"),
+        [("1:1:1", None), ("1:1:2", TERRAIN_SCALES_1_1_2)],
+    )
+    def test_midgaard_upper_sky_and_astral_wing_alignment_and_elevation(
+        self,
+        scale_label: str,
+        terrain_scales,
+    ) -> None:
+        """Wing A solves cleanly with axis-aligned portals and stratified Air/Astral elevations."""
+        air_area = parse_file(FIXTURES_DIR / "air.are")
+        astral_area = parse_file(FIXTURES_DIR / "astral.are")
+        air_vnums = {r.vnum for r in air_area.rooms}
+        astral_vnums = {r.vnum for r in astral_area.rooms}
+
+        area = merge_areas(
+            [
+                parse_file(FIXTURES_DIR / "midgaard.are"),
+                parse_file(FIXTURES_DIR / "redferne.are"),
+                parse_file(FIXTURES_DIR / "dylan.are"),
+                air_area,
+                astral_area,
+            ]
+        )
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 368
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(
+            graph,
+            LayoutOptions(timeout_seconds=60, terrain_scales=terrain_scales),
+        )
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}, scale_label
+        assert len(layout.coordinates) == 368
+        assert_zero_coordinate_collisions(layout)
+        assert_axis_aligned_exits(
+            layout,
+            graph,
+            [(3005, 3057), (3057, 1017), (1036, 7700), (3120, 7914), (7900, 9101)],
+        )
+        assert (
+            min(layout.coordinates[v].z for v in air_vnums)
+            > layout.coordinates[3057].z
+            > layout.coordinates[3005].z
+        )
+        assert min(layout.coordinates[v].z for v in astral_vnums) > layout.coordinates[1036].z
+
+
+class TestShadowGroveHighTowerWingRegression:
+    """Regression suite for Haon + High Tower + Draconia + Galaxy at 1:1:1 and 1:1:2."""
+
+    @pytest.mark.parametrize(
+        ("scale_label", "terrain_scales"),
+        [("1:1:1", None), ("1:1:2", TERRAIN_SCALES_1_1_2)],
+    )
+    def test_shadow_grove_high_tower_wing_alignment_and_clearance(
+        self,
+        scale_label: str,
+        terrain_scales,
+    ) -> None:
+        """Wing B solves cleanly with zero collisions and axis-aligned cross-area portals."""
+        area = merge_areas(
+            [
+                parse_file(FIXTURES_DIR / "haon.are"),
+                parse_file(FIXTURES_DIR / "hitower.are"),
+                parse_file(FIXTURES_DIR / "draconia.are"),
+                parse_file(FIXTURES_DIR / "galaxy.are"),
+            ]
+        )
+        graph = WorldGraph.from_area_data(area)
+        assert len(graph.rooms) == 359
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(
+            graph,
+            LayoutOptions(timeout_seconds=60, terrain_scales=terrain_scales),
+        )
+
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}, scale_label
+        assert len(layout.coordinates) == 359
+        assert_zero_coordinate_collisions(layout)
+        assert_axis_aligned_exits(
+            layout,
+            graph,
+            [
+                (6137, 1300),
+                (1304, 2201),
+                (1306, 9301),
+                (1311, 1312),
+                (9301, 9302),
+                (1390, 1392),
+                (1480, 1482),
+                (1482, 1483),
+            ],
+        )
