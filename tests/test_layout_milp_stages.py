@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -35,6 +36,8 @@ from romutil.layout.milp import (
 )
 from romutil.layout.milp.cluster import solve_cluster
 from romutil.layout.milp.inventory import (
+    _EXTENDED_FOOTPRINT_CACHE,
+    _GRAPH_EDGE_LOOKUP_CACHE,
     ChildChildAlignment,
     GatewayCutHandler,
     GatewayCutResult,
@@ -43,6 +46,9 @@ from romutil.layout.milp.inventory import (
     SplitPairHandler,
     SplitPairResult,
     _build_internal_room_edges,
+    _collect_extended_footprints,
+    _expand_room_cells,
+    _finalize_active_edges,
     derive_child_sub_boxes,
     get_child_boundary_ports,
 )
@@ -53,7 +59,7 @@ from romutil.layout.milp.normalization import (
 from romutil.layout.milp.solver import (
     SolvedClusterExtraction,
 )
-from romutil.models import Direction, Exit, Room
+from romutil.models import Direction, Exit, Room, TerrainType
 from romutil.types import Coord3D, LayoutOptions, LayoutSolverError, SolverStatus
 
 
@@ -3995,3 +4001,222 @@ class TestUniform3DTransverseSlackStages:
         cuts_after = builder.inject_clearance_cuts(cols, extraction=ext)
         assert cuts_after > 0
         assert len(builder._injected_model_components) > 0
+
+
+class TestInventoryCachingAndSubBoxCarving:
+    """Tests for weakref footprint/lookup caching and geometric sub-box carving."""
+
+    def test_collect_extended_footprints_caching_isolation_and_non_weakref_fallback(self) -> None:
+        """Caches extended footprints per (graph, terrain_scales), isolates copies, and falls back when un-weakrefable."""
+        from typing import Any
+        from romutil.layout.ir import CorridorSegment
+
+        corr = CorridorSegment(
+            start_vnum=1,
+            end_vnum=2,
+            direction=int(Direction.east),
+            intermediate_vnums=(99,),
+            step_lengths=(1, 1),
+            transverse_extent=(1, 0),
+            intermediate_scales=(2,),
+        )
+        rooms = {
+            1: Room(vnum=1, name="In1", description="", terrain=TerrainType.INSIDE, exits=()),
+            2: Room(vnum=2, name="Field2", description="", terrain=TerrainType.FIELD, exits=()),
+        }
+        edges = (
+            LayoutEdge(
+                src=1,
+                dst=2,
+                direction=int(Direction.east),
+                weight=2,
+                metadata={"is_compacted": True, "corridor": corr},
+            ),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        gid = id(graph)
+
+        cu1, rs1, re1 = _collect_extended_footprints(graph, LayoutOptions(terrain_scales=None))
+        assert gid in _EXTENDED_FOOTPRINT_CACHE
+        assert cu1 == 2
+        assert rs1[99] == 2
+
+        # Mutating returned dicts must not pollute cached values
+        rs1[1] = 999
+        re1[1] = (99, 99)
+
+        cu2, rs2, re2 = _collect_extended_footprints(graph, None)
+        assert (cu2, rs2[1], re2[1], rs2[99]) == (2, 1, (1, 0), 2)
+
+        # Distinct terrain_scales key creates a distinct entry in the same graph's bucket
+        scaled_opts = LayoutOptions(terrain_scales={TerrainType.FIELD: 2})
+        cu_s, rs_s, re_s = _collect_extended_footprints(graph, scaled_opts)
+        assert cu_s == 2
+        assert rs_s[2] == 2
+        assert re_s[2] == (2, 1)
+        # Unscaled key remains intact
+        assert _collect_extended_footprints(graph, None)[1][2] == 1
+
+        # Deleting the graph evicts its cache entry via weakref callback
+        del graph
+        gc.collect()
+        assert gid not in _EXTENDED_FOOTPRINT_CACHE
+
+        # Non-weakrefable slotted graph-like double falls back cleanly without caching
+        class _SlottedGraph:
+            __slots__ = ("rooms", "edges", "coord_unit")
+
+            def __init__(self) -> None:
+                self.rooms = rooms
+                self.edges = edges
+                self.coord_unit = None
+
+        slotted: Any = _SlottedGraph()
+        assert _collect_extended_footprints(slotted, None) == (cu2, rs2, re2)
+
+    def test_finalize_active_edges_caching_and_non_weakref_fallback(self) -> None:
+        """Caches graph edge lookups cleanly, handles empty input, and falls back when un-weakrefable."""
+        from typing import Any
+        from romutil.layout.ir import CorridorSegment
+
+        corr = CorridorSegment(
+            start_vnum=1,
+            end_vnum=2,
+            direction=int(Direction.east),
+            intermediate_vnums=(99,),
+            step_lengths=(1, 1),
+            transverse_extent=(1, 0),
+            intermediate_scales=(2,),
+        )
+        rooms = {
+            1: Room(vnum=1, name="R1", description="", terrain=TerrainType.INSIDE, exits=()),
+            2: Room(vnum=2, name="R2", description="", terrain=TerrainType.INSIDE, exits=()),
+            3: Room(vnum=3, name="R3", description="", terrain=TerrainType.INSIDE, exits=()),
+        }
+        edges = (
+            LayoutEdge(
+                src=1,
+                dst=2,
+                direction=int(Direction.east),
+                weight=2,
+                metadata={"is_compacted": True, "corridor": corr},
+            ),
+            LayoutEdge(src=2, dst=3, direction=999, weight=1),
+            LayoutEdge(src=1, dst=3, direction=int(Direction.north), weight=1, cut=True),
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        gid = id(graph)
+        extents = {1: (0, 0), 2: (0, 0), 3: (0, 0)}
+
+        assert _finalize_active_edges((), graph, extents) == ()
+
+        sample_edges = (
+            ActiveEdge(
+                edge_id="e12",
+                src=1,
+                dst=2,
+                direction=(1, 0, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 2}),
+                associated_children=frozenset(),
+            ),
+            ActiveEdge(
+                edge_id="sp_port_x",
+                src=1,
+                dst=("c0", 1),
+                direction=(0, 0, 0),
+                min_length=0,
+                associated_rooms=frozenset({1}),
+                associated_children=frozenset({"c0"}),
+            ),
+            ActiveEdge(
+                edge_id="sp_span_x",
+                src=1,
+                dst=3,
+                direction=(0, 1, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 3}),
+                associated_children=frozenset(),
+            ),
+        )
+        res1 = _finalize_active_edges(sample_edges, graph, extents)
+        assert gid in _GRAPH_EDGE_LOOKUP_CACHE
+        res2 = _finalize_active_edges(sample_edges, graph, extents)
+        assert res1 == res2
+        assert res1[0].is_compacted is True
+        assert res1[0].transverse_extent == (1, 0)
+
+        del graph
+        gc.collect()
+        assert gid not in _GRAPH_EDGE_LOOKUP_CACHE
+
+        class _SlottedGraph:
+            __slots__ = ("rooms", "edges", "coord_unit")
+
+            def __init__(self) -> None:
+                self.rooms = rooms
+                self.edges = edges
+                self.coord_unit = None
+
+        slotted: Any = _SlottedGraph()
+        assert _finalize_active_edges(sample_edges, slotted, extents) == res1
+
+    def test_derive_child_sub_boxes_geometric_subtraction_multi_box_and_hole(self) -> None:
+        """Geometrically subtracts scaled boundary port holes from multi-box pre-computed sub_boxes."""
+
+        def _expand_boxes(boxes: tuple[BoundingBox3D, ...]) -> set[Coord3D]:
+            return {
+                Coord3D(x, y, z)
+                for b in boxes
+                for x in range(b.min_x, b.max_x + 1)
+                for y in range(b.min_y, b.max_y + 1)
+                for z in range(b.min_z, b.max_z + 1)
+            }
+
+        box_main = BoundingBox3D(0, 4, 0, 4, 0, 1)
+        box_disjoint = BoundingBox3D(10, 12, 10, 12, 0, 0)
+        child = SolveTreeNode(
+            node_id="c_geom",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({1, 2, 3}),
+        )
+        # Port 2 at (2, 2, 0) with extent (1, 0) occupies [1..2] x [1..2] x [0..0] inside box_main
+        # (leaving z=1 intact above the hole); port 3 sits outside both boxes at (20, 20, 0).
+        sol = NodeSolution(
+            node_id="c_geom",
+            local_coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(2, 2, 0), 3: Coord3D(20, 20, 0)},
+            sub_boxes=(box_main, box_disjoint),
+        )
+        carved = derive_child_sub_boxes(
+            child,
+            sol,
+            boundary_ports=frozenset({2, 3}),
+            room_extents={2: (1, 0), 3: (0, 0)},
+        )
+        assert box_disjoint in carved
+
+        voxels = _expand_boxes(carved)
+        expected = _expand_boxes(sol.sub_boxes) - _expand_room_cells(Coord3D(2, 2, 0), (1, 0))
+        assert voxels == expected
+        # Sum of carved box volumes equals unique voxel count => pairwise disjoint
+        total_volume = sum(
+            (b.max_x - b.min_x + 1) * (b.max_y - b.min_y + 1) * (b.max_z - b.min_z + 1)
+            for b in carved
+        )
+        assert total_volume == len(voxels)
+
+        # Complete cover returns ()
+        sol_full = NodeSolution(
+            node_id="c_full",
+            local_coordinates={2: Coord3D(1, 1, 0)},
+            sub_boxes=(BoundingBox3D(0, 1, 0, 1, 0, 0),),
+        )
+        assert (
+            derive_child_sub_boxes(
+                child,
+                sol_full,
+                boundary_ports=frozenset({2}),
+                room_extents={2: (1, 0)},
+            )
+            == ()
+        )
