@@ -76,12 +76,20 @@ _MIDGAARD_REGION_FILES = (
     "galaxy.are",
 )
 
-# Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales])
+# Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales], [optional relationships])
 COMPOSITE_SHOWCASE_AREAS = (
     (
         "ROM 2.4 / Composite",
         "midgaard_region",
         _MIDGAARD_REGION_FILES,
+    ),
+    (
+        "ROM 2.4 / Composite",
+        "midgaard_region_hints",
+        _MIDGAARD_REGION_FILES,
+        None,
+        None,
+        ("examples/relationships/midgaard_region.json",),
     ),
     (
         "ROM 2.4 / Composite",
@@ -98,7 +106,7 @@ class CandidateArea(tuple):
 
     Inherits from tuple as (category, name, source_path, is_dir) to maintain
     unpacking compatibility with 4-element tuples while optionally carrying
-    custom solver_timeout and terrain_scales attributes.
+    custom solver_timeout, terrain_scales, and relationships attributes.
     """
 
     category: str
@@ -107,6 +115,7 @@ class CandidateArea(tuple):
     is_dir: bool
     solver_timeout: int | None
     terrain_scales: str | None
+    relationships: tuple[Path, ...]
 
     def __new__(
         cls,
@@ -116,6 +125,7 @@ class CandidateArea(tuple):
         is_dir: bool,
         solver_timeout: int | None = None,
         terrain_scales: str | None = None,
+        relationships: tuple[Path, ...] = (),
     ):
         inst = super().__new__(cls, (category, name, source_path, is_dir))
         inst.category = category
@@ -124,6 +134,7 @@ class CandidateArea(tuple):
         inst.is_dir = is_dir
         inst.solver_timeout = solver_timeout
         inst.terrain_scales = terrain_scales
+        inst.relationships = tuple(relationships)
         return inst
 
 
@@ -160,6 +171,8 @@ def resolve_candidate_areas() -> list[CandidateArea]:
         filenames = item[2]
         comp_timeout = item[3] if len(item) > 3 else None
         comp_scales = item[4] if len(item) > 4 else None
+        comp_rels = item[5] if len(item) > 5 else None
+        resolved_rels = tuple(REPO_ROOT / p for p in comp_rels) if comp_rels else ()
 
         # Check if all constituent files exist within a single directory first
         found_cluster: list[Path] | None = None
@@ -178,6 +191,7 @@ def resolve_candidate_areas() -> list[CandidateArea]:
                     False,
                     solver_timeout=comp_timeout,
                     terrain_scales=comp_scales,
+                    relationships=resolved_rels,
                 )
             )
         else:
@@ -198,6 +212,7 @@ def resolve_candidate_areas() -> list[CandidateArea]:
                         False,
                         solver_timeout=comp_timeout,
                         terrain_scales=comp_scales,
+                        relationships=resolved_rels,
                     )
                 )
 
@@ -212,6 +227,7 @@ def render_area(
     outdir: Path,
     solver_timeout: int | None = None,
     terrain_scales: str | None = None,
+    relationships: Sequence[Path | str] | None = None,
 ) -> float:
     """Invokes romutil to render HTML viewer and SVG vector map in a single pass.
 
@@ -237,6 +253,9 @@ def render_area(
         cmd.extend(["--solver-timeout", str(solver_timeout)])
     if terrain_scales is not None:
         cmd.extend(["--terrain-scales", str(terrain_scales)])
+    if relationships:
+        for rel_path in relationships:
+            cmd.extend(["--relationships", str(rel_path)])
 
     if solver_timeout is not None:
         log.info(f"Rendering map artifacts for {name} (timeout={solver_timeout}s)...")
@@ -504,6 +523,7 @@ def main():
             category, name, source_path, is_dir = cand[:4]
             cand_timeout = getattr(cand, "solver_timeout", None)
         cand_scales = cand[5] if len(cand) >= 6 else getattr(cand, "terrain_scales", None)
+        cand_relationships = cand[6] if len(cand) >= 7 else getattr(cand, "relationships", ())
 
         is_composite = isinstance(source_path, Sequence) and not isinstance(source_path, (str, bytes, Path))
         if is_composite and args.composite_solver_timeout is not None:
@@ -513,17 +533,19 @@ def main():
         else:
             timeout = args.solver_timeout
 
+        extra_kwargs: dict[str, str | tuple[Path, ...]] = {}
         if cand_scales is not None:
-            elapsed = render_area(
-                name,
-                source_path,
-                is_dir,
-                args.outdir,
-                solver_timeout=timeout,
-                terrain_scales=cand_scales,
-            )
-        else:
-            elapsed = render_area(name, source_path, is_dir, args.outdir, solver_timeout=timeout)
+            extra_kwargs["terrain_scales"] = cand_scales
+        if cand_relationships:
+            extra_kwargs["relationships"] = cand_relationships
+        elapsed = render_area(
+            name,
+            source_path,
+            is_dir,
+            args.outdir,
+            solver_timeout=timeout,
+            **extra_kwargs,  # type: ignore[arg-type]
+        )
         rendered.append((category, name, elapsed))
 
     generate_index_html(rendered, args.outdir)

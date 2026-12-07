@@ -131,13 +131,14 @@ class TestGalleryAssetsGeneration:
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
         from scripts.build_pages import resolve_candidate_areas, generate_index_html
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 11
+        assert len(candidates) == 12
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
             "arachnos",
             "chapel",
             "midgaard",
             "midgaard_region",
+            "midgaard_region_hints",
             "midgaard_region_scaled",
             "moria",
             "newthalos",
@@ -157,9 +158,10 @@ class TestGalleryAssetsGeneration:
 
         # Verify composite showcase clusters
         comp_candidates = [c for c in candidates if c[0] == "ROM 2.4 / Composite"]
-        assert len(comp_candidates) == 2
+        assert len(comp_candidates) == 3
         comp_by_name = {c[1]: c for c in comp_candidates}
         assert "midgaard_region" in comp_by_name
+        assert "midgaard_region_hints" in comp_by_name
         assert "midgaard_region_scaled" in comp_by_name
 
         expected_region_files = [
@@ -206,9 +208,14 @@ class TestGalleryAssetsGeneration:
             "draconia.are",
             "galaxy.are",
         ]
-        for slug, expected_scales in (
-            ("midgaard_region", None),
-            ("midgaard_region_scaled", "1:1:2"),
+        for slug, expected_scales, expected_rels in (
+            ("midgaard_region", None, ()),
+            (
+                "midgaard_region_hints",
+                None,
+                (REPO_ROOT / "examples/relationships/midgaard_region.json",),
+            ),
+            ("midgaard_region_scaled", "1:1:2", ()),
         ):
             cat, name, paths, is_dir = comp_by_name[slug][:4]
             assert isinstance(paths, list)
@@ -255,6 +262,8 @@ class TestGalleryAssetsGeneration:
             assert not is_dir
             assert comp_by_name[slug].solver_timeout is None
             assert comp_by_name[slug].terrain_scales == expected_scales
+            assert comp_by_name[slug].relationships == expected_rels
+            assert all(p.is_file() for p in comp_by_name[slug].relationships)
 
         dummy_rendered = [
             ("ROM 2.4 / QuickMUD", "smurf", 1.23),
@@ -611,9 +620,10 @@ class TestGalleryAssetsGeneration:
         )
         candidates = resolve_candidate_areas()
 
-        for slug, expected_scales in (
-            ("midgaard_region", None),
-            ("midgaard_region_scaled", "1:1:2"),
+        for slug, expected_scales, expected_rels in (
+            ("midgaard_region", None, None),
+            ("midgaard_region_hints", None, ("examples/relationships/midgaard_region.json",)),
+            ("midgaard_region_scaled", "1:1:2", None),
         ):
             cluster_entry = next((item for item in COMPOSITE_SHOWCASE_AREAS if item[1] == slug), None)
             assert cluster_entry is not None
@@ -661,10 +671,13 @@ class TestGalleryAssetsGeneration:
                 assert wing_file in filenames
             assert filenames == expected_filenames
             assert (cluster_entry[4] if len(cluster_entry) > 4 else None) == expected_scales
+            assert (cluster_entry[5] if len(cluster_entry) > 5 else None) == expected_rels
 
             comp_candidate = next((c for c in candidates if c[1] == slug), None)
             assert comp_candidate is not None
             assert comp_candidate.terrain_scales == expected_scales
+            expected_resolved_rels = tuple(REPO_ROOT / p for p in expected_rels) if expected_rels else ()
+            assert comp_candidate.relationships == expected_resolved_rels
             source_paths = comp_candidate.source_path
             assert isinstance(source_paths, list)
             assert len(source_paths) == 42
@@ -741,6 +754,51 @@ class TestGalleryAssetsGeneration:
         assert mock_render.call_count == 2
         assert "terrain_scales" not in mock_render.call_args_list[0].kwargs
         assert mock_render.call_args_list[1].kwargs["terrain_scales"] == "1:1:2"
+
+    def test_render_area_and_main_forward_relationships(self, tmp_path):
+        """Verify render_area appends --relationships flags and main() forwards non-empty CandidateArea.relationships."""
+        from unittest.mock import MagicMock
+        from scripts.build_pages import CandidateArea, main, render_area
+
+        with patch("scripts.build_pages.subprocess.run", return_value=MagicMock(returncode=0, stderr="")) as mock_run:
+            render_area(
+                "hinted_area",
+                Path("a.are"),
+                False,
+                tmp_path,
+                relationships=[Path("a.json"), Path("b.json")],
+            )
+            cmd_with_rels = mock_run.call_args.args[0]
+            rel_flags = [
+                cmd_with_rels[i + 1]
+                for i, tok in enumerate(cmd_with_rels)
+                if tok == "--relationships"
+            ]
+            assert rel_flags == ["a.json", "b.json"]
+
+            render_area("default_area", Path("b.are"), False, tmp_path)
+            cmd_without_rels = mock_run.call_args.args[0]
+            assert "--relationships" not in cmd_without_rels
+
+        cand_default = CandidateArea("ROM 2.4 / Composite", "midgaard_region", [Path("a.are")], False)
+        cand_hinted = CandidateArea(
+            "ROM 2.4 / Composite",
+            "midgaard_region_hints",
+            [Path("a.are")],
+            False,
+            relationships=(Path("examples/relationships/midgaard_region.json"),),
+        )
+        with patch("scripts.build_pages.resolve_candidate_areas", return_value=[cand_default, cand_hinted]):
+            with patch("scripts.build_pages.render_area", return_value=1.0) as mock_render:
+                with patch("scripts.build_pages.generate_index_html"):
+                    with patch("sys.argv", ["build_pages.py", "--outdir", str(tmp_path)]):
+                        main()
+
+        assert mock_render.call_count == 2
+        assert "relationships" not in mock_render.call_args_list[0].kwargs
+        assert mock_render.call_args_list[1].kwargs["relationships"] == (
+            Path("examples/relationships/midgaard_region.json"),
+        )
 
     def test_render_composite_area_generates_artifacts_and_resolves_cross_exits(self, tmp_path):
         """Verify rendering composite area generates artifacts and resolves cross-area exit 3700<->3001 as internal exit."""

@@ -1,0 +1,470 @@
+{
+  "relationships": [
+    {
+      "kind": "spatial_link",
+      "src": 3051,
+      "dst": 3200,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "midgaard: West Bridge (#3051) crosses directly over On the River (#3200, Under the Bridge; 'the river flows west through an opening in the wall ten feet below the bridge')."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 3254,
+      "dst": 3202,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "midgaard: The South Bridge (#3254) crosses directly over On the River (#3202; 'A bridge passes overhead, connecting the dump to the promenade' / 'Below you are the swift-moving currents')."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 3253,
+      "dst": 3205,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "midgaard: East Bridge (#3253) crosses directly over On the River (#3205; 'Overhead you can see the stone buttresses of the eastern bridge' / 'Below you, the river flows')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3049,
+      "dst": 3203,
+      "slope": "down",
+      "note": "midgaard: Levee (#3049) bank slopes south down onto On the River (#3203; 'The river bank is very low making it possible to enter the river')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3150,
+      "dst": 3203,
+      "slope": "down",
+      "note": "midgaard: Kate's Diner (#3150) doorway leads north down onto the boat dock and On the River (#3203)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3001,
+      "dst": 3005,
+      "slope": "down",
+      "note": "midgaard: The Temple Of Mota (#3001) stands atop a huge mound with large marble steps descending south to The Temple Square (#3005) below ('Large steps lead down through the grand temple gate, descending the huge mound upon which the temple is built and ends on the temple square below'; reverse #3005: 'Huge marble steps lead up to the temple gate')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 3032,
+      "dst": 3031,
+      "relation": "same_z",
+      "min_distance": 0,
+      "note": "midgaard: Isolated Pet Shop Store (#3032) is the back storage room immediately adjoining The Pet Shop (#3031) ('It is vital that this room be immediately after the pet shop'), placing it on the same ground floor level rather than subterranean Z=0."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4059,
+      "dst": 4060,
+      "slope": "down",
+      "note": "moria.are: #4059 states 'You sense that the tunnel leads slightly down' along its east exit to #4060 (baseline moria.json slope; resolves the #4024-#4059 Z-warp cycle)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4052,
+      "dst": 4100,
+      "slope": "down",
+      "note": "moria.are: #4100 reverse description from #4052 states 'Suddenly you feel that the tunnel leads slightly down' (baseline moria.json slope)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4104,
+      "dst": 4152,
+      "slope": "down",
+      "note": "moria.are: #4104 states 'The tunnel starts sloping down towards the west' and #4152 states 'You suddenly feel that the tunnel leads down' (baseline moria.json slope)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4038,
+      "dst": 4039,
+      "slope": "up",
+      "note": "moria.are: #4038 ('Base of the mountain') exits east onto #4039 ('A trail up the mountain')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4039,
+      "dst": 4040,
+      "slope": "up",
+      "note": "moria.are: #4039 ('A trail up the mountain') exits east onto #4040 ('The mountain top.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6123,
+      "dst": 9774,
+      "slope": "down",
+      "note": "haon: Junction on the river bank (#6123) slopes south down onto On the Dark River (#9774, newthalos.are), matching the Midgaard/Dark River surface elevation."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7215,
+      "dst": 7216,
+      "slope": "down",
+      "note": "sewer: #7215 ('The half-wet drain.') states 'south however the drain runs down into some water', descending into underwater #7216 ('Under water in the sewer.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7217,
+      "dst": 7216,
+      "slope": "down",
+      "note": "sewer: #7217 ('The half-dry drain.') states 'To the north the drain runs a little bit downwards into some water', descending into underwater #7216 ('Under water in the sewer.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7229,
+      "dst": 7230,
+      "slope": "up",
+      "note": "sewer: #7229 ('The strange sewer') states 'West the drain runs slightly upwards', corroborated by #7230 ('Both to the east and west the pipe seems to run down')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7230,
+      "dst": 7231,
+      "slope": "down",
+      "note": "sewer: #7230 ('The damp sewer') states 'Both to the east and west the pipe seems to run down' leading west to #7231 ('The strange sewer')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 317,
+      "dst": 345,
+      "slope": "down",
+      "note": "plains: Grassy plains (#317) warn of VERY steep slopes to the south; Steep slope (#345) explicitly describes climbing down the slope and falling."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 324,
+      "dst": 901,
+      "slope": "up",
+      "note": "olympus: The steep foothills (#324, plains.are) look north at 'the mountains towering over you' and exit north onto Mountain (#901, olympus.are), where 'You are climbing a large mountain which towers over Ofcol. The path continues up the mountain'."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6562,
+      "dst": 6500,
+      "slope": "up",
+      "note": "dwarven.are: #6562 stands 'at the foot of the mountains' exiting east to #6500, which states 'You can climb back down the mountains to the west'."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6501,
+      "dst": 6502,
+      "slope": "up",
+      "note": "dwarven.are: #6501 ('Path, base of mountain', 'bottom of a rugged mountain') exits north to #6502 ('Path, middle of mountain')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6502,
+      "dst": 6503,
+      "slope": "up",
+      "note": "dwarven.are: #6502 ('middle of the mountain', 'top of the mountain is very near to the north') exits north to #6503 ('Top of mountain': 'To the south you see a path leading down the mountain')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2051,
+      "dst": 2052,
+      "slope": "down",
+      "note": "catacomb.are: #2051 ('Ruined monument': 'entered through a basement to the east') exits east into #2052 ('Basement': 'smells like ...BATS down here! ... stairs go up into the building and a broken window leads west'); resolves the #2046-#2047 Z-warp cycle and stacks #2052 under #2046."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2064,
+      "dst": 2063,
+      "slope": "down",
+      "note": "catacomb.are: #2064 explicitly states 'The tunnel slopes noticeably down to the north and you sense the surface could be reached to the south' along its north exit to #2063."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6302,
+      "dst": 6305,
+      "slope": "down",
+      "note": "arachnos: Webby Passage (#6302) explicitly states 'The eastward path goes down a bit' along its east exit to Beneath the Busy Path (#6305), which lies directly beneath On the Busy Path (#6306, up from #6305)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9535,
+      "dst": 9543,
+      "slope": "down",
+      "note": "newthalos: West Ishtar Drive (#9535) slopes south down onto Boat Ramp (#9543; 'the trail of water heading down to the boat ramp. Catching your balance as you start to slide on the slick pavement you grab on to the handrail'), resolving the [BASELINE_WARP_SEVERED warp_ramp_axes=(2,)] cycle on #9510 <-> #9512."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9794,
+      "dst": 9795,
+      "slope": "down",
+      "note": "newthalos: Near the shore (#9794) descends east onto On a dock (#9795; 'The road ends here turning into a small dirt path leading down the beach and onto a dock'), closing the Ishtar River / Dragon Sea / Eastern Road Z-loop."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9620,
+      "dst": 9613,
+      "slope": "up",
+      "note": "newthalos: The Temple Square (#9620) climbs north up marble steps to The Temple Gates (#9613; 'Huge marble steps lead up to the gates of the temple'), preserving north+up alignment while severing redundant parallel up/down warps."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9545,
+      "dst": 9654,
+      "slope": "up",
+      "note": "newthalos: West Casbah (#9545) climbs south up marble stairs to City Hall (#9654; 'Looking south marble stairs rise towards the entrance of city hall', corroborated by #9546 'West of here you see the steps of the city hall')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9735,
+      "dst": 9736,
+      "slope": "down",
+      "note": "newthalos: The River of Lost Souls (#9735) cascades one-way south down into #9736 ('The river begins to speed up as it cascades down this mountain crevase')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9737,
+      "dst": 9738,
+      "slope": "down",
+      "note": "newthalos: The River of Lost Souls (#9737) flows south down into #9738 ('The river rapidly flows down this crack in the side of the mountain to the south')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9738,
+      "dst": 9739,
+      "slope": "down",
+      "note": "newthalos: The River of Lost Souls (#9738) drops south into A Split in the River (#9739; 'The waters of the river crash down upon a rock and split into two bodies of water')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9722,
+      "dst": 9744,
+      "slope": "down",
+      "note": "newthalos: Ishtar River (#9722) descends east out of the mountains into #9744 ('The river begins its decent out of the mountains now and continues its flow to the east')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 9631,
+      "dst": 9630,
+      "relation": "same_z",
+      "min_distance": 0,
+      "note": "newthalos: Isolated The Mercenary's Guild (#9631; 'This is the storage room for the mercenaries to be hired') shares city ground floor Z with The Mercenary's Guild (#9630)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 9706,
+      "dst": 9621,
+      "relation": "same_z",
+      "min_distance": 0,
+      "note": "newthalos: Isolated Nabil's Back Room (#9706; 'Nabil's pets are kept here') shares city ground floor Z with Nabil's Exotic Animals (#9621)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3458,
+      "dst": 3472,
+      "slope": "down",
+      "note": "chapel: One-way south exit from The Catacombs (#3458) drops/falls down into The Short Way to Hell (#3472) ('You fall ... Slowly you are cooking as you fall further ... and fall ... and STOP...!!'), resolving the [BASELINE_WARP_SEVERED] same-ray collision against Stone Archway (#10401 -> south -> #3472)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 10528,
+      "dst": 10538,
+      "slope": "down",
+      "note": "tohell: #10528 ('Reactor Control Room') states 'A large glass window looks out onto the reactor floor below. There are some stairs down to the reactor floor to the south', corroborated by #10538 ('A stairway to the control room is to the north')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 1574,
+      "dst": 1575,
+      "slope": "down",
+      "note": "gnome: Mine Shaft (#1574) exits south into Entrance to a Dungeon (#1575) where 'The floor dips slightly as you walk into this dark and nasty place', descending toward the deepest mine shafts (#1576)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8905,
+      "dst": 8908,
+      "slope": "down",
+      "note": "grove: #8905 ('The sacred glade') states 'to the south a wide, sunny field slopes down to a sparkling lake', descending south into #8908 ('The sunny field')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8907,
+      "dst": 8908,
+      "slope": "down",
+      "note": "grove: #8907 ('The holy grove') states 'To the east, You can see a wide, open field, sloping gently down towards a bright, glittering lake', descending east into #8908 ('The sunny field')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8919,
+      "dst": 8908,
+      "slope": "down",
+      "note": "grove: #8919 ('The terrace') states 'To the west, there is a splendid view over the field down over the lake', stepping down west from the elevated terrace into #8908 ('The sunny field')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9205,
+      "dst": 9206,
+      "slope": "down",
+      "note": "canyon: Vista (#9205) states 'The path descends to the north to another overlook' leading to The Overlook (#9206)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9223,
+      "dst": 9225,
+      "slope": "down",
+      "note": "canyon: Darkest Caves (#9225, south of Darker Caves #9223) states 'You suddenly realize that the path has descended quite a bit', paired with #9224 -> #9226."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9224,
+      "dst": 9226,
+      "slope": "down",
+      "note": "canyon: Darkest Caves (#9226, south of Darker Caves #9224) states 'You suddenly realize that the path has descended quite a bit', closing the #9223-#9224-#9226-#9225 Z-cycle."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9246,
+      "dst": 9248,
+      "slope": "down",
+      "note": "canyon: Electric Pathway (#9246, west of Mesa West #9253) states 'To the north there is a sunken-in area', descending into The Electric Playground (#9248)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1641,
+      "dst": 1624,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "wyvern: On the Balcony (#1641, second level west of #1640) states 'You are on the balcony overlooking the Grand lobby'; The Grand Lobby (#1624, west of #1625) states 'A highly ornate balcony surrounds the lobby', directly 3 steps west of the Eastern Tower stairs (#1631->#1635->#1636)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1627,
+      "dst": 1629,
+      "direction": "east",
+      "bidirectional": true,
+      "note": "wyvern: Kitchen (#1627, north of #1625) states 'a serving hatch east' and The Dining Hall (#1629, north of #1626, east of #1625) corroborates 'a serving hatch west', aligning both rooms east-west without a traversable exit."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2307,
+      "dst": 2310,
+      "slope": "up",
+      "note": "mahntor: Up the rocky hillside (#2310, south of The bloody intersection #2307) states 'You are climbing on a rocky hillside ... it drops away to the north.'"
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2329,
+      "dst": 2330,
+      "slope": "up",
+      "note": "mahntor: The turn in the swampy path (#2330, east of #2329) states 'this place is elevated above the rest of the swamp'."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2330,
+      "dst": 2331,
+      "slope": "down",
+      "note": "mahntor: The turn in the swampy path (#2330) is elevated above the swamp, and The swampy path (#2331, south of #2330) corroborates 'Harder ground rises to the north'."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2336,
+      "dst": 2339,
+      "slope": "up",
+      "note": "mahntor: The solid path (#2339, east of Lost in the Mist #2336) states 'A solid path rises out of the misty swamp' (hills terrain rising out of the swamp)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2368,
+      "dst": 2375,
+      "slope": "up",
+      "note": "mahntor: The road to the Keep of Mahn-Tor (#2375, east of city street #2368) is mountain terrain stating 'You walk up a steep rocky road'."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2375,
+      "dst": 2377,
+      "slope": "up",
+      "note": "mahntor: The road to the Keep of Mahn-Tor (#2375) states 'It leads up a steep grade to the east. At the end of this steep road, you see a huge keep' (#2377 Before the Keep of Mahn-Tor)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 5006,
+      "dst": 5007,
+      "slope": "up",
+      "note": "eastern: A long narrow tunnel (#5006) rises east to A wide tunnel (#5007; 'The tunnel rises sharply to the east.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 5007,
+      "dst": 5027,
+      "slope": "down",
+      "note": "eastern: A wide tunnel (#5007) dives down east onto The Sands of Sorrow (#5027; 'To the east the tunnel dives down into a bright light.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 5064,
+      "dst": 5065,
+      "slope": "down",
+      "note": "eastern: The cave mouth (#5064) slopes west down into The mysterious lair. (#5065; 'The cave slopes down into the darkness', corroborated by #5067 'The floor seems to level off a little')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 5069,
+      "dst": 5070,
+      "slope": "up",
+      "note": "eastern: A small cavern. (#5069) slopes north up into A small shaft (#5070; 'The floor now slopes upwards.')."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 8717,
+      "dst": 8718,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "pyramid: A Slippery Hole (#8717) falls down into Under the Hole (#8718; 'You fall for what seems like an eternity, and smash into the stones below... You are in a small chamber underneath the slippery hole, far below the pyramid now'), reconnecting #8718..#8723 directly beneath #8717."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8730,
+      "dst": 8731,
+      "slope": "up",
+      "note": "pyramid: The Ancient Hall (#8730) climbs south up steps onto A Raised Dais (#8731; 'Some steps lead to a raised dais to the south', corroborated by #8731 'cannot see past the steps of the dais')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8747,
+      "dst": 8753,
+      "slope": "up",
+      "note": "pyramid: A Sandstone Crypt (#8747; 'a hole in the wall to the south, through which sand pours from the desert outside') exits south up onto A Massive Sand Dune (#8753; 'At the foot of the sand dune to the north you see a small hole')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8757,
+      "dst": 8758,
+      "slope": "up",
+      "note": "pyramid: A Swirling Sandstorm (#8757) exits south up onto A Massive Sand Dune (#8758; 'clamber up on this sand dune')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8758,
+      "dst": 8759,
+      "slope": "down",
+      "note": "pyramid: A Massive Sand Dune (#8758) slides south down into Through the Hole in the Sand (#8759; 'reachable by climbing up the small sandy slope down which you slid'), keeping #8758->#8759 intact over the #8759->up->#8753 sandstorm teleport."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 7910,
+      "dst": 7903,
+      "direction": "east",
+      "bidirectional": true,
+      "note": "redferne: Isolated Artifact room of Naris (#7903) lies directly east behind the hidden steel safe door of The Treasure room (#7910) (#7910: 'This place is gloomy. The only visible exit is west, through the oak door' with east sentinel -> -1; #7903: 'This is gloomy and dark room... The only way out seems to be west, through the low steel door' with west sentinel -> -1)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 7912,
+      "dst": 7900,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "redferne: The Balcony of Redferne's Residence (#7912) looks directly down onto Outside Redferne's residence (#7900) ('Down below you can see the entrance of this magnificent building', with down sentinel -> -1 looking onto the clouds; #7912 sits south of Bedroom #7911 directly above Southern Hall #7901, which is directly north of #7900)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7776,
+      "dst": 7777,
+      "slope": "up",
+      "note": "astral: The Altar Chamber (#7776) describes 'columnar statues of githyanki turned towards the altar standing at the top of a series of steps' to the north, and Before the Altar (#7777) confirms 'You have climbed the mighty steps of the altar chamber'."
+    }
+  ]
+}
