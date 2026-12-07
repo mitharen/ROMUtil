@@ -3,13 +3,63 @@
 from __future__ import annotations
 
 import collections
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+import logging
 from typing import Any, Collection, Mapping, Sequence
 
 from romutil.layout.geometry.primitives import BoundingBox3D
-from romutil.models import Room, TerrainType
+from romutil.models import Direction, Room, TerrainType
+from romutil.relationships import (
+    AxisConstraint,
+    RelationshipKind,
+    RoomRelationship,
+)
 from romutil.types import Coord3D, WorldGraph
+
+logger = logging.getLogger(__name__)
+
+_DIRECTION_OFFSETS: dict[Direction, tuple[int, int, int]] = {
+    Direction.north: (0, 1, 0),
+    Direction.east: (1, 0, 0),
+    Direction.south: (0, -1, 0),
+    Direction.west: (-1, 0, 0),
+    Direction.up: (0, 0, 1),
+    Direction.down: (0, 0, -1),
+    Direction.northeast: (1, 1, 0),
+    Direction.northwest: (-1, 1, 0),
+    Direction.southeast: (1, -1, 0),
+    Direction.southwest: (-1, -1, 0),
+}
+
+_OFFSET_TO_DIRECTION: dict[tuple[int, int, int], Direction] = {
+    vec: direction for direction, vec in _DIRECTION_OFFSETS.items()
+}
+
+
+def direction_to_displacement(direction: int | Direction) -> tuple[int, int, int]:
+    """Convert an exit direction or integer into a 3D displacement vector (dx, dy, dz)."""
+    if isinstance(direction, Direction):
+        d = direction
+    else:
+        d = Direction(direction)
+    return _DIRECTION_OFFSETS[d]
+
+
+def invert_displacement(disp: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Return the negated 3D displacement tuple."""
+    return (-int(disp[0]), -int(disp[1]), -int(disp[2]))
+
+
+def displacement_to_direction_hint(disp: tuple[int, int, int]) -> int:
+    """Return the closest canonical Direction integer for a 3D displacement tuple."""
+    norm = (int(disp[0]), int(disp[1]), int(disp[2]))
+    if norm in _OFFSET_TO_DIRECTION:
+        return int(_OFFSET_TO_DIRECTION[norm])
+    planar = (norm[0], norm[1], 0)
+    if planar in _OFFSET_TO_DIRECTION:
+        return int(_OFFSET_TO_DIRECTION[planar])
+    raise ValueError(f"Displacement {disp!r} cannot be mapped to a canonical Direction.")
 
 
 class TreeNodeType(str, Enum):
@@ -59,10 +109,13 @@ class BridgeCut:
     direction: int
     weight: int = 1
     anchor_vnum: int | None = None
+    displacement: tuple[int, int, int] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.bridge_edge, tuple):
             object.__setattr__(self, "bridge_edge", tuple(self.bridge_edge))
+        if self.displacement is not None and not isinstance(self.displacement, tuple):
+            object.__setattr__(self, "displacement", tuple(int(c) for c in self.displacement))
 
 
 @dataclass(frozen=True)
@@ -75,6 +128,25 @@ class LayoutEdge:
     weight: int = 1
     cut: bool = False
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    displacement: tuple[int, int, int] | None = None
+
+    def __post_init__(self) -> None:
+        if self.displacement is not None and not isinstance(self.displacement, tuple):
+            object.__setattr__(self, "displacement", tuple(int(c) for c in self.displacement))
+
+
+def get_edge_displacement(edge: LayoutEdge) -> tuple[int, int, int]:
+    """Return the effective 3D displacement vector for a LayoutEdge."""
+    if edge.displacement is not None:
+        return edge.displacement
+    return direction_to_displacement(edge.direction)
+
+
+def bridge_cut_displacement(contract: BridgeCut) -> tuple[int, int, int]:
+    """Return the effective 3D displacement vector for a BridgeCut contract."""
+    if contract.displacement is not None:
+        return contract.displacement
+    return direction_to_displacement(contract.direction)
 
 
 @dataclass(frozen=True)
@@ -85,16 +157,23 @@ class LayoutGraph:
     edges: Sequence[LayoutEdge]
     coord_unit: int | None = None
     virtual_rooms: frozenset[int] = frozenset()
+    axis_constraints: tuple[AxisConstraint, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.edges, tuple):
             object.__setattr__(self, "edges", tuple(self.edges))
         if not isinstance(self.virtual_rooms, frozenset):
             object.__setattr__(self, "virtual_rooms", frozenset(self.virtual_rooms))
+        if not isinstance(self.axis_constraints, tuple):
+            object.__setattr__(self, "axis_constraints", tuple(self.axis_constraints))
 
     @classmethod
-    def from_world_graph(cls, graph: WorldGraph) -> LayoutGraph:
-        """Convert a WorldGraph into a LayoutGraph."""
+    def from_world_graph(
+        cls,
+        graph: WorldGraph,
+        relationships: Sequence[RoomRelationship] = (),
+    ) -> LayoutGraph:
+        """Convert a WorldGraph into a LayoutGraph, optionally applying external relationships."""
         edges: list[LayoutEdge] = []
         ext_sources: dict[int, set[int]] = collections.defaultdict(set)
         ext_dirs: dict[int, set[int]] = collections.defaultdict(set)
@@ -127,10 +206,106 @@ class LayoutGraph:
                 )
                 virtual_rooms.add(dst)
 
+        axis_constraints: list[AxisConstraint] = []
+        for rel in relationships:
+            if rel.src not in rooms or rel.dst not in rooms:
+                continue
+
+            if rel.kind == RelationshipKind.EXIT_SLOPE:
+                matched = False
+                for idx, edge in enumerate(edges):
+                    if edge.src == rel.src and edge.dst == rel.dst:
+                        try:
+                            base_disp = get_edge_displacement(edge)
+                        except ValueError:
+                            continue
+                        new_disp = (
+                            (base_disp[0], base_disp[1], rel.slope_z)
+                            if rel.slope_z is not None
+                            else rel.displacement
+                        )
+                        assert new_disp is not None
+                        edges[idx] = replace(
+                            edge,
+                            weight=max(edge.weight, rel.min_distance),
+                            displacement=new_disp,
+                            metadata={
+                                **edge.metadata,
+                                "external_relationship": True,
+                                "exit_slope": True,
+                            },
+                        )
+                        matched = True
+                    elif rel.bidirectional and edge.src == rel.dst and edge.dst == rel.src:
+                        try:
+                            rev_base = get_edge_displacement(edge)
+                        except ValueError:
+                            continue
+                        if rel.slope_z is not None:
+                            new_rev_disp = (rev_base[0], rev_base[1], -rel.slope_z)
+                        else:
+                            assert rel.displacement is not None
+                            new_rev_disp = invert_displacement(rel.displacement)
+                        edges[idx] = replace(
+                            edge,
+                            weight=max(edge.weight, rel.min_distance),
+                            displacement=new_rev_disp,
+                            metadata={
+                                **edge.metadata,
+                                "external_relationship": True,
+                                "exit_slope": True,
+                            },
+                        )
+                        matched = True
+                if not matched:
+                    logger.warning(
+                        "External exit_slope relationship %d -> %d matched no loaded exit; ignoring.",
+                        rel.src,
+                        rel.dst,
+                    )
+            elif rel.kind == RelationshipKind.SPATIAL_LINK:
+                assert rel.displacement is not None
+                disp = rel.displacement
+                dir_hint = displacement_to_direction_hint(disp)
+                disp_field = None if sum(1 for c in disp if c != 0) == 1 else disp
+                link_meta = {
+                    "external_relationship": True,
+                    "traversable": False,
+                }
+                edges.append(
+                    LayoutEdge(
+                        src=rel.src,
+                        dst=rel.dst,
+                        direction=dir_hint,
+                        weight=rel.min_distance,
+                        displacement=disp_field,
+                        metadata=link_meta,
+                    )
+                )
+                if rel.bidirectional:
+                    inv_disp = invert_displacement(disp)
+                    inv_hint = displacement_to_direction_hint(inv_disp)
+                    inv_disp_field = (
+                        None if sum(1 for c in inv_disp if c != 0) == 1 else inv_disp
+                    )
+                    edges.append(
+                        LayoutEdge(
+                            src=rel.dst,
+                            dst=rel.src,
+                            direction=inv_hint,
+                            weight=rel.min_distance,
+                            displacement=inv_disp_field,
+                            metadata=dict(link_meta),
+                        )
+                    )
+            elif rel.kind == RelationshipKind.AXIS_CONSTRAINT:
+                axis_constraints.append(rel.to_axis_constraint())
+
         return cls(
             rooms=rooms,
             edges=tuple(edges),
             virtual_rooms=frozenset(virtual_rooms),
+            axis_constraints=tuple(axis_constraints),
         )
 
 
@@ -166,6 +341,7 @@ class WarpRampChord:
     weight: int = 1
     is_compacted: bool = False
     transverse_extent: tuple[int, int] = (0, 0)
+    displacement: tuple[int, int, int] | None = None
 
     def __post_init__(self) -> None:
         normalized = tuple(sorted({int(a) for a in self.warp_ramp_axes}))
@@ -230,10 +406,10 @@ class SolveTreeNode:
                 pass
         if "poles" in self.metadata:
             return CutType.SPLIT_PAIR
-        if "anchor_vnum" in self.metadata:
-            return CutType.ARTICULATION_POINT
         if "bridge_edge" in self.metadata:
             return CutType.BRIDGE
+        if "anchor_vnum" in self.metadata:
+            return CutType.ARTICULATION_POINT
         return None
 
     @property
@@ -243,24 +419,41 @@ class SolveTreeNode:
         if isinstance(contract, (SplitPairCut, ArticulationPointCut, BridgeCut)):
             return contract
         raw_cut = self.metadata.get("cut_type")
-        if raw_cut == CutType.SPLIT_PAIR or raw_cut == "split_pair" or "poles" in self.metadata:
+        parsed_cut: CutType | None = None
+        if isinstance(raw_cut, CutType):
+            parsed_cut = raw_cut
+        elif isinstance(raw_cut, str):
+            try:
+                parsed_cut = CutType(raw_cut)
+            except ValueError:
+                pass
+        if parsed_cut == CutType.SPLIT_PAIR or (parsed_cut is None and "poles" in self.metadata):
             poles = self.metadata.get("poles")
             if poles is not None and len(poles) == 2:
                 return SplitPairCut(poles=(int(poles[0]), int(poles[1])))
-        if raw_cut == CutType.ARTICULATION_POINT or raw_cut == "articulation_point" or "anchor_vnum" in self.metadata:
-            anchor = self.metadata.get("anchor_vnum")
-            if anchor is not None:
-                return ArticulationPointCut(anchor_vnum=int(anchor))
-        if raw_cut == CutType.BRIDGE or raw_cut == "bridge" or "bridge_edge" in self.metadata:
+        if parsed_cut == CutType.BRIDGE or (parsed_cut is None and "bridge_edge" in self.metadata):
             edge = self.metadata.get("bridge_edge")
             if edge is not None and len(edge) == 2:
                 raw_anchor = self.metadata.get("anchor_vnum")
+                raw_disp = self.metadata.get("displacement")
+                disp = (
+                    (int(raw_disp[0]), int(raw_disp[1]), int(raw_disp[2]))
+                    if raw_disp is not None
+                    else None
+                )
                 return BridgeCut(
                     bridge_edge=(int(edge[0]), int(edge[1])),
                     direction=int(self.metadata.get("direction", 0)),
                     weight=int(self.metadata.get("weight", 1)),
                     anchor_vnum=int(raw_anchor) if raw_anchor is not None else None,
+                    displacement=disp,
                 )
+        if parsed_cut == CutType.ARTICULATION_POINT or (
+            parsed_cut is None and "anchor_vnum" in self.metadata
+        ):
+            anchor = self.metadata.get("anchor_vnum")
+            if anchor is not None:
+                return ArticulationPointCut(anchor_vnum=int(anchor))
         return None
 
     @property

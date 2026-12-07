@@ -14,46 +14,46 @@ from romutil.layout.ir import (
     LayoutEdge,
     LayoutGraph,
     SimplifiedGraph,
+    direction_to_displacement,
+    get_edge_displacement,
+    invert_displacement,
 )
 from romutil.layout.protocols import GraphSimplifier
 from romutil.layout.simplification.hallways import (
     uncompact_forced_crossing_corridors,
     uncompact_severed_corridors,
 )
-from romutil.models import Direction
 from romutil.types import LayoutOptions
 
-_DIRECTION_OFFSETS: dict[Direction, tuple[int, int, int]] = {
-    Direction.north: (0, 1, 0),
-    Direction.south: (0, -1, 0),
-    Direction.east: (1, 0, 0),
-    Direction.west: (-1, 0, 0),
-    Direction.up: (0, 0, 1),
-    Direction.down: (0, 0, -1),
-    Direction.northeast: (1, 1, 0),
-    Direction.northwest: (-1, 1, 0),
-    Direction.southeast: (1, -1, 0),
-    Direction.southwest: (-1, -1, 0),
-}
+
+def _edge_has_independent_axes(edge: LayoutEdge) -> bool:
+    """Return True if edge carries a multi-axis displacement with independent step lengths."""
+    return edge.displacement is not None and sum(1 for c in edge.displacement if c != 0) > 1
 
 
-def direction_to_displacement(direction: int | Direction) -> tuple[int, int, int]:
-    """Convert an exit direction or integer into a 3D displacement vector (dx, dy, dz).
-
-    Args:
-        direction: Direction enum member or integer representation.
-
-    Returns:
-        3D unit integer displacement tuple (dx, dy, dz).
-
-    Raises:
-        ValueError: If direction is not a recognized Direction value.
-    """
-    if isinstance(direction, Direction):
-        d = direction
-    else:
-        d = Direction(direction)
-    return _DIRECTION_OFFSETS[d]
+def _expand_cycle_vectors(
+    cycle_vectors: Sequence[tuple[int, int, int]],
+    independent_flags: Sequence[bool],
+) -> list[tuple[int, int, int]]:
+    """Expand independent multi-axis displacement vectors into single-axis steps."""
+    expanded: list[tuple[int, int, int]] = []
+    for vec, is_indep in zip(cycle_vectors, independent_flags):
+        if not is_indep:
+            expanded.append(vec)
+            continue
+        added = False
+        if vec[0] != 0:
+            expanded.append((vec[0], 0, 0))
+            added = True
+        if vec[1] != 0:
+            expanded.append((0, vec[1], 0))
+            added = True
+        if vec[2] != 0:
+            expanded.append((0, 0, vec[2]))
+            added = True
+        if not added:
+            expanded.append(vec)
+    return expanded
 
 
 def is_euclidean_satisfiable(cycle_vectors: Sequence[tuple[int, int, int]]) -> bool:
@@ -227,7 +227,9 @@ def _deduplicate_same_ray_entrances(
     g = nx.Graph()
     g.add_nodes_from(graph.rooms)
     undirected_edge_map: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(list)
-    buckets: dict[tuple[int, int], list[tuple[LayoutEdge, int]]] = collections.defaultdict(list)
+    buckets: dict[tuple[int, tuple[int, int, int]], list[tuple[LayoutEdge, int]]] = (
+        collections.defaultdict(list)
+    )
 
     for edge in active_edges:
         if edge.cut:
@@ -241,20 +243,19 @@ def _deduplicate_same_ray_entrances(
             and edge.dst in graph.rooms
             and edge.src != edge.dst
         ):
-            try:
-                d = Direction(edge.direction)
-            except ValueError:
+            disp = _safe_edge_displacement(edge)
+            if disp is None or disp == (0, 0, 0):
                 continue
-            buckets[(edge.src, int(d))].append((edge, edge.dst))
-            buckets[(edge.dst, int(d.invert()))].append((edge, edge.src))
+            buckets[(edge.src, disp)].append((edge, edge.dst))
+            buckets[(edge.dst, invert_displacement(disp))].append((edge, edge.src))
 
     severed_ids: set[int] = set()
-    for center, ray_dir_int in sorted(buckets):
+    for center, ray_disp in sorted(buckets):
         if virtual_only and center not in graph.virtual_rooms:
             continue
         bucket_entries = [
             (edge, nbr)
-            for edge, nbr in buckets[(center, ray_dir_int)]
+            for edge, nbr in buckets[(center, ray_disp)]
             if id(edge) not in severed_ids
         ]
         by_nbr: dict[int, list[LayoutEdge]] = collections.defaultdict(list)
@@ -268,11 +269,15 @@ def _deduplicate_same_ray_entrances(
             *,
             _center: int = center,
             _by_nbr: Mapping[int, list[LayoutEdge]] = by_nbr,
-        ) -> tuple[bool, bool, int, int, int]:
+        ) -> tuple[bool, bool, bool, int, int, int]:
             pair = (min(_center, nbr), max(_center, nbr))
             pair_edges = [
                 e for e in undirected_edge_map.get(pair, []) if id(e) not in severed_ids
             ]
+            has_external = any(
+                bool(e.metadata and e.metadata.get("external_relationship"))
+                for e in _by_nbr[nbr]
+            )
             bidir_or_corridor = _is_bidirectional_or_corridor(
                 pair[0], pair[1], pair_edges
             )
@@ -282,6 +287,7 @@ def _deduplicate_same_ray_entrances(
             max_weight = max(e.weight for e in _by_nbr[nbr])
             deg_nbr = int(g.degree(nbr))
             return (
+                has_external,
                 bidir_or_corridor,
                 has_outgoing_from_center,
                 max_weight,
@@ -306,7 +312,7 @@ def _deduplicate_same_ray_entrances(
 def _safe_edge_displacement(edge: LayoutEdge) -> tuple[int, int, int] | None:
     """Return 3D unit displacement for an edge, or None if its direction is invalid."""
     try:
-        return direction_to_displacement(edge.direction)
+        return get_edge_displacement(edge)
     except ValueError:
         return None
 
@@ -570,10 +576,16 @@ def _select_best_chord_pair(
         int,
         int,
         int,
+        int,
         tuple[int, int],
     ]:
         u_node, v_node = pair
         edges = undirected_edge_map.get(pair, [])
+        external_rank = (
+            1
+            if any(bool(e.metadata and e.metadata.get("external_relationship")) for e in edges)
+            else 0
+        )
         is_bidirectional = _is_bidirectional_or_corridor(u_node, v_node, edges)
         reciprocity_rank = 1 if is_bidirectional else 0
         min_weight = min((e.weight for e in edges), default=1)
@@ -627,6 +639,7 @@ def _select_best_chord_pair(
                 1 if _has_short_alternative_path(g, u_node, v_node, max_hops=9) else 0
             )
             return (
+                external_rank,
                 reciprocity_rank,
                 one_way_parallel_rank,
                 fanout_rank,
@@ -643,6 +656,7 @@ def _select_best_chord_pair(
                 pair,
             )
         return (
+            external_rank,
             reciprocity_rank,
             one_way_parallel_rank,
             1,
@@ -705,7 +719,10 @@ def _find_global_axis_warp_cycle_with_axis(
             path_edges.reverse()
             cycle_edges = [strict_edge, *path_edges]
             cycle_vectors = _extract_directed_cycle_vectors(cycle_edges, axis)
-            failing_axes = _find_failing_axes(cycle_vectors)
+            cycle_indep = [_edge_has_independent_axes(e) for e in cycle_edges]
+            failing_axes = _find_failing_axes(
+                _expand_cycle_vectors(cycle_vectors, cycle_indep)
+            )
             ramp_rank = 0 if failing_axes == (axis,) else (1 if axis in failing_axes else 2)
             key = (
                 ramp_rank,
@@ -852,6 +869,7 @@ def _sever_imbalanced_one_way_portals(
                 or _is_bidirectional_or_corridor(pair[0], pair[1], edges)
                 or edge.src in virtual_rooms
                 or edge.dst in virtual_rooms
+                or bool(edge.metadata and edge.metadata.get("external_relationship"))
             ):
                 continue
             disp = _safe_edge_displacement(edge)
@@ -991,8 +1009,10 @@ class WarpSeverer:
         for edge in active_edges:
             if edge.src == edge.dst:
                 try:
-                    disp = direction_to_displacement(edge.direction)
-                    satisfiable = is_euclidean_satisfiable([disp])
+                    disp = get_edge_displacement(edge)
+                    satisfiable = is_euclidean_satisfiable(
+                        _expand_cycle_vectors([disp], [_edge_has_independent_axes(edge)])
+                    )
                 except ValueError:
                     satisfiable = False
                 if not satisfiable:
@@ -1018,13 +1038,24 @@ class WarpSeverer:
                     if id(e1) in removed_ids or id(e2) in removed_ids:
                         continue
                     try:
-                        d1 = direction_to_displacement(e1.direction)
-                        d2 = direction_to_displacement(e2.direction)
+                        d1 = get_edge_displacement(e1)
+                        d2 = get_edge_displacement(e2)
                     except ValueError:
                         continue
                     if e1.src == e2.dst and e1.dst == e2.src:
-                        if not is_euclidean_satisfiable([d1, d2]):
-                            edge_to_cut = e2 if e2.weight <= e1.weight else e1
+                        expanded_2 = _expand_cycle_vectors(
+                            [d1, d2],
+                            [_edge_has_independent_axes(e1), _edge_has_independent_axes(e2)],
+                        )
+                        if not is_euclidean_satisfiable(expanded_2):
+                            edge_to_cut = min(
+                                (e1, e2),
+                                key=lambda e: (
+                                    1 if (e.metadata and e.metadata.get("external_relationship")) else 0,
+                                    e.weight,
+                                    0 if e is e2 else 1,
+                                ),
+                            )
                             severed_chords.append(replace(edge_to_cut, cut=True))
                             removed_ids.add(id(edge_to_cut))
 
@@ -1112,6 +1143,7 @@ class WarpSeverer:
                 edge_to_cut = min(
                     scc_cycle,
                     key=lambda e: (
+                        1 if (e.metadata and e.metadata.get("external_relationship")) else 0,
                         1 if _is_corridor_edge(e) else 0,
                         e.weight,
                         -e.src,
@@ -1159,6 +1191,7 @@ class WarpSeverer:
                     for cycle in cycles:
                         p = len(cycle)
                         cycle_vectors: list[tuple[int, int, int]] = []
+                        cycle_indep: list[bool] = []
                         cycle_steps_valid = True
 
                         for i in range(p):
@@ -1174,20 +1207,22 @@ class WarpSeverer:
                             reverse = not bool(fwd_edges)
 
                             try:
-                                vec = direction_to_displacement(edge.direction)
+                                vec = get_edge_displacement(edge)
                                 if reverse:
-                                    vec = (-vec[0], -vec[1], -vec[2])
+                                    vec = invert_displacement(vec)
                             except ValueError:
                                 cycle_steps_valid = False
                                 break
                             cycle_vectors.append(vec)
+                            cycle_indep.append(_edge_has_independent_axes(edge))
 
                         if not cycle_steps_valid:
                             continue
 
-                        if not is_euclidean_satisfiable(cycle_vectors):
+                        expanded_vectors = _expand_cycle_vectors(cycle_vectors, cycle_indep)
+                        if not is_euclidean_satisfiable(expanded_vectors):
                             found_warp = True
-                            failing_axes = _find_failing_axes(cycle_vectors)
+                            failing_axes = _find_failing_axes(expanded_vectors)
                             candidate_pairs = [
                                 (
                                     min(cycle[i], cycle[(i + 1) % p]),
@@ -1236,6 +1271,7 @@ class WarpSeverer:
                         edge_to_cut = min(
                             scc_cycle,
                             key=lambda e: (
+                                1 if (e.metadata and e.metadata.get("external_relationship")) else 0,
                                 1 if _is_corridor_edge(e) else 0,
                                 e.weight,
                                 -e.src,
@@ -1249,7 +1285,10 @@ class WarpSeverer:
                         scc_vectors = _extract_directed_cycle_vectors(
                             scc_cycle, scc_axis
                         )
-                        failing_axes = _find_failing_axes(scc_vectors)
+                        scc_indep = [_edge_has_independent_axes(e) for e in scc_cycle]
+                        failing_axes = _find_failing_axes(
+                            _expand_cycle_vectors(scc_vectors, scc_indep)
+                        )
                         best_pair = _select_best_chord_pair(
                             candidate_pairs,
                             undirected_edge_map,
@@ -1296,6 +1335,7 @@ class WarpSeverer:
             edges=tuple(active_edges),
             coord_unit=graph.coord_unit,
             virtual_rooms=graph.virtual_rooms,
+            axis_constraints=graph.axis_constraints,
         )
         return SimplifiedGraph(
             graph=simplified_graph,

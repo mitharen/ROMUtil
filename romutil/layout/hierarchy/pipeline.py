@@ -24,7 +24,83 @@ from romutil.layout.ir import (
     WarpRampChord,
 )
 from romutil.layout.protocols import TreeBuilder
+from romutil.relationships import AxisConstraint
 from romutil.types import LayoutOptions
+
+
+def _attach_axis_constraints(
+    tree: SolveTree,
+    axis_constraints: tuple[AxisConstraint, ...],
+) -> SolveTree:
+    """Attach each axis constraint to its deepest non-WORLD_ROOT LCA node or WORLD_ROOT."""
+    if not axis_constraints:
+        return tree
+
+    subtree_rooms: dict[int, frozenset[int]] = {}
+    root_rooms = _collect_subtree_room_map(tree.root, subtree_rooms)
+    by_node: dict[int, list[AxisConstraint]] = {}
+    cross_component: list[AxisConstraint] = []
+
+    for constraint in axis_constraints:
+        if constraint.src not in root_rooms or constraint.dst not in root_rooms:
+            continue
+        cur = tree.root
+        if cur.node_type == TreeNodeType.WORLD_ROOT:
+            comp_matches = [
+                ch
+                for ch in cur.children
+                if constraint.src in subtree_rooms[id(ch)]
+                and constraint.dst in subtree_rooms[id(ch)]
+            ]
+            if len(comp_matches) != 1:
+                cross_component.append(constraint)
+                continue
+            cur = comp_matches[0]
+
+        while True:
+            child_matches = [
+                ch
+                for ch in cur.children
+                if constraint.src in subtree_rooms[id(ch)]
+                and constraint.dst in subtree_rooms[id(ch)]
+            ]
+            if len(child_matches) == 1:
+                cur = child_matches[0]
+            else:
+                break
+        by_node.setdefault(id(cur), []).append(constraint)
+
+    if not by_node and not cross_component:
+        return tree
+
+    def _rewrite(node: SolveTreeNode) -> SolveTreeNode:
+        new_children = tuple(_rewrite(ch) for ch in node.children)
+        node_added = by_node.get(id(node))
+        is_root = id(node) == id(tree.root)
+        if not node_added and not (is_root and cross_component) and new_children == tuple(node.children):
+            return node
+        new_meta = dict(node.metadata)
+        if node_added:
+            existing = tuple(new_meta.get("axis_constraints", ()))
+            new_meta["axis_constraints"] = existing + tuple(node_added)
+        if is_root and cross_component:
+            existing_cc = tuple(new_meta.get("cross_component_axis_constraints", ()))
+            new_meta["cross_component_axis_constraints"] = existing_cc + tuple(cross_component)
+        return SolveTreeNode(
+            node_id=node.node_id,
+            node_type=node.node_type,
+            rooms=node.rooms,
+            children=new_children,
+            metadata=new_meta,
+        )
+
+    new_root = _rewrite(tree.root)
+    new_components = (
+        new_root.children
+        if new_root.node_type == TreeNodeType.WORLD_ROOT
+        else (new_root,)
+    )
+    return SolveTree(root=new_root, components=new_components, graph=tree.graph)
 
 
 def _collect_subtree_room_map(
@@ -124,6 +200,7 @@ def _attach_warp_ramp_chords(
                 weight=max(1, int(chosen.weight)),
                 is_compacted=is_compacted,
                 transverse_extent=t_ext,
+                displacement=chosen.displacement,
             )
         )
 
@@ -167,6 +244,7 @@ def _attach_warp_ramp_chords(
                             weight=prev.weight,
                             is_compacted=prev.is_compacted,
                             transverse_extent=prev.transverse_extent,
+                            displacement=prev.displacement,
                         )
             new_meta["warp_ramp_chords"] = tuple(merged)
         return SolveTreeNode(
@@ -205,20 +283,25 @@ def _attach_cross_component_severed_edges(
         for room_id in subtree_map[id(comp)]:
             room_to_comp[room_id] = comp.node_id
 
-    cross_edges: set[tuple[int, int, int]] = set()
+    cross_edges: set[tuple[Any, ...]] = set()
     for edge in severed_chords:
         if edge.src == edge.dst:
             continue
         comp_src = room_to_comp.get(edge.src)
         comp_dst = room_to_comp.get(edge.dst)
         if comp_src is not None and comp_dst is not None and comp_src != comp_dst:
-            cross_edges.add((edge.src, edge.dst, int(edge.direction)))
+            if edge.displacement is not None:
+                cross_edges.add((edge.src, edge.dst, int(edge.direction), edge.displacement))
+            else:
+                cross_edges.add((edge.src, edge.dst, int(edge.direction)))
 
     if not cross_edges:
         return tree
 
     new_meta = dict(tree.root.metadata)
-    new_meta["cross_component_severed_edges"] = tuple(sorted(cross_edges))
+    new_meta["cross_component_severed_edges"] = tuple(
+        sorted(cross_edges, key=lambda item: (item[0], item[1], item[2], len(item)))
+    )
     new_root = SolveTreeNode(
         node_id=tree.root.node_id,
         node_type=tree.root.node_type,
@@ -280,7 +363,8 @@ class PipelineTreeBuilder(TreeBuilder):
         seed = SolveTree.seed(simplified.graph)
         tree = self._pipeline.apply(seed)
         tree = _attach_warp_ramp_chords(tree, simplified.severed_chords)
-        return _attach_cross_component_severed_edges(tree, simplified.severed_chords)
+        tree = _attach_cross_component_severed_edges(tree, simplified.severed_chords)
+        return _attach_axis_constraints(tree, simplified.graph.axis_constraints)
 
 
 SpqrTreeBuilder = PipelineTreeBuilder

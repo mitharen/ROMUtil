@@ -18,14 +18,17 @@ from romutil.layout.ir import (
     SplitPairCut,
     TreeNodeType,
     WarpRampChord,
+    bridge_cut_displacement,
+    direction_to_displacement,
+    get_edge_displacement,
 )
 from romutil.layout.positional_dag import (
     AXIS_NAMES,
     NodeRef,
     PositionalConstraintDAG,
 )
-from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import compute_room_footprints, scale_to_extent
+from romutil.relationships import AxisConstraint
 from romutil.types import Coord3D, LayoutOptions
 
 EndpointRef = int | tuple[str, int]
@@ -64,6 +67,31 @@ class ActiveEdge:
     dst_extent: tuple[int, int] = (0, 0)
     transverse_extent: tuple[int, int] = (0, 0)
     warp_ramp_axes: tuple[int, ...] = ()
+    independent_axes: bool = False
+    axis_min_lengths: tuple[int, int, int] | None = None
+
+    def get_axis_min_length(self, axis: int) -> int:
+        """Return minimum step length along the given coordinate axis."""
+        if self.axis_min_lengths is not None:
+            return self.axis_min_lengths[axis]
+        if self.direction[axis] != 0:
+            return self.min_length
+        return 0
+
+
+@dataclass(frozen=True)
+class ClusterAxisConstraint:
+    """Resolved axis constraint within a cluster's MILP entities."""
+
+    constraint_id: str
+    src: EndpointRef
+    dst: EndpointRef
+    axis: int
+    operator: str
+    min_distance: int
+    hard: bool = True
+    associated_rooms: frozenset[int] = frozenset()
+    associated_children: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -266,6 +294,7 @@ class ClusterInventory:
     room_scales: Mapping[int, int] = field(default_factory=dict)
     room_extents: Mapping[int, tuple[int, int]] = field(default_factory=dict)
     soft_attraction_edges: tuple[SoftAttractionEdge, ...] = ()
+    axis_constraints: tuple[ClusterAxisConstraint, ...] = ()
 
 
 def get_child_boundary_ports(child: SolveTreeNode) -> set[int]:
@@ -653,7 +682,7 @@ class SplitPairHandler:
                         or (edge.dst in self.all_local_rooms and edge.src in c_coords and edge.src not in self.all_local_rooms)
                     ):
                         try:
-                            direction_to_displacement(edge.direction)
+                            get_edge_displacement(edge)
                             result.add(sc.node_id)
                             break
                         except ValueError:
@@ -781,7 +810,7 @@ class SplitPairHandler:
                     if edge.src in self.all_local_rooms and edge.dst in self.all_local_rooms:
                         continue
                     try:
-                        disp = direction_to_displacement(edge.direction)
+                        disp = get_edge_displacement(edge)
                     except ValueError:
                         continue
 
@@ -1095,7 +1124,7 @@ class GatewayCutHandler:
                                 found_edge = True
                                 continue
                             try:
-                                disp = direction_to_displacement(edge.direction)
+                                disp = get_edge_displacement(edge)
                                 self.seen_edges.add(edge_pair)
                                 active_edges.append(
                                     ActiveEdge(
@@ -1118,7 +1147,7 @@ class GatewayCutHandler:
                                 found_edge = True
                                 continue
                             try:
-                                disp = direction_to_displacement(edge.direction)
+                                disp = get_edge_displacement(edge)
                                 self.seen_edges.add(edge_pair)
                                 active_edges.append(
                                     ActiveEdge(
@@ -1205,13 +1234,12 @@ class GatewayCutHandler:
             contract = child.cut_contract
             if isinstance(contract, BridgeCut):
                 u, v = contract.bridge_edge
-                dir_val = contract.direction
                 weight = contract.weight
                 edge_pair = frozenset({u, v})
                 if edge_pair not in self.seen_edges:
                     if u in self.room_set and v in child_rooms:
                         try:
-                            disp = direction_to_displacement(dir_val)
+                            disp = bridge_cut_displacement(contract)
                             self.seen_edges.add(edge_pair)
                             active_edges.append(
                                 ActiveEdge(
@@ -1231,7 +1259,7 @@ class GatewayCutHandler:
                             pass
                     elif v in self.room_set and u in child_rooms:
                         try:
-                            disp = direction_to_displacement(dir_val)
+                            disp = bridge_cut_displacement(contract)
                             self.seen_edges.add(edge_pair)
                             active_edges.append(
                                 ActiveEdge(
@@ -1258,7 +1286,7 @@ class GatewayCutHandler:
                     continue
                 if edge.src in self.room_set and edge.dst in child_rooms:
                     try:
-                        disp = direction_to_displacement(edge.direction)
+                        disp = get_edge_displacement(edge)
                         self.seen_edges.add(edge_pair)
                         active_edges.append(
                             ActiveEdge(
@@ -1278,7 +1306,7 @@ class GatewayCutHandler:
                         pass
                 elif edge.dst in self.room_set and edge.src in child_rooms:
                     try:
-                        disp = direction_to_displacement(edge.direction)
+                        disp = get_edge_displacement(edge)
                         self.seen_edges.add(edge_pair)
                         active_edges.append(
                             ActiveEdge(
@@ -1337,7 +1365,7 @@ class GatewayCutHandler:
             if edge_pair not in severed_pairs or edge_pair in self.seen_edges:
                 continue
             try:
-                disp = direction_to_displacement(edge.direction)
+                disp = get_edge_displacement(edge)
             except ValueError:
                 continue
 
@@ -1523,7 +1551,7 @@ class InterChildBridgeHandler:
                             seen_bridges.add(bridge_key)
                             self.seen_edges.add(edge_pair)
                             try:
-                                disp = direction_to_displacement(contract.direction)
+                                disp = bridge_cut_displacement(contract)
                                 active_edges.append(
                                     ActiveEdge(
                                         edge_id=f"ccb_{other.node_id}_{child.node_id}_{u}_{v}",
@@ -1544,7 +1572,7 @@ class InterChildBridgeHandler:
                             seen_bridges.add(bridge_key)
                             self.seen_edges.add(edge_pair)
                             try:
-                                disp = direction_to_displacement(contract.direction)
+                                disp = bridge_cut_displacement(contract)
                                 active_edges.append(
                                     ActiveEdge(
                                         edge_id=f"ccb_{child.node_id}_{other.node_id}_{u}_{v}",
@@ -1580,7 +1608,7 @@ class InterChildBridgeHandler:
                 if u not in room_to_children or v not in room_to_children:
                     continue
                 try:
-                    disp = direction_to_displacement(edge.direction)
+                    disp = get_edge_displacement(edge)
                 except ValueError:
                     continue
 
@@ -1625,7 +1653,7 @@ class InterChildBridgeHandler:
                 continue
 
             try:
-                disp = direction_to_displacement(edge.direction)
+                disp = get_edge_displacement(edge)
             except ValueError:
                 continue
 
@@ -1696,7 +1724,7 @@ def _build_internal_room_edges(
     for e in graph.edges:
         if not e.cut and e.src in room_set and e.dst in room_set and e.src != e.dst:
             try:
-                disp = direction_to_displacement(e.direction)
+                disp = get_edge_displacement(e)
             except ValueError:
                 continue
 
@@ -1806,7 +1834,7 @@ def _get_graph_edge_lookup(graph: LayoutGraph) -> _GraphEdgeLookup:
         if edge.cut:
             continue
         try:
-            disp = direction_to_displacement(edge.direction)
+            disp = get_edge_displacement(edge)
         except ValueError:
             disp = (0, 0, 0)
         exact_map.setdefault((edge.src, edge.dst, disp), edge)
@@ -1873,8 +1901,10 @@ def _finalize_active_edges(
 
         le = None
         if isinstance(src_vnum, int) and isinstance(dst_vnum, int):
+            inv_dir = (-ae.direction[0], -ae.direction[1], -ae.direction[2])
             le = (
                 exact_map.get((src_vnum, dst_vnum, ae.direction))
+                or exact_map.get((dst_vnum, src_vnum, inv_dir))
                 or dir_map.get((src_vnum, dst_vnum))
                 or undir_map.get(frozenset({src_vnum, dst_vnum}))
             )
@@ -1884,7 +1914,23 @@ def _finalize_active_edges(
         t_ext = corridor.transverse_extent if corridor is not None else (0, 0)
 
         dx, dy, dz = ae.direction
-        if dx != 0 or dy != 0:
+        indep = bool(
+            le is not None
+            and le.displacement is not None
+            and sum(1 for c in ae.direction if c != 0) > 1
+        )
+        axis_min_lengths: tuple[int, int, int] | None = None
+        if indep:
+            planar_min = max(ae.min_length, src_ext[1] + dst_ext[0] + 1)
+            z_min = max(1, ae.min_length)
+            axis_min_lengths = (
+                planar_min if dx != 0 else 0,
+                planar_min if dy != 0 else 0,
+                z_min if dz != 0 else 0,
+            )
+            primary_ax = next(ax for ax, c in enumerate((dx, dy, dz)) if c != 0)
+            min_len = axis_min_lengths[primary_ax]
+        elif dx != 0 or dy != 0:
             min_len = max(ae.min_length, src_ext[1] + dst_ext[0] + 1)
         elif dz != 0:
             min_len = max(ae.min_length, 1)
@@ -1899,6 +1945,8 @@ def _finalize_active_edges(
                 src_extent=src_ext,
                 dst_extent=dst_ext,
                 transverse_extent=t_ext,
+                independent_axes=indep,
+                axis_min_lengths=axis_min_lengths,
             )
         )
     return tuple(finalized)
@@ -1968,11 +2016,11 @@ def _build_warp_ramp_edges(
         for axis, d_val in enumerate(ae.direction):
             if d_val > 0:
                 stage0_dag.add_edge(
-                    axis, sn, dn, ae.min_length * d_val + so[axis] - do[axis]
+                    axis, sn, dn, ae.get_axis_min_length(axis) * d_val + so[axis] - do[axis]
                 )
             elif d_val < 0:
                 stage0_dag.add_edge(
-                    axis, dn, sn, ae.min_length * (-d_val) + do[axis] - so[axis]
+                    axis, dn, sn, ae.get_axis_min_length(axis) * (-d_val) + do[axis] - so[axis]
                 )
             elif axis not in getattr(ae, "warp_ramp_axes", ()):
                 stage0_dag.add_equality(axis, sn, dn, so[axis] - do[axis])
@@ -1994,18 +2042,33 @@ def _build_warp_ramp_edges(
         ep_dst, dst_cid = mapped_dst
         if src_cid is not None and src_cid == dst_cid:
             continue
-        try:
-            disp = direction_to_displacement(chord.direction)
-        except ValueError:
-            continue
+        if chord.displacement is not None:
+            disp = chord.displacement
+        else:
+            try:
+                disp = direction_to_displacement(chord.direction)
+            except ValueError:
+                continue
 
         src_ext = room_extents.get(chord.src, (0, 0))
         dst_ext = room_extents.get(chord.dst, (0, 0))
-        min_len = (
-            max(chord.weight, src_ext[1] + dst_ext[0] + 1)
-            if (disp[0] != 0 or disp[1] != 0)
-            else max(chord.weight, 1)
-        )
+        dx, dy, dz = disp
+        indep = bool(chord.displacement is not None and sum(1 for c in disp if c != 0) > 1)
+        axis_min_lengths: tuple[int, int, int] | None = None
+        if indep:
+            planar_min = max(chord.weight, src_ext[1] + dst_ext[0] + 1)
+            z_min = max(1, chord.weight)
+            axis_min_lengths = (
+                planar_min if dx != 0 else 0,
+                planar_min if dy != 0 else 0,
+                z_min if dz != 0 else 0,
+            )
+            primary_ax = next(ax for ax, c in enumerate(disp) if c != 0)
+            min_len = axis_min_lengths[primary_ax]
+        elif dx != 0 or dy != 0:
+            min_len = max(chord.weight, src_ext[1] + dst_ext[0] + 1)
+        else:
+            min_len = max(chord.weight, 1)
         assoc_rooms = frozenset(
             r for r in (chord.src, chord.dst) if r in all_local_rooms
         )
@@ -2026,12 +2089,17 @@ def _build_warp_ramp_edges(
             for axis, d_val in enumerate(disp):
                 if d_val == 0:
                     continue
+                req_len = (
+                    axis_min_lengths[axis]
+                    if axis_min_lengths is not None
+                    else min_len
+                )
                 if d_val > 0:
                     u_dag, v_dag = sn, dn
-                    w = min_len * d_val + so[axis] - do[axis]
+                    w = req_len * d_val + so[axis] - do[axis]
                 else:
                     u_dag, v_dag = dn, sn
-                    w = min_len * (-d_val) + do[axis] - so[axis]
+                    w = req_len * (-d_val) + do[axis] - so[axis]
                 if not stage0_dag.can_add_edge(axis, u_dag, v_dag, w):
                     compatible = False
                     break
@@ -2056,6 +2124,8 @@ def _build_warp_ramp_edges(
                     dst_extent=dst_ext,
                     transverse_extent=chord.transverse_extent,
                     warp_ramp_axes=warp_axes,
+                    independent_axes=indep,
+                    axis_min_lengths=axis_min_lengths,
                 )
             )
         else:
@@ -2070,6 +2140,138 @@ def _build_warp_ramp_edges(
             )
 
     return tuple(warp_edges), tuple(soft_edges)
+
+
+def _build_axis_constraints(
+    *,
+    node: SolveTreeNode,
+    all_local_rooms: frozenset[int],
+    children: Sequence[SolveTreeNode],
+    child_solutions: Mapping[str, NodeSolution],
+    child_alignments: Sequence[ChildChildAlignment],
+    active_edges: Sequence[ActiveEdge],
+) -> tuple[ClusterAxisConstraint, ...]:
+    """Resolve LCA AxisConstraint records against the cluster's relaxed difference-constraint DAG."""
+    raw_constraints = node.metadata.get("axis_constraints", ())
+    constraints = [c for c in raw_constraints if isinstance(c, AxisConstraint)]
+    if not constraints:
+        return ()
+
+    all_child_owned: set[int] = set()
+    child_owned_by_cid: dict[str, set[int]] = {}
+    child_coords_by_cid: dict[str, Mapping[int, Any]] = {}
+    for child in children:
+        cid = child.node_id
+        c_sol = child_solutions.get(cid)
+        if c_sol is not None:
+            child_owned_by_cid[cid] = _get_child_owned_rooms(child, c_sol)
+            all_child_owned.update(child_owned_by_cid[cid])
+            child_coords_by_cid[cid] = get_all_child_coordinates(c_sol)
+
+    room_to_child: dict[int, str] = {}
+    fallback_room_to_child: dict[int, str] = {}
+    for child in children:
+        cid = child.node_id
+        c_sol = child_solutions.get(cid)
+        if c_sol is None:
+            continue
+        ext_ports = _get_child_external_ports(
+            child, c_sol, all_child_owned_rooms=all_child_owned
+        )
+        c_coords = child_coords_by_cid[cid]
+        for r in child_owned_by_cid.get(cid, ()):
+            if r not in all_local_rooms and r not in ext_ports and r in c_coords:
+                room_to_child.setdefault(r, cid)
+        for r in c_coords:
+            if isinstance(r, int) and r not in all_local_rooms:
+                fallback_room_to_child.setdefault(r, cid)
+
+    def _map_endpoint(room_vnum: int) -> tuple[EndpointRef, str | None] | None:
+        if room_vnum in all_local_rooms:
+            return room_vnum, None
+        cid = room_to_child.get(room_vnum)
+        if cid is not None:
+            return (cid, room_vnum), cid
+        cid = fallback_room_to_child.get(room_vnum)
+        if cid is not None:
+            return (cid, room_vnum), cid
+        return None
+
+    dag = PositionalConstraintDAG()
+    for c_align in child_alignments:
+        for axis, attr in enumerate(AXIS_NAMES):
+            w = int(getattr(c_align.base_coord, attr)) - int(
+                getattr(c_align.target_coord, attr)
+            )
+            dag.add_equality(axis, c_align.base_child_id, c_align.target_child_id, w)
+
+    for ae in active_edges:
+        sn, so = resolve_endpoint_node_offset_from_solutions(ae.src, child_solutions)
+        dn, do = resolve_endpoint_node_offset_from_solutions(ae.dst, child_solutions)
+        warp_axes = getattr(ae, "warp_ramp_axes", ())
+        for axis, d_val in enumerate(ae.direction):
+            if d_val > 0:
+                req_len = ae.get_axis_min_length(axis)
+                dag.add_edge(axis, sn, dn, req_len * d_val + so[axis] - do[axis])
+            elif d_val < 0:
+                req_len = ae.get_axis_min_length(axis)
+                dag.add_edge(axis, dn, sn, req_len * (-d_val) + do[axis] - so[axis])
+            elif not ae.allow_transverse_slack and axis not in warp_axes:
+                dag.add_equality(axis, sn, dn, so[axis] - do[axis])
+
+    resolved: list[ClusterAxisConstraint] = []
+    for idx, c in enumerate(constraints):
+        if c.src == c.dst:
+            continue
+        mapped_src = _map_endpoint(c.src)
+        mapped_dst = _map_endpoint(c.dst)
+        if mapped_src is None or mapped_dst is None:
+            continue
+        ep_src, src_cid = mapped_src
+        ep_dst, dst_cid = mapped_dst
+        if src_cid is not None and src_cid == dst_cid:
+            continue
+
+        sn, so = resolve_endpoint_node_offset_from_solutions(ep_src, child_solutions)
+        dn, do = resolve_endpoint_node_offset_from_solutions(ep_dst, child_solutions)
+        ax = c.axis
+        md = 0 if c.operator == "eq" else max(1, c.min_distance)
+
+        is_hard = False
+        if c.operator == "eq":
+            w_sd = so[ax] - do[ax]
+            w_ds = do[ax] - so[ax]
+            if dag.can_add_edge(ax, sn, dn, w_sd) and dag.can_add_edge(ax, dn, sn, w_ds):
+                dag.add_equality(ax, sn, dn, w_sd)
+                is_hard = True
+        elif c.operator == "gt":
+            w = md + do[ax] - so[ax]
+            if dag.can_add_edge(ax, dn, sn, w):
+                dag.add_edge(ax, dn, sn, w)
+                is_hard = True
+        elif c.operator == "lt":
+            w = md + so[ax] - do[ax]
+            if dag.can_add_edge(ax, sn, dn, w):
+                dag.add_edge(ax, sn, dn, w)
+                is_hard = True
+
+        assoc_rooms = frozenset(r for r in (c.src, c.dst) if r in all_local_rooms)
+        assoc_children = frozenset(cid for cid in (src_cid, dst_cid) if cid is not None)
+        resolved.append(
+            ClusterAxisConstraint(
+                constraint_id=f"ax_{idx}_{c.src}_{c.dst}_{ax}_{c.operator}",
+                src=ep_src,
+                dst=ep_dst,
+                axis=ax,
+                operator=c.operator,
+                min_distance=md,
+                hard=is_hard,
+                associated_rooms=assoc_rooms,
+                associated_children=assoc_children,
+            )
+        )
+
+    return tuple(resolved)
 
 
 def inventory_cluster(
@@ -2227,6 +2429,14 @@ def inventory_cluster(
         seen_edges=seen_edges,
     )
     active_edges = (*active_edges, *warp_active_edges)
+    axis_constraints = _build_axis_constraints(
+        node=node,
+        all_local_rooms=all_local_rooms,
+        children=children,
+        child_solutions=child_solutions,
+        child_alignments=split_res.child_alignments,
+        active_edges=active_edges,
+    )
 
     return ClusterInventory(
         node=node,
@@ -2245,12 +2455,14 @@ def inventory_cluster(
         room_scales=room_scales,
         room_extents=room_extents,
         soft_attraction_edges=soft_attraction_edges,
+        axis_constraints=axis_constraints,
     )
 
 
 __all__ = [
     "ActiveEdge",
     "ChildChildAlignment",
+    "ClusterAxisConstraint",
     "ClusterInventory",
     "EndpointRef",
     "GatewayCutHandler",

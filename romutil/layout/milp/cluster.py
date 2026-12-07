@@ -315,7 +315,14 @@ def _snapshot_stretch_vars(formulation: ClusterFormulation) -> dict[str, dict[An
     """Snapshot current piecewise-linear stretch variable values from the formulation model."""
     model = formulation.model
     snapshot: dict[str, dict[Any, Any]] = {}
-    for name in ("s_stretch_1", "s_stretch_2", "s_stretch_3"):
+    for name in (
+        "s_stretch_1",
+        "s_stretch_2",
+        "s_stretch_3",
+        "s_axis_stretch_1",
+        "s_axis_stretch_2",
+        "s_axis_stretch_3",
+    ):
         if hasattr(model, name):
             comp = getattr(model, name)
             snapshot[name] = {k: pyo.value(v, exception=False) for k, v in comp.items()}

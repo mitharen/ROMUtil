@@ -413,11 +413,16 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
 
                 dims = ((AXIS_X, dx), (AXIS_Y, dy), (AXIS_Z, dz))
                 for axis, d_val in dims:
+                    req_len = (
+                        int(ae.get_axis_min_length(axis))
+                        if hasattr(ae, "get_axis_min_length")
+                        else min_len
+                    )
                     if d_val > 0:
-                        w = min_len * d_val + src_off[axis] - dst_off[axis]
+                        w = req_len * d_val + src_off[axis] - dst_off[axis]
                         dag.add_edge(axis, src_node, dst_node, w)
                     elif d_val < 0:
-                        w = min_len * (-d_val) + dst_off[axis] - src_off[axis]
+                        w = req_len * (-d_val) + dst_off[axis] - src_off[axis]
                         dag.add_edge(axis, dst_node, src_node, w)
                     elif axis not in warp_axes:
                         if (
@@ -431,5 +436,23 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
                         ):
                             continue
                         dag.add_equality(axis, src_node, dst_node, src_off[axis] - dst_off[axis])
+
+        # 3. Seed from hard axis constraints
+        axis_constraints = getattr(inventory, "axis_constraints", ())
+        if isinstance(axis_constraints, (list, tuple)):
+            for ac in axis_constraints:
+                if not getattr(ac, "hard", True):
+                    continue
+                src_node, src_off = resolve_endpoint_node_offset(ac.src, inventory)
+                dst_node, dst_off = resolve_endpoint_node_offset(ac.dst, inventory)
+                ax = ac.axis
+                if ac.operator == "eq":
+                    dag.add_equality(ax, src_node, dst_node, src_off[ax] - dst_off[ax])
+                elif ac.operator == "gt":
+                    w = ac.min_distance + dst_off[ax] - src_off[ax]
+                    dag.add_edge(ax, dst_node, src_node, w)
+                elif ac.operator == "lt":
+                    w = ac.min_distance + src_off[ax] - dst_off[ax]
+                    dag.add_edge(ax, src_node, dst_node, w)
 
         return dag

@@ -1,0 +1,39 @@
+{
+  "relationships": [
+    {
+      "kind": "spatial_link",
+      "src": 3051,
+      "dst": 3200,
+      "direction": "down",
+      "note": "West Bridge crosses over On the River (western side of Midgaard)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 3254,
+      "dst": 3202,
+      "direction": "down",
+      "note": "South Bridge / Promenade crosses over On the River."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 3253,
+      "dst": 3205,
+      "direction": "down",
+      "note": "East Bridge crosses over On the River (eastern side of Midgaard)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3049,
+      "dst": 3203,
+      "slope": "down",
+      "note": "Levee slopes south down onto the river surface."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3150,
+      "dst": 3203,
+      "slope": "down",
+      "note": "Kate's Diner slopes north down onto the river surface."
+    }
+  ]
+}

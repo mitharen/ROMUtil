@@ -19,6 +19,7 @@ from romutil.models import (
     Special,
     TerrainType,
 )
+from romutil.relationships import RoomRelationship
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +82,15 @@ class LayoutOptions:
     max_solutions: int | None = None
     warmstart: bool = False
     terrain_scales: Mapping[TerrainType, int] | None = None
+    relationships: tuple[RoomRelationship, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.relationships, tuple):
+            object.__setattr__(
+                self,
+                "relationships",
+                tuple(self.relationships) if self.relationships is not None else (),
+            )
 
 
 @dataclass(frozen=True)

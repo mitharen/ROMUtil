@@ -19,6 +19,7 @@ build/
 !romutil/templates/*.html
 *.json
 !.devcontainer/*.json
+!examples/relationships/*.json
 _site/
 docs/assets/
 

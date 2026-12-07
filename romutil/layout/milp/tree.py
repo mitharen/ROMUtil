@@ -11,12 +11,18 @@ from romutil.layout.ir import (
     ArticulationPointCut,
     BridgeCut,
     CutType,
+    LayoutEdge,
     LayoutGraph,
     NodeSolution,
     SolveTree,
     SolveTreeNode,
     TreeNodeType,
     TreeSolution,
+    bridge_cut_displacement,
+    direction_to_displacement,
+    displacement_to_direction_hint,
+    get_edge_displacement,
+    invert_displacement,
 )
 from romutil.layout.milp.cluster import (
     UnresolvableCollisionError,
@@ -52,8 +58,8 @@ from romutil.layout.milp.reactive_split import (
 )
 from romutil.layout.protocols import TreeSolver
 from romutil.layout.simplification.hallways import expand_corridor_coordinates
-from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import Direction, Room
+from romutil.relationships import AxisConstraint
 from romutil.types import Coord3D, LayoutOptions, LayoutSolverError, SolverStatus
 
 _MAX_DYNAMIC_BRIDGE_SPLIT_DEPTH = 4
@@ -61,12 +67,66 @@ _MAX_REACTIVE_SPLIT_ROUNDS = 8
 _MAX_DIAGNOSTIC_RETRIES = 4
 
 
-def _safe_displacement(direction: int | Direction) -> tuple[int, int, int] | None:
-    """Return the 3D unit displacement for direction, or None if unsupported."""
+def _safe_displacement(
+    edge_or_dir: LayoutEdge | BridgeCut | int | Direction,
+) -> tuple[int, int, int] | None:
+    """Return the 3D unit displacement for an edge, contract, or direction, or None if unsupported."""
     try:
-        return direction_to_displacement(direction)
+        if isinstance(edge_or_dir, LayoutEdge):
+            return get_edge_displacement(edge_or_dir)
+        if isinstance(edge_or_dir, BridgeCut):
+            return bridge_cut_displacement(edge_or_dir)
+        return direction_to_displacement(edge_or_dir)
     except (ValueError, KeyError):
         return None
+
+
+def _with_split_promoted_axis_constraints(
+    node: SolveTreeNode,
+    effective_children: Sequence[SolveTreeNode],
+) -> SolveTreeNode:
+    """Promote any AxisConstraint stranded across split child pieces or unpacked shells to parent."""
+    eff_ids = {id(c) for c in effective_children}
+    orig_ids = {id(c) for c in node.children}
+    if eff_ids == orig_ids:
+        return replace(node, children=tuple(effective_children))
+
+    surviving_node_ids: set[str] = set()
+    kept_constraints: set[AxisConstraint] = set()
+
+    def _collect_surviving(cur: SolveTreeNode) -> None:
+        surviving_node_ids.add(cur.node_id)
+        for c in cur.metadata.get("axis_constraints", ()):
+            if isinstance(c, AxisConstraint):
+                kept_constraints.add(c)
+        for sc in cur.children:
+            _collect_surviving(sc)
+
+    for ch in effective_children:
+        _collect_surviving(ch)
+
+    promoted: list[AxisConstraint] = [
+        c for c in node.metadata.get("axis_constraints", ()) if isinstance(c, AxisConstraint)
+    ]
+    seen = set(promoted)
+
+    def _collect_missing(cur: SolveTreeNode) -> None:
+        if cur.node_id in surviving_node_ids:
+            return
+        for c in cur.metadata.get("axis_constraints", ()):
+            if isinstance(c, AxisConstraint) and c not in kept_constraints and c not in seen:
+                seen.add(c)
+                promoted.append(c)
+        for sc in cur.children:
+            _collect_missing(sc)
+
+    for orig_c in node.children:
+        _collect_missing(orig_c)
+
+    meta = dict(node.metadata)
+    if promoted:
+        meta["axis_constraints"] = tuple(promoted)
+    return replace(node, children=tuple(effective_children), metadata=meta)
 
 
 def _as_coord3d(raw: Any) -> Coord3D:
@@ -142,11 +202,11 @@ def _ray_continues_beyond_neighbor(
             continue
         nbr: int | None = None
         if edge.src == anchor_vnum and edge.dst not in subtree_rooms:
-            if _safe_displacement(edge.direction) == direction:
+            if _safe_displacement(edge) == direction:
                 nbr = edge.dst
         elif edge.dst == anchor_vnum and edge.src not in subtree_rooms:
-            ed = _safe_displacement(edge.direction)
-            if ed is not None and (-ed[0], -ed[1], -ed[2]) == direction:
+            ed = _safe_displacement(edge)
+            if ed is not None and invert_displacement(ed) == direction:
                 nbr = edge.src
         if nbr is not None and _has_uncut_outward_edge_in_direction(
             nbr, direction, subtree_rooms | {anchor_vnum}, graph
@@ -186,11 +246,11 @@ def _has_uncut_outward_edge_in_direction(
         if edge.cut:
             continue
         if edge.src == anchor_vnum and edge.dst not in subtree_rooms:
-            if _safe_displacement(edge.direction) == direction:
+            if _safe_displacement(edge) == direction:
                 return True
         elif edge.dst == anchor_vnum and edge.src not in subtree_rooms:
-            ed = _safe_displacement(edge.direction)
-            if ed is not None and (-ed[0], -ed[1], -ed[2]) == direction:
+            ed = _safe_displacement(edge)
+            if ed is not None and invert_displacement(ed) == direction:
                 return True
     return False
 
@@ -224,7 +284,7 @@ def _find_bridge_ray_blockers(
     u, v = contract.bridge_edge
     if contract.anchor_vnum != u or v not in node.rooms:
         return None
-    disp = _safe_displacement(contract.direction)
+    disp = _safe_displacement(contract)
     if disp is None or disp[2] != 0 or sum(abs(c) for c in disp) != 1:
         return None
 
@@ -329,7 +389,7 @@ def _try_detach_articulation_ray_blocking_subchild(
             continue
         if sc.node_id in sibling_connected:
             continue
-        sc_disp = _safe_displacement(sc.cut_contract.direction)
+        sc_disp = _safe_displacement(sc.cut_contract)
         off = _as_coord3d(child_offsets.get(sc.node_id))
         for sb in child_sub_boxes.get(sc.node_id, ()):
             box = (
@@ -350,12 +410,26 @@ def _try_detach_articulation_ray_blocking_subchild(
                 )
                 for direction in out_dirs
             ):
+                base_children = tuple(c for c in child.children if c.node_id != sc.node_id)
+                base_sub = set(child.rooms)
+                for bc in base_children:
+                    base_sub |= _collect_subtree_rooms(bc)
+                base_meta = dict(child.metadata)
+                kept_ac = tuple(
+                    c
+                    for c in child.metadata.get("axis_constraints", ())
+                    if isinstance(c, AxisConstraint) and c.src in base_sub and c.dst in base_sub
+                )
+                if kept_ac:
+                    base_meta["axis_constraints"] = kept_ac
+                else:
+                    base_meta.pop("axis_constraints", None)
                 base_node = SolveTreeNode(
                     node_id=f"{child.node_id}__base",
                     node_type=child.node_type,
                     rooms=child.rooms,
-                    children=tuple(c for c in child.children if c.node_id != sc.node_id),
-                    metadata=dict(child.metadata),
+                    children=base_children,
+                    metadata=base_meta,
                 )
                 return base_node, sc
     return None
@@ -442,11 +516,11 @@ def _collect_outward_neighbors_in_direction(
         if edge.cut:
             continue
         if edge.src == port_vnum and edge.dst not in subtree_rooms:
-            if _safe_displacement(edge.direction) == direction:
+            if _safe_displacement(edge) == direction:
                 outward_nbrs.append(edge.dst)
         elif edge.dst == port_vnum and edge.src not in subtree_rooms:
-            ed = _safe_displacement(edge.direction)
-            if ed is not None and (-ed[0], -ed[1], -ed[2]) == direction:
+            ed = _safe_displacement(edge)
+            if ed is not None and invert_displacement(ed) == direction:
                 outward_nbrs.append(edge.src)
     return outward_nbrs
 
@@ -792,16 +866,19 @@ def _try_split_ray_blocked_child(
         if edge.cut:
             continue
         if edge.src in child.rooms and edge.dst in child.rooms:
-            ed = _safe_displacement(edge.direction)
+            ed = _safe_displacement(edge)
             if ed is None:
                 continue
             dir_int = int(edge.direction)
-            rev_dir = int(Direction(edge.direction).invert())
+            if edge.displacement is not None:
+                rev_dir = displacement_to_direction_hint(invert_displacement(ed))
+            else:
+                rev_dir = int(Direction(edge.direction).invert())
             adj[edge.src].append(edge.dst)
             adj[edge.dst].append(edge.src)
             weight = max(1, edge.weight)
             edge_info[(edge.src, edge.dst)] = (dir_int, ed, weight)
-            edge_info[(edge.dst, edge.src)] = (rev_dir, (-ed[0], -ed[1], -ed[2]), weight)
+            edge_info[(edge.dst, edge.src)] = (rev_dir, invert_displacement(ed), weight)
 
     sc_attach = {
         sc.node_id: _child_attachment_rooms(sc, child.rooms, graph)
@@ -919,12 +996,31 @@ def _try_split_ray_blocked_child(
         return None
 
     _score, a, b, dir_int, weight, side_v, side_other, base_children, wing_children = best
+    base_subtree = set(side_v)
+    for bc in base_children:
+        base_subtree |= _collect_subtree_rooms(bc)
+    wing_subtree = set(side_other)
+    for wc in wing_children:
+        wing_subtree |= _collect_subtree_rooms(wc)
+
+    orig_constraints = child.metadata.get("axis_constraints", ())
+    base_meta = dict(child.metadata)
+    base_constraints = tuple(
+        c
+        for c in orig_constraints
+        if isinstance(c, AxisConstraint) and c.src in base_subtree and c.dst in base_subtree
+    )
+    if base_constraints:
+        base_meta["axis_constraints"] = base_constraints
+    else:
+        base_meta.pop("axis_constraints", None)
+
     base_node = SolveTreeNode(
         node_id=f"{child.node_id}__base",
         node_type=child.node_type,
         rooms=frozenset(side_v),
         children=tuple(base_children),
-        metadata=dict(child.metadata),
+        metadata=base_meta,
     )
     wing_contract = BridgeCut(bridge_edge=(a, b), direction=dir_int, weight=weight, anchor_vnum=a)
     wing_meta: dict[str, Any] = {
@@ -935,6 +1031,13 @@ def _try_split_ray_blocked_child(
         "weight": weight,
         "cut_contract": wing_contract,
     }
+    wing_constraints = tuple(
+        c
+        for c in orig_constraints
+        if isinstance(c, AxisConstraint) and c.src in wing_subtree and c.dst in wing_subtree
+    )
+    if wing_constraints:
+        wing_meta["axis_constraints"] = wing_constraints
     wing_severed = sorted(
         {
             tuple(edge)
@@ -1072,7 +1175,7 @@ def _resynthesize_split_child_solution(
         contract = p_node.cut_contract
         if not isinstance(contract, BridgeCut):
             continue
-        disp = _safe_displacement(contract.direction)
+        disp = _safe_displacement(contract)
         if disp is not None:
             _add_corridor_cells(contract.bridge_edge[0], contract.bridge_edge[1], disp)
 
@@ -1088,7 +1191,7 @@ def _resynthesize_split_child_solution(
                     continue
                 if frozenset({edge.src, edge.dst}) in severed_pairs:
                     if edge.src in orig_subtree_rooms and edge.dst in orig_subtree_rooms:
-                        disp = _safe_displacement(edge.direction)
+                        disp = _safe_displacement(edge)
                         if disp is not None:
                             _add_corridor_cells(edge.src, edge.dst, disp)
 
@@ -1599,6 +1702,15 @@ class HierarchicalTreeSolver(TreeSolver):
                     for e in node.metadata.get("severed_bridge_edges", ())
                 }
 
+                active_constraints: list[AxisConstraint] = [
+                    c
+                    for c in _with_split_promoted_axis_constraints(node, cur_children).metadata.get(
+                        "axis_constraints", ()
+                    )
+                    if isinstance(c, AxisConstraint)
+                ]
+                seen_ac = set(active_constraints)
+
                 for orig_c in candidates:
                     orig_id = orig_c.node_id
                     kept_children: list[SolveTreeNode] = []
@@ -1621,10 +1733,16 @@ class HierarchicalTreeSolver(TreeSolver):
                             active_child_sols[gc.node_id] = gc_sol
                     for e_raw in orig_c.metadata.get("severed_bridge_edges", ()):
                         active_severed.add((int(e_raw[0]), int(e_raw[1])))
+                    for c in orig_c.metadata.get("axis_constraints", ()):
+                        if isinstance(c, AxisConstraint) and c not in seen_ac:
+                            seen_ac.add(c)
+                            active_constraints.append(c)
 
                     unpacked_meta = dict(node.metadata)
                     if active_severed:
                         unpacked_meta["severed_bridge_edges"] = tuple(sorted(active_severed))
+                    if active_constraints:
+                        unpacked_meta["axis_constraints"] = tuple(active_constraints)
                     unpacked_node = SolveTreeNode(
                         node_id=node.node_id,
                         node_type=node.node_type,
@@ -1654,7 +1772,11 @@ class HierarchicalTreeSolver(TreeSolver):
 
             init_inv = (
                 inventory_cluster(
-                    node=replace(node, children=tuple(effective_children)) if split_map else node,
+                    node=(
+                        _with_split_promoted_axis_constraints(node, effective_children)
+                        if split_map
+                        else node
+                    ),
                     child_solutions=effective_child_solutions,
                     graph=g,
                     options=options,
@@ -1667,7 +1789,9 @@ class HierarchicalTreeSolver(TreeSolver):
                 init_inv, effective_children, effective_child_solutions
             ):
                 target_node = (
-                    replace(node, children=tuple(effective_children)) if split_map else node
+                    _with_split_promoted_axis_constraints(node, effective_children)
+                    if split_map
+                    else node
                 )
                 target_sols = effective_child_solutions if split_map else child_solutions_map
                 try:
@@ -1892,7 +2016,7 @@ class HierarchicalTreeSolver(TreeSolver):
                     return restored_sol
 
                 for round_idx in range(_MAX_REACTIVE_SPLIT_ROUNDS + 1):
-                    effective_node = replace(node, children=tuple(effective_children))
+                    effective_node = _with_split_promoted_axis_constraints(node, effective_children)
                     inv_round = (
                         init_inv
                         if round_idx == 0
@@ -2087,7 +2211,7 @@ class HierarchicalTreeSolver(TreeSolver):
                 effective_node = (
                     unpacked_solve_node
                     if unpacked_solve_node is not None
-                    else replace(node, children=tuple(effective_children))
+                    else _with_split_promoted_axis_constraints(node, effective_children)
                 )
                 cluster_sol = _maybe_resolve_rays(
                     effective_node, cluster_sol_opt, effective_child_solutions

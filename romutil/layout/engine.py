@@ -131,7 +131,7 @@ class HierarchicalLayoutSolver:
         start_time = time.perf_counter()
 
         # Stage 1: Ingestion
-        layout_graph = LayoutGraph.from_world_graph(graph)
+        layout_graph = LayoutGraph.from_world_graph(graph, relationships=opts.relationships)
 
         # Stage 2: Simplification
         simplified = self.simplifier.simplify(layout_graph, opts)
