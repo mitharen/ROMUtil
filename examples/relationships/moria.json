@@ -1,0 +1,25 @@
+{
+  "relationships": [
+    {
+      "kind": "exit_slope",
+      "src": 4059,
+      "dst": 4060,
+      "slope": "down",
+      "note": "Moria upper-to-mid level: sloping tunnel descending east."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4052,
+      "dst": 4100,
+      "slope": "down",
+      "note": "Moria first-to-second tier: sloping tunnel descending south."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 4104,
+      "dst": 4152,
+      "slope": "down",
+      "note": "Moria lower tier: sloping tunnel descending west."
+    }
+  ]
+}

@@ -27,6 +27,7 @@ from romutil.models import (
     resolve_dialect,
 )
 from romutil.parser import Parser, parse_circlemud_directory
+from romutil.relationships import RoomRelationship, load_relationships
 from romutil.renderers import RENDERERS, get_renderer
 from romutil.types import LayoutOptions, RenderOptions, WorldGraph
 
@@ -44,10 +45,22 @@ def main(
     debug_solve_dir: Path | str | None = None,
     dialect: AreaDialect | str | None = None,
     terrain_scales: Mapping[TerrainType, int] | str | None = None,
+    relationships: Sequence[RoomRelationship] | Path | str | Sequence[Path | str] | None = None,
 ) -> WorldGraph:
     """Parse areas into a unified WorldGraph and optionally render without invoking the solver engine."""
     resolved_dialect = resolve_dialect(dialect) if dialect is not None else None
     resolved_scales = parse_terrain_scales(terrain_scales)
+    resolved_relationships: tuple[RoomRelationship, ...]
+    if relationships is None:
+        resolved_relationships = ()
+    elif isinstance(relationships, (str, Path)):
+        resolved_relationships = load_relationships([relationships])
+    elif all(isinstance(r, RoomRelationship) for r in relationships):
+        resolved_relationships = tuple(r for r in relationships if isinstance(r, RoomRelationship))
+    elif all(isinstance(r, (str, Path)) for r in relationships):
+        resolved_relationships = load_relationships([r for r in relationships if isinstance(r, (str, Path))])
+    else:
+        raise TypeError("relationships must be a sequence of RoomRelationship or path strings/Paths.")
     if isinstance(fmt, str):
         format_list = [f.strip().lower() for f in fmt.split(",") if f.strip()]
     elif isinstance(fmt, (list, tuple, set)):
@@ -174,6 +187,7 @@ def main(
             timeout_seconds=solver_timeout or 60,
             debug_solve_dir=Path(debug_solve_dir) if debug_solve_dir is not None else None,
             terrain_scales=resolved_scales,
+            relationships=resolved_relationships,
         )
         layout = solver.solve(graph, layout_opts)
 
@@ -239,6 +253,13 @@ def cli() -> None:
         default=None,
         help="Terrain footprint scale ratio '<indoor>:<city>:<wilderness>' (default: 1:1:1, e.g. 1:1:2)",
     )
+    parser.add_argument(
+        "--relationships",
+        action="append",
+        type=Path,
+        default=None,
+        help="External room relationships JSON file(s) supplementing map topology (repeatable)",
+    )
     args = parser.parse_args()
 
     if not args.areas and not args.circle_dir:
@@ -248,6 +269,13 @@ def cli() -> None:
         resolved_scales = parse_terrain_scales(args.terrain_scales)
     except ValueError as exc:
         parser.error(str(exc))
+
+    loaded_relationships: tuple[RoomRelationship, ...] = ()
+    if args.relationships:
+        try:
+            loaded_relationships = load_relationships(args.relationships)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
 
     raw_fmt = args.format
     format_list = [f.strip().lower() for f in raw_fmt.split(",") if f.strip()]
@@ -282,6 +310,7 @@ def cli() -> None:
         debug_solve_dir=debug_solve_dir,
         dialect=args.dialect,
         terrain_scales=resolved_scales,
+        relationships=loaded_relationships,
     )
 
 

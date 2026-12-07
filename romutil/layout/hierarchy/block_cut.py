@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import collections
-from typing import Any
+from typing import Any, Mapping
 
 import networkx as nx
 
@@ -17,9 +17,12 @@ from romutil.layout.ir import (
     SolveTree,
     SolveTreeNode,
     TreeNodeType,
+    direction_to_displacement,
+    displacement_to_direction_hint,
+    get_edge_displacement,
+    invert_displacement,
 )
 from romutil.layout.protocols import TreeBuilder
-from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import Direction
 from romutil.types import LayoutOptions
 
@@ -132,14 +135,19 @@ class BlockCutDecompositionPass(TreeTransformationPass):
         effective_graph = target_graph or self._graph
         counter = 0
 
-        def _cardinal_disp(direction: int | None) -> tuple[int, int, int] | None:
+        def _cardinal_disp(meta_dict: Mapping[str, Any]) -> tuple[int, int, int] | None:
+            raw_disp = meta_dict.get("displacement")
+            if raw_disp is not None:
+                disp = (int(raw_disp[0]), int(raw_disp[1]), int(raw_disp[2]))
+                return disp if sum(1 for c in disp if c != 0) == 1 else None
+            direction = meta_dict.get("direction")
             if direction is None:
                 return None
             try:
                 disp = direction_to_displacement(direction)
             except ValueError:
                 return None
-            if any(c != 0 for c in disp):
+            if sum(1 for c in disp if c != 0) == 1:
                 return disp
             return None
 
@@ -168,25 +176,58 @@ class BlockCutDecompositionPass(TreeTransformationPass):
                 bridge_edge: tuple[int, int] | None = None
                 edge_dir: int | None = None
                 edge_weight: int | None = None
+                custom_disp: tuple[int, int, int] | None = None
 
                 if len(connecting_rooms) == 1:
                     v = next(iter(connecting_rooms))
                     fwd_edges = [e for e in candidate_edges if e.src == anchor and e.dst == v]
                     rev_edges = [e for e in candidate_edges if e.src == v and e.dst == anchor]
 
+                    effective_disps: set[tuple[int, int, int]] = set()
                     effective_dirs: set[int] = set()
                     weights: list[int] = []
                     for e in fwd_edges:
+                        try:
+                            effective_disps.add(get_edge_displacement(e))
+                        except ValueError:
+                            pass
                         effective_dirs.add(int(e.direction))
                         weights.append(e.weight)
                     for e in rev_edges:
                         try:
+                            effective_disps.add(invert_displacement(get_edge_displacement(e)))
+                        except ValueError:
+                            pass
+                        try:
                             effective_dirs.add(int(Direction(e.direction).invert()))
-                            weights.append(e.weight)
                         except (ValueError, KeyError):
                             pass
+                        weights.append(e.weight)
 
-                    if len(effective_dirs) == 1:
+                    if len(effective_disps) == 1:
+                        edge_disp = next(iter(effective_disps))
+                        edge_dir = (
+                            next(iter(effective_dirs))
+                            if len(effective_dirs) == 1
+                            else displacement_to_direction_hint(edge_disp)
+                        )
+                        try:
+                            canonical_disp = direction_to_displacement(edge_dir)
+                        except ValueError:
+                            canonical_disp = None
+                        if canonical_disp is None or edge_disp != canonical_disp:
+                            custom_disp = edge_disp
+                        edge_weight = max(weights) if weights else 1
+                        bridge_edge = (anchor, v)
+                        contract = BridgeCut(
+                            bridge_edge=bridge_edge,
+                            direction=edge_dir,
+                            weight=edge_weight,
+                            anchor_vnum=anchor,
+                            displacement=custom_disp,
+                        )
+                        cut_type = CutType.BRIDGE
+                    elif not effective_disps and len(effective_dirs) == 1:
                         edge_dir = next(iter(effective_dirs))
                         edge_weight = max(weights) if weights else 1
                         bridge_edge = (anchor, v)
@@ -213,6 +254,8 @@ class BlockCutDecompositionPass(TreeTransformationPass):
                     meta["bridge_edge"] = bridge_edge
                     meta["direction"] = edge_dir
                     meta["weight"] = edge_weight
+                    if custom_disp is not None:
+                        meta["displacement"] = custom_disp
 
             node_rooms = frozenset(blocks[b_idx]) - {anchor} if anchor is not None else blocks[b_idx]
             return meta, node_rooms
@@ -224,7 +267,7 @@ class BlockCutDecompositionPass(TreeTransformationPass):
 
             meta, node_rooms = _get_cut_metadata(b_idx, anchor)
             node_disp = (
-                _cardinal_disp(meta.get("direction"))
+                _cardinal_disp(meta)
                 if meta.get("cut_type") == CutType.BRIDGE
                 else None
             )
@@ -259,7 +302,7 @@ class BlockCutDecompositionPass(TreeTransformationPass):
                 for child_idx, child_anchor in children:
                     c_meta, c_rooms = _get_cut_metadata(child_idx, child_anchor)
                     c_disp = (
-                        _cardinal_disp(c_meta.get("direction"))
+                        _cardinal_disp(c_meta)
                         if c_meta.get("cut_type") == CutType.BRIDGE
                         else None
                     )

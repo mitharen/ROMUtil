@@ -14,9 +14,13 @@ from romutil.layout.ir import (
     SolveTreeNode,
     SplitPairCut,
     TreeNodeType,
+    bridge_cut_displacement,
+    direction_to_displacement,
+    displacement_to_direction_hint,
+    get_edge_displacement,
+    invert_displacement,
 )
 from romutil.layout.positional_dag import AXIS_X, AXIS_Y, AXIS_Z, PositionalConstraintDAG
-from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import Direction
 
 
@@ -316,26 +320,34 @@ def _compute_node_spine_displacement(
     disp = [0, 0, 0]
     for i in range(len(path) - 1):
         u, v = path[i], path[i + 1]
-        s_dirs = [
-            (Direction(e.direction) if e.src == u else Direction(e.direction).invert())
+        s_disps = [
+            (
+                get_edge_displacement(e)
+                if e.src == u
+                else invert_displacement(get_edge_displacement(e))
+            )
             for e in graph.edges
             if not e.cut and ((e.src == u and e.dst == v) or (e.dst == u and e.src == v))
         ]
-        if s_dirs:
-            d = direction_to_displacement(s_dirs[0])
+        if s_disps:
+            d = s_disps[0]
             disp = [disp[k] + d[k] for k in range(3)]
         else:
             for sub_c in child_node.children:
                 sub_poles = _get_child_poles_or_anchor(sub_c)
                 if set(sub_poles) == {u, v}:
                     sub_rooms = _collect_subtree_rooms(sub_c) - {u, v}
-                    sub_dirs = [
-                        (Direction(e.direction) if e.src == u else Direction(e.direction).invert())
+                    sub_disps = [
+                        (
+                            get_edge_displacement(e)
+                            if e.src == u
+                            else invert_displacement(get_edge_displacement(e))
+                        )
                         for e in graph.edges
                         if not e.cut and ((e.src == u and e.dst in sub_rooms) or (e.dst == u and e.src in sub_rooms))
                     ]
-                    if sub_dirs:
-                        d = direction_to_displacement(sub_dirs[0])
+                    if sub_disps:
+                        d = sub_disps[0]
                         disp = [disp[k] + d[k] for k in range(3)]
                         break
     return (disp[0], disp[1], disp[2])
@@ -377,7 +389,7 @@ def _build_parent_positional_dag(
     for e in graph.edges:
         if not e.cut and e.src in skeleton and e.dst in skeleton:
             _add_directional(
-                e.src, e.dst, direction_to_displacement(Direction(e.direction)), equal_transverse=True
+                e.src, e.dst, get_edge_displacement(e), equal_transverse=True
             )
 
     siblings: list[SolveTreeNode] = []
@@ -417,7 +429,7 @@ def _build_parent_positional_dag(
                         and e.dst in sib_all
                         and {e.src, e.dst} != {pa, pb}
                     ):
-                        ed = direction_to_displacement(Direction(e.direction))
+                        ed = get_edge_displacement(e)
                         for ax in (AXIS_X, AXIS_Y, AXIS_Z):
                             if ed[ax] != 0:
                                 active_axes.add(ax)
@@ -680,29 +692,30 @@ class TransverseSNodeSplitPass:
                 final_children.append(child_processed)
                 continue
 
-            p0_dirs: set[Direction] = set()
-            p1_dirs: set[Direction] = set()
+            p0_disps: set[tuple[int, int, int]] = set()
+            p1_disps: set[tuple[int, int, int]] = set()
             for e in graph.edges:
                 if e.cut:
                     continue
                 if e.src == p0 and e.dst in internal_rooms:
-                    p0_dirs.add(Direction(e.direction))
+                    p0_disps.add(get_edge_displacement(e))
                 elif e.dst == p0 and e.src in internal_rooms:
-                    p0_dirs.add(Direction(e.direction).invert())
+                    p0_disps.add(invert_displacement(get_edge_displacement(e)))
 
                 if e.src == p1 and e.dst in internal_rooms:
-                    p1_dirs.add(Direction(e.direction))
+                    p1_disps.add(get_edge_displacement(e))
                 elif e.dst == p1 and e.src in internal_rooms:
-                    p1_dirs.add(Direction(e.direction).invert())
+                    p1_disps.add(invert_displacement(get_edge_displacement(e)))
 
-            if len(p0_dirs) != 1 or len(p1_dirs) != 1:
+            if len(p0_disps) != 1 or len(p1_disps) != 1:
                 final_children.append(child_processed)
                 continue
 
-            dir_0 = next(iter(p0_dirs))
-            dir_1 = next(iter(p1_dirs))
-            disp_0 = direction_to_displacement(dir_0)
-            disp_1 = direction_to_displacement(dir_1)
+            disp_0 = next(iter(p0_disps))
+            disp_1 = next(iter(p1_disps))
+            if sum(1 for c in disp_0 if c != 0) != 1 or sum(1 for c in disp_1 if c != 0) != 1:
+                final_children.append(child_processed)
+                continue
 
             axis_0 = 0 if disp_0[0] != 0 else (1 if disp_0[1] != 0 else (2 if disp_0[2] != 0 else None))
             axis_1 = 0 if disp_1[0] != 0 else (1 if disp_1[1] != 0 else (2 if disp_1[2] != 0 else None))
@@ -743,13 +756,13 @@ class TransverseSNodeSplitPass:
                 final_children.append(child_processed)
                 continue
 
-            def _get_forward_step_direction(u: int, v: int) -> Direction | None:
+            def _get_forward_step_displacement(u: int, v: int) -> tuple[int, int, int] | None:
                 for e in graph.edges:
                     if not e.cut:
                         if e.src == u and e.dst == v:
-                            return Direction(e.direction)
+                            return get_edge_displacement(e)
                         if e.dst == u and e.src == v:
-                            return Direction(e.direction).invert()
+                            return invert_displacement(get_edge_displacement(e))
                 for sub_c in child_processed.children:
                     sub_poles = _get_child_poles_or_anchor(sub_c)
                     if set(sub_poles) == {u, v}:
@@ -757,9 +770,9 @@ class TransverseSNodeSplitPass:
                         for e in graph.edges:
                             if not e.cut:
                                 if e.src == u and e.dst in sub_rooms:
-                                    return Direction(e.direction)
+                                    return get_edge_displacement(e)
                                 if e.dst == u and e.src in sub_rooms:
-                                    return Direction(e.direction).invert()
+                                    return invert_displacement(get_edge_displacement(e))
                 return None
 
             covered_axes: set[int] = {axis_0, axis_1}
@@ -812,8 +825,12 @@ class TransverseSNodeSplitPass:
             # transverse displacement matches the direct edge displacement across all
             # transverse axes with zero back-and-forth excursion, the Euclidean cycle is
             # tight with zero discrepancy; preserve it intact.
-            direct_edges = [
-                (Direction(e.direction) if e.src == p0 else Direction(e.direction).invert())
+            direct_disps = [
+                (
+                    get_edge_displacement(e)
+                    if e.src == p0
+                    else invert_displacement(get_edge_displacement(e))
+                )
                 for e in graph.edges
                 if not e.cut and {e.src, e.dst} == {p0, p1}
             ]
@@ -821,21 +838,25 @@ class TransverseSNodeSplitPass:
             child_abs_trans: dict[int, int] = {}
             cycle_transverse: set[int] = set()
             direct_disp: tuple[int, int, int] = (0, 0, 0)
-            if direct_edges:
-                direct_disp = direction_to_displacement(direct_edges[0])
+            if direct_disps:
+                direct_disp = direct_disps[0]
                 cycle_transverse = {0, 1, 2} - covered_axes
                 if cycle_transverse:
                     child_trans = {ax: 0 for ax in cycle_transverse}
                     child_abs_trans = {ax: 0 for ax in cycle_transverse}
                     for i in range(len(spine_path) - 1):
                         u_i, v_i = spine_path[i], spine_path[i + 1]
-                        s_dirs = [
-                            (Direction(e.direction) if e.src == u_i else Direction(e.direction).invert())
+                        s_disps = [
+                            (
+                                get_edge_displacement(e)
+                                if e.src == u_i
+                                else invert_displacement(get_edge_displacement(e))
+                            )
                             for e in graph.edges
                             if not e.cut and ((e.src == u_i and e.dst == v_i) or (e.dst == u_i and e.src == v_i))
                         ]
-                        if s_dirs:
-                            d = direction_to_displacement(s_dirs[0])
+                        if s_disps:
+                            d = s_disps[0]
                             for ax in cycle_transverse:
                                 child_trans[ax] += d[ax]
                                 child_abs_trans[ax] += abs(d[ax])
@@ -844,13 +865,17 @@ class TransverseSNodeSplitPass:
                                 sub_poles = _get_child_poles_or_anchor(sub_c)
                                 if set(sub_poles) == {u_i, v_i}:
                                     sub_rooms = _collect_subtree_rooms(sub_c) - {u_i, v_i}
-                                    sub_dirs = [
-                                        (Direction(e.direction) if e.src == u_i else Direction(e.direction).invert())
+                                    sub_disps = [
+                                        (
+                                            get_edge_displacement(e)
+                                            if e.src == u_i
+                                            else invert_displacement(get_edge_displacement(e))
+                                        )
                                         for e in graph.edges
                                         if not e.cut and ((e.src == u_i and e.dst in sub_rooms) or (e.dst == u_i and e.src in sub_rooms))
                                     ]
-                                    if sub_dirs:
-                                        d = direction_to_displacement(sub_dirs[0])
+                                    if sub_disps:
+                                        d = sub_disps[0]
                                         for ax in cycle_transverse:
                                             child_trans[ax] += d[ax]
                                             child_abs_trans[ax] += abs(d[ax])
@@ -904,8 +929,7 @@ class TransverseSNodeSplitPass:
             # 1. Targeted severing for deficient poles requiring positive freedom (+k).
             # Coverage is judged per pole: another pole's exit axis does not give this pole freedom.
             for pole_req, axes_needed in positive_reqs.items():
-                d_pole = dir_0 if pole_req == p0 else dir_1
-                disp_pole = direction_to_displacement(d_pole)
+                disp_pole = disp_0 if pole_req == p0 else disp_1
                 for k in sorted(axes_needed):
                     if k in severed_axes:
                         continue
@@ -918,10 +942,9 @@ class TransverseSNodeSplitPass:
                     target_sign = -1 if pole_req == p0 else 1
                     candidates: list[int] = []
                     for i in range(1, len(spine_path) - 2):
-                        step_dir = _get_forward_step_direction(spine_path[i], spine_path[i + 1])
-                        if step_dir is None:
+                        step_disp = _get_forward_step_displacement(spine_path[i], spine_path[i + 1])
+                        if step_disp is None or sum(1 for c in step_disp if c != 0) != 1:
                             continue
-                        step_disp = direction_to_displacement(step_dir)
                         if (step_disp[k] > 0 if target_sign > 0 else step_disp[k] < 0) and _is_valid_split_step(i):
                             candidates.append(i)
                     if candidates:
@@ -954,7 +977,7 @@ class TransverseSNodeSplitPass:
                     continue
 
                 # If tight cycle with zero discrepancy matches fixed axis, elide split
-                if direct_edges and cycle_transverse and all(
+                if direct_disps and cycle_transverse and all(
                     direct_disp[ax] == child_trans.get(ax, 0)
                     and (direct_disp[ax] != 0 or child_abs_trans.get(ax, 0) == 0)
                     for ax in cycle_transverse
@@ -965,10 +988,9 @@ class TransverseSNodeSplitPass:
                 neg_candidates: list[int] = []
                 candidates = []
                 for i in range(1, len(spine_path) - 2):
-                    step_dir = _get_forward_step_direction(spine_path[i], spine_path[i + 1])
-                    if step_dir is None:
+                    step_disp = _get_forward_step_displacement(spine_path[i], spine_path[i + 1])
+                    if step_disp is None or sum(1 for c in step_disp if c != 0) != 1:
                         continue
-                    step_disp = direction_to_displacement(step_dir)
                     step_ax = 0 if step_disp[0] != 0 else (1 if step_disp[1] != 0 else (2 if step_disp[2] != 0 else None))
                     if step_ax != k or not _is_valid_split_step(i):
                         continue
@@ -984,7 +1006,7 @@ class TransverseSNodeSplitPass:
                 is_concentric_arch = (
                     not p0_covers
                     and not p1_covers
-                    and bool(direct_edges)
+                    and bool(direct_disps)
                     and direct_disp[k] == 0
                     and child_trans.get(k, 0) == 0
                     and child_abs_trans.get(k, 0) > 0
@@ -1181,21 +1203,34 @@ class TransverseSNodeSplitPass:
                 edge_p0 = next((e for e in edges_p0 if e.src == p0 and e.dst == u_entry), None)
                 if edge_p0 is not None:
                     edge_dir_0 = int(edge_p0.direction)
+                    edge_disp_0 = get_edge_displacement(edge_p0)
                     edge_weight_0 = edge_p0.weight
                 else:
                     edge_rev = next(e for e in edges_p0 if e.src == u_entry and e.dst == p0)
-                    edge_dir_0 = int(Direction(edge_rev.direction).invert())
+                    edge_disp_0 = invert_displacement(get_edge_displacement(edge_rev))
+                    try:
+                        edge_dir_0 = int(Direction(edge_rev.direction).invert())
+                    except (ValueError, KeyError):
+                        edge_dir_0 = displacement_to_direction_hint(edge_disp_0)
                     edge_weight_0 = edge_rev.weight
+                try:
+                    canon_0 = direction_to_displacement(edge_dir_0)
+                except ValueError:
+                    canon_0 = None
+                custom_disp_0 = edge_disp_0 if (canon_0 is None or edge_disp_0 != canon_0) else None
 
                 metas[0]["cut_type"] = CutType.BRIDGE
                 metas[0]["cut_contract"] = BridgeCut(
                     bridge_edge=(p0, u_entry),
                     direction=edge_dir_0,
                     weight=edge_weight_0,
+                    displacement=custom_disp_0,
                 )
                 metas[0]["bridge_edge"] = (p0, u_entry)
                 metas[0]["direction"] = edge_dir_0
                 metas[0]["weight"] = edge_weight_0
+                if custom_disp_0 is not None:
+                    metas[0]["displacement"] = custom_disp_0
                 metas[0].pop("anchor_vnum", None)
                 metas[0].pop("poles", None)
                 if u_entry not in rooms_list[0]:
@@ -1223,21 +1258,34 @@ class TransverseSNodeSplitPass:
                 edge_p1 = next((e for e in edges_p1 if e.src == p1 and e.dst == v_entry), None)
                 if edge_p1 is not None:
                     edge_dir_1 = int(edge_p1.direction)
+                    edge_disp_1 = get_edge_displacement(edge_p1)
                     edge_weight_1 = edge_p1.weight
                 else:
                     edge_rev = next(e for e in edges_p1 if e.src == v_entry and e.dst == p1)
-                    edge_dir_1 = int(Direction(edge_rev.direction).invert())
+                    edge_disp_1 = invert_displacement(get_edge_displacement(edge_rev))
+                    try:
+                        edge_dir_1 = int(Direction(edge_rev.direction).invert())
+                    except (ValueError, KeyError):
+                        edge_dir_1 = displacement_to_direction_hint(edge_disp_1)
                     edge_weight_1 = edge_rev.weight
+                try:
+                    canon_1 = direction_to_displacement(edge_dir_1)
+                except ValueError:
+                    canon_1 = None
+                custom_disp_1 = edge_disp_1 if (canon_1 is None or edge_disp_1 != canon_1) else None
 
                 metas[k - 1]["cut_type"] = CutType.BRIDGE
                 metas[k - 1]["cut_contract"] = BridgeCut(
                     bridge_edge=(p1, v_entry),
                     direction=edge_dir_1,
                     weight=edge_weight_1,
+                    displacement=custom_disp_1,
                 )
                 metas[k - 1]["bridge_edge"] = (p1, v_entry)
                 metas[k - 1]["direction"] = edge_dir_1
                 metas[k - 1]["weight"] = edge_weight_1
+                if custom_disp_1 is not None:
+                    metas[k - 1]["displacement"] = custom_disp_1
                 metas[k - 1].pop("anchor_vnum", None)
                 metas[k - 1].pop("poles", None)
                 if v_entry not in rooms_list[k - 1]:
@@ -1258,6 +1306,7 @@ class TransverseSNodeSplitPass:
                 metas[j].pop("bridge_edge", None)
                 metas[j].pop("direction", None)
                 metas[j].pop("weight", None)
+                metas[j].pop("displacement", None)
 
             # Record owning_poles and forced_axis_alignments on all sub-nodes
             for j in range(k):
@@ -1415,7 +1464,7 @@ class OrthogonalBridgePromotionPass:
         if not isinstance(contract, BridgeCut):
             return None
         try:
-            return direction_to_displacement(contract.direction)
+            return bridge_cut_displacement(contract)
         except ValueError:
             return None
 
@@ -1442,7 +1491,7 @@ class OrthogonalBridgePromotionPass:
                     sorted((e.src, e.dst))
                 ) in severed_pairs:
                     try:
-                        disp = direction_to_displacement(e.direction)
+                        disp = get_edge_displacement(e)
                     except ValueError:
                         continue
                     dirs.append(disp)

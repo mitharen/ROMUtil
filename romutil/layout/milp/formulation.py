@@ -18,6 +18,7 @@ from romutil.layout.milp.inventory import (
     get_child_coordinate,
     get_child_strictly_interior_rooms,
 )
+from romutil.layout.positional_dag import AXIS_NAMES
 from romutil.types import LayoutOptions
 
 if TYPE_CHECKING:
@@ -104,9 +105,19 @@ def calculate_dynamic_bounds(inventory: ClusterInventory) -> int:
     # 2. Active edge requirements with stretch headroom
     edge_min_sum = 0
     max_edge_min = 0
-    if inventory.active_edges:
-        edge_min_sum = sum(ae.min_length for ae in inventory.active_edges)
-        max_edge_min = max(ae.min_length for ae in inventory.active_edges)
+    for ae in inventory.active_edges:
+        lengths = [ae.min_length]
+        if getattr(ae, "independent_axes", False):
+            nonzero = [ax for ax, c in enumerate(ae.direction) if c != 0]
+            for sec_ax in nonzero[1:]:
+                lengths.append(ae.get_axis_min_length(sec_ax))
+        edge_min_sum += sum(lengths)
+        max_edge_min = max(max_edge_min, *lengths)
+
+    for ac in getattr(inventory, "axis_constraints", ()):
+        if ac.min_distance > 0:
+            edge_min_sum += ac.min_distance
+            max_edge_min = max(max_edge_min, ac.min_distance)
 
     # Multiplier accounts for corridor stretching and detour clearances around obstacles
     edge_scale = max(2 * edge_min_sum, 2 * max_edge_min)
@@ -153,6 +164,7 @@ class ClusterFormulation:
         )
         self.model = pyo.ConcreteModel()
         self._edge_transverse_slack: dict[tuple[str, str], tuple[Any, Any]] = {}
+        self._secondary_axis_keys: list[tuple[int, str, int]] = []
         self._warp_ramp_slack_keys: set[tuple[str, str]] = set()
         self._warp_ramp_edge_ids: set[str] = {
             ae.edge_id
@@ -231,12 +243,32 @@ class ClusterFormulation:
         model.s_transverse_p = pyo.VarList(domain=pyo.NonNegativeReals)
         model.s_transverse_m = pyo.VarList(domain=pyo.NonNegativeReals)
 
+        self._secondary_axis_keys = []
+        sec_bounds: dict[tuple[int, str], tuple[int, int]] = {}
+        primary_axes: dict[int, int] = {}
+        for i, ae in enumerate(inventory.active_edges):
+            if getattr(ae, "independent_axes", False):
+                nonzero = [ax for ax, c in enumerate(ae.direction) if c != 0]
+                if nonzero:
+                    primary_axes[i] = nonzero[0]
+                    for sec_ax in nonzero[1:]:
+                        ax_name = AXIS_NAMES[sec_ax]
+                        ax_min = ae.get_axis_min_length(sec_ax)
+                        self._secondary_axis_keys.append((i, ax_name, ax_min))
+                        sec_bounds[(i, ax_name)] = (ax_min, max(m_coord, ax_min))
+
         if edge_indices:
             model.L = pyo.Var(
                 edge_indices,
                 domain=pyo.Integers,
                 bounds=lambda m, i: (inventory.active_edges[i].min_length, m_coord),
             )
+            if self._secondary_axis_keys:
+                model.L_axis = pyo.Var(
+                    [(i, ax) for i, ax, _ in self._secondary_axis_keys],
+                    domain=pyo.Integers,
+                    bounds=lambda m, i, ax: sec_bounds[(i, ax)],
+                )
             model.edge_x = pyo.ConstraintList()
             model.edge_y = pyo.ConstraintList()
             model.edge_z = pyo.ConstraintList()
@@ -246,6 +278,8 @@ class ClusterFormulation:
                 dst_x, dst_y, dst_z = self.get_point(ae.dst)
                 dx, dy, dz = ae.direction
                 warp_axes = getattr(ae, "warp_ramp_axes", ())
+                is_indep = bool(getattr(ae, "independent_axes", False))
+                primary_ax = primary_axes.get(i)
 
                 for ax_idx, ax_name, d_val, s_coord, d_coord, edge_constrs in (
                     (0, "x", dx, src_x, dst_x, model.edge_x),
@@ -258,7 +292,12 @@ class ClusterFormulation:
                         and any(c != 0 for idx, c in enumerate((dx, dy, dz)) if idx != ax_idx)
                     )
                     if d_val != 0:
-                        edge_constrs.add(d_coord - s_coord == model.L[i] * d_val)
+                        step_var = (
+                            model.L_axis[i, ax_name]
+                            if (is_indep and primary_ax is not None and ax_idx != primary_ax)
+                            else model.L[i]
+                        )
+                        edge_constrs.add(d_coord - s_coord == step_var * d_val)
                     elif is_ramp_axis or is_transverse:
                         sp = model.s_transverse_p.add()
                         sm = model.s_transverse_m.add()
@@ -272,6 +311,34 @@ class ClusterFormulation:
                     else:
                         edge_constrs.add(d_coord - s_coord == 0)
 
+        model.axis_constraints = pyo.ConstraintList()
+        model.s_axis_viol = pyo.VarList(domain=pyo.NonNegativeReals)
+        for ac in getattr(inventory, "axis_constraints", ()):
+            s_coord = self.get_point(ac.src)[ac.axis]
+            d_coord = self.get_point(ac.dst)[ac.axis]
+            if ac.hard:
+                if ac.operator == "eq":
+                    model.axis_constraints.add(s_coord == d_coord)
+                elif ac.operator == "gt":
+                    model.axis_constraints.add(s_coord - d_coord >= ac.min_distance)
+                elif ac.operator == "lt":
+                    model.axis_constraints.add(d_coord - s_coord >= ac.min_distance)
+            else:
+                if ac.operator == "eq":
+                    vp = model.s_axis_viol.add()
+                    vm = model.s_axis_viol.add()
+                    vp.set_value(0)
+                    vm.set_value(0)
+                    model.axis_constraints.add(s_coord - d_coord == vp - vm)
+                elif ac.operator == "gt":
+                    viol = model.s_axis_viol.add()
+                    viol.set_value(0)
+                    model.axis_constraints.add(s_coord - d_coord + viol >= ac.min_distance)
+                elif ac.operator == "lt":
+                    viol = model.s_axis_viol.add()
+                    viol.set_value(0)
+                    model.axis_constraints.add(d_coord - s_coord + viol >= ac.min_distance)
+
         self._build_objective()
 
     def _build_objective(self) -> None:
@@ -279,11 +346,11 @@ class ClusterFormulation:
         inventory = self.inventory
         model = self.model
         edge_indices = list(range(len(inventory.active_edges)))
+        coord_unit = max(1, int(getattr(inventory, "coord_unit", 1)))
 
         # 1. Piecewise-linear convex stretch penalties
         stretch_expr: Any = 0
         if edge_indices:
-            coord_unit = max(1, int(getattr(inventory, "coord_unit", 1)))
             model.s_stretch_1 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, 2 * coord_unit))
             model.s_stretch_2 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, 4 * coord_unit))
             model.s_stretch_3 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, None))
@@ -306,6 +373,31 @@ class ClusterFormulation:
             model.s_stretch_1 = pyo.Var([], domain=pyo.NonNegativeReals)
             model.s_stretch_2 = pyo.Var([], domain=pyo.NonNegativeReals)
             model.s_stretch_3 = pyo.Var([], domain=pyo.NonNegativeReals)
+
+        if self._secondary_axis_keys:
+            sec_idx = [(i, ax) for i, ax, _ in self._secondary_axis_keys]
+            model.s_axis_stretch_1 = pyo.Var(sec_idx, domain=pyo.NonNegativeReals, bounds=(0, 2 * coord_unit))
+            model.s_axis_stretch_2 = pyo.Var(sec_idx, domain=pyo.NonNegativeReals, bounds=(0, 4 * coord_unit))
+            model.s_axis_stretch_3 = pyo.Var(sec_idx, domain=pyo.NonNegativeReals, bounds=(0, None))
+            model.axis_stretch_decompose = pyo.ConstraintList()
+            for i, ax, ax_min in self._secondary_axis_keys:
+                model.axis_stretch_decompose.add(
+                    model.L_axis[i, ax] - ax_min
+                    == model.s_axis_stretch_1[i, ax]
+                    + model.s_axis_stretch_2[i, ax]
+                    + model.s_axis_stretch_3[i, ax]
+                )
+            stretch_expr = stretch_expr + sum(
+                10.0 * model.s_axis_stretch_1[i, ax]
+                + 30.0 * model.s_axis_stretch_2[i, ax]
+                + 100.0 * model.s_axis_stretch_3[i, ax]
+                for i, ax in sec_idx
+            )
+
+        if len(model.s_axis_viol) > 0:
+            stretch_expr = stretch_expr + 5000.0 * sum(
+                model.s_axis_viol[k] for k in model.s_axis_viol
+            )
 
         # 2. Soft L1 attraction penalty (10.0 per coordinate unit)
         soft_edges = getattr(inventory, "soft_attraction_edges", ())
@@ -523,11 +615,14 @@ class ClusterFormulation:
             sm.unfix()
 
     def unlock_vertical_transverse_slack(self) -> bool:
-        """Unfix non-warp-ramp planar (X, Y) transverse slack variables for vertical (dz != 0) edges."""
+        """Unfix non-warp-ramp planar (X, Y) transverse slack variables for vertical-only (dx == dy == 0, dz != 0) edges."""
         vertical_ids = {
             ae.edge_id
             for ae in self.inventory.active_edges
-            if ae.direction[2] != 0 and ae.allow_transverse_slack
+            if ae.direction[0] == 0
+            and ae.direction[1] == 0
+            and ae.direction[2] != 0
+            and ae.allow_transverse_slack
         }
         if not vertical_ids:
             return False
@@ -540,11 +635,11 @@ class ClusterFormulation:
         return unfixed_any
 
     def unlock_horizontal_transverse_slack(self) -> bool:
-        """Unfix non-warp-ramp planar (X, Y) transverse slack variables for horizontal (dz == 0) edges."""
+        """Unfix non-warp-ramp planar (X, Y) transverse slack variables for planar/sloped edges."""
         horiz_ids = {
             ae.edge_id
             for ae in self.inventory.active_edges
-            if ae.direction[2] == 0 and ae.allow_transverse_slack
+            if (ae.direction[0] != 0 or ae.direction[1] != 0) and ae.allow_transverse_slack
         }
         if not horiz_ids:
             return False
@@ -588,7 +683,7 @@ class ClusterFormulation:
             horiz_ids = {
                 ae.edge_id
                 for ae in self.inventory.active_edges
-                if ae.direction[2] == 0 and ae.allow_transverse_slack
+                if (ae.direction[0] != 0 or ae.direction[1] != 0) and ae.allow_transverse_slack
             }
             svars = [
                 v

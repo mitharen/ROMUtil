@@ -13,6 +13,7 @@ from romutil.layout.ir import (
     LayoutEdge,
     LayoutGraph,
     SimplifiedGraph,
+    get_edge_displacement,
 )
 from romutil.models import Direction, compute_room_footprints
 from romutil.types import Coord3D, LayoutOptions
@@ -125,8 +126,6 @@ def uncompact_forced_crossing_corridors(
     if not simplified.corridors:
         return simplified
 
-    from romutil.layout.simplification.warps import direction_to_displacement
-
     rooms = simplified.graph.rooms
     g_z = nx.Graph()
     g_z.add_nodes_from(rooms)
@@ -152,7 +151,7 @@ def uncompact_forced_crossing_corridors(
         if edge.src not in rooms or edge.dst not in rooms:
             continue
         try:
-            dx, dy, dz = direction_to_displacement(edge.direction)
+            dx, dy, dz = get_edge_displacement(edge)
         except ValueError:
             continue
         if dz != 0:
@@ -335,6 +334,7 @@ def uncompact_forced_crossing_corridors(
         edges=tuple(kept_edges + restored_edges),
         coord_unit=simplified.graph.coord_unit,
         virtual_rooms=simplified.graph.virtual_rooms,
+        axis_constraints=simplified.graph.axis_constraints,
     )
     return SimplifiedGraph(
         graph=updated_graph,
@@ -444,6 +444,7 @@ def uncompact_severed_corridors(
         edges=tuple(kept_edges + restored_active_edges),
         coord_unit=simplified.graph.coord_unit,
         virtual_rooms=simplified.graph.virtual_rooms,
+        axis_constraints=simplified.graph.axis_constraints,
     )
     return SimplifiedGraph(
         graph=updated_graph,
@@ -482,10 +483,14 @@ class HallwayCompactor:
             coord_unit=graph.coord_unit,
         )
 
+        constrained_rooms: set[int] = {
+            r for c in graph.axis_constraints for r in (c.src, c.dst)
+        }
+
         # Identify collinear degree-2 rooms
         collinear_candidates: set[int] = set()
         for v in graph.rooms:
-            if v in graph.virtual_rooms:
+            if v in graph.virtual_rooms or v in constrained_rooms:
                 continue
             if g.degree(v) != 2:
                 continue
@@ -507,6 +512,13 @@ class HallwayCompactor:
                 or len(edges_u_v) != 1
                 or len(edges_v_w) != 1
                 or len(edges_w_v) != 1
+            ):
+                continue
+
+            if any(
+                bool(e.metadata and e.metadata.get("external_relationship"))
+                or e.displacement is not None
+                for e in (edges_v_u[0], edges_u_v[0], edges_v_w[0], edges_w_v[0])
             ):
                 continue
 
@@ -538,6 +550,7 @@ class HallwayCompactor:
                     edges=graph.edges,
                     coord_unit=coord_unit,
                     virtual_rooms=graph.virtual_rooms,
+                    axis_constraints=graph.axis_constraints,
                 )
             )
             return SimplifiedGraph(graph=resolved_graph)
@@ -655,6 +668,7 @@ class HallwayCompactor:
             edges=tuple(compacted_edges),
             coord_unit=coord_unit,
             virtual_rooms=graph.virtual_rooms,
+            axis_constraints=graph.axis_constraints,
         )
         return SimplifiedGraph(
             graph=compacted_graph,

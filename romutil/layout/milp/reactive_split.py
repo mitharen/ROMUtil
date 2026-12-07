@@ -14,11 +14,16 @@ from romutil.layout.ir import (
     ArticulationPointCut,
     BridgeCut,
     CutType,
+    LayoutEdge,
     LayoutGraph,
     NodeSolution,
     SolveTreeNode,
     SplitPairCut,
     TreeNodeType,
+    direction_to_displacement,
+    displacement_to_direction_hint,
+    get_edge_displacement,
+    invert_displacement,
 )
 from romutil.layout.milp.clearance import ClearanceViolation
 from romutil.layout.milp.cluster import UnresolvableCollisionError
@@ -31,8 +36,9 @@ from romutil.layout.milp.inventory import (
     get_child_coordinate,
     get_child_strictly_interior_rooms,
 )
-from romutil.layout.simplification.warps import direction_to_displacement
+from romutil.layout.positional_dag import AXIS_NAMES
 from romutil.models import Direction
+from romutil.relationships import AxisConstraint
 from romutil.types import Coord3D
 
 _DIAGNOSTIC_WEIGHT = 10_000.0
@@ -55,10 +61,14 @@ _DIR_CODE_TO_AXIS: dict[str, int] = {
 }
 
 
-def _safe_displacement(direction: int | Direction) -> tuple[int, int, int] | None:
-    """Return the 3D unit displacement for direction, or None if unsupported."""
+def _safe_displacement(
+    edge_or_dir: LayoutEdge | int | Direction,
+) -> tuple[int, int, int] | None:
+    """Return the 3D unit displacement for a LayoutEdge or direction, or None if unsupported."""
     try:
-        return direction_to_displacement(direction)
+        if isinstance(edge_or_dir, LayoutEdge):
+            return get_edge_displacement(edge_or_dir)
+        return direction_to_displacement(edge_or_dir)
     except (ValueError, KeyError):
         return None
 
@@ -234,7 +244,7 @@ def _child_capable_axes(
     for edge in graph.edges:
         if edge.cut or edge.src == edge.dst:
             continue
-        ed = _safe_displacement(edge.direction)
+        ed = _safe_displacement(edge)
         if ed is None:
             continue
         undir = (min(edge.src, edge.dst), max(edge.src, edge.dst))
@@ -462,12 +472,33 @@ def solve_3d_deformation_diagnostic(
     model.sp_span_slack_m = pyo.VarList(domain=pyo.NonNegativeReals)
     model.warp_ramp_slack_p = pyo.VarList(domain=pyo.NonNegativeReals)
     model.warp_ramp_slack_m = pyo.VarList(domain=pyo.NonNegativeReals)
+
+    sec_axis_keys: list[tuple[int, str, int]] = []
+    sec_bounds: dict[tuple[int, str], tuple[int, int]] = {}
+    primary_axes: dict[int, int] = {}
+    for i, ae in enumerate(inventory.active_edges):
+        if getattr(ae, "independent_axes", False):
+            nonzero = [ax for ax, c in enumerate(ae.direction) if c != 0]
+            if nonzero:
+                primary_axes[i] = nonzero[0]
+                for sec_ax in nonzero[1:]:
+                    ax_name = AXIS_NAMES[sec_ax]
+                    ax_min = ae.get_axis_min_length(sec_ax)
+                    sec_axis_keys.append((i, ax_name, ax_min))
+                    sec_bounds[(i, ax_name)] = (ax_min, max(bound, ax_min))
+
     if edge_indices:
         model.L = pyo.Var(
             edge_indices,
             domain=pyo.Reals,
             bounds=lambda _m, i: (inventory.active_edges[i].min_length, bound),
         )
+        if sec_axis_keys:
+            model.L_axis = pyo.Var(
+                [(i, ax) for i, ax, _ in sec_axis_keys],
+                domain=pyo.Reals,
+                bounds=lambda _m, i, ax: sec_bounds[(i, ax)],
+            )
         model.edge_eq = pyo.ConstraintList()
         for i, ae in enumerate(inventory.active_edges):
             src_x, src_y, src_z = _diag_point(ae.src)
@@ -475,15 +506,22 @@ def solve_3d_deformation_diagnostic(
             dx, dy, dz = ae.direction
             is_sp_span = ae.edge_id.startswith("sp_span_")
             warp_axes = getattr(ae, "warp_ramp_axes", ())
+            is_indep = bool(getattr(ae, "independent_axes", False))
+            primary_ax = primary_axes.get(i)
 
             axis_specs = (
-                (0, dx, src_x, dst_x, dy != 0 or dz != 0),
-                (1, dy, src_y, dst_y, dx != 0 or dz != 0),
-                (2, dz, src_z, dst_z, dx != 0 or dy != 0),
+                (0, "x", dx, src_x, dst_x, dy != 0 or dz != 0),
+                (1, "y", dy, src_y, dst_y, dx != 0 or dz != 0),
+                (2, "z", dz, src_z, dst_z, dx != 0 or dy != 0),
             )
-            for ax_idx, d_val, s_coord, d_coord, can_sp_span in axis_specs:
+            for ax_idx, ax_name, d_val, s_coord, d_coord, can_sp_span in axis_specs:
                 if d_val != 0:
-                    model.edge_eq.add(d_coord - s_coord == model.L[i] * d_val)
+                    step_var = (
+                        model.L_axis[i, ax_name]
+                        if (is_indep and primary_ax is not None and ax_idx != primary_ax)
+                        else model.L[i]
+                    )
+                    model.edge_eq.add(d_coord - s_coord == step_var * d_val)
                 elif ax_idx in warp_axes:
                     wp = model.warp_ramp_slack_p.add()
                     wm = model.warp_ramp_slack_m.add()
@@ -495,10 +533,23 @@ def solve_3d_deformation_diagnostic(
                 else:
                     model.edge_eq.add(d_coord - s_coord == 0)
 
+    model.axis_constraints = pyo.ConstraintList()
+    for ac in getattr(inventory, "axis_constraints", ()):
+        if not getattr(ac, "hard", True):
+            continue
+        s_coord = _diag_point(ac.src)[ac.axis]
+        d_coord = _diag_point(ac.dst)[ac.axis]
+        if ac.operator == "eq":
+            model.axis_constraints.add(s_coord == d_coord)
+        elif ac.operator == "gt":
+            model.axis_constraints.add(s_coord - d_coord >= ac.min_distance)
+        elif ac.operator == "lt":
+            model.axis_constraints.add(d_coord - s_coord >= ac.min_distance)
+
     # Objective: W_diag * sum(dp + dm) + normal piecewise stretch
     stretch_expr: Any = 0.0
+    coord_unit = max(1, int(getattr(inventory, "coord_unit", 1)))
     if edge_indices:
-        coord_unit = max(1, int(getattr(inventory, "coord_unit", 1)))
         model.s_stretch_1 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, 2 * coord_unit))
         model.s_stretch_2 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, 4 * coord_unit))
         model.s_stretch_3 = pyo.Var(edge_indices, domain=pyo.NonNegativeReals, bounds=(0, None))
@@ -514,6 +565,26 @@ def solve_3d_deformation_diagnostic(
             + 30.0 * model.s_stretch_2[i]
             + 100.0 * model.s_stretch_3[i]
             for i in edge_indices
+        )
+
+    if sec_axis_keys:
+        sec_idx = [(i, ax) for i, ax, _ in sec_axis_keys]
+        model.s_axis_stretch_1 = pyo.Var(sec_idx, domain=pyo.NonNegativeReals, bounds=(0, 2 * coord_unit))
+        model.s_axis_stretch_2 = pyo.Var(sec_idx, domain=pyo.NonNegativeReals, bounds=(0, 4 * coord_unit))
+        model.s_axis_stretch_3 = pyo.Var(sec_idx, domain=pyo.NonNegativeReals, bounds=(0, None))
+        model.axis_stretch_decompose = pyo.ConstraintList()
+        for i, ax, ax_min in sec_axis_keys:
+            model.axis_stretch_decompose.add(
+                model.L_axis[i, ax] - ax_min
+                == model.s_axis_stretch_1[i, ax]
+                + model.s_axis_stretch_2[i, ax]
+                + model.s_axis_stretch_3[i, ax]
+            )
+        stretch_expr = stretch_expr + sum(
+            10.0 * model.s_axis_stretch_1[i, ax]
+            + 30.0 * model.s_axis_stretch_2[i, ax]
+            + 100.0 * model.s_axis_stretch_3[i, ax]
+            for i, ax in sec_idx
         )
 
     # Deterministic tie-breaker across children prefers larger core children so LP does not split 0.5/0.5.
@@ -691,33 +762,34 @@ def _child_covered_exit_axes(
         for ae in inventory.active_edges:
             if ae.edge_id.startswith("sp_"):
                 continue
-            dx, dy, dz = ae.direction
-            ax = 0 if dx != 0 else (1 if dy != 0 else (2 if dz != 0 else None))
-            if ax is None:
-                continue
-            if isinstance(ae.src, tuple) and ae.src[0] == cid:
-                any_axes.add(ax)
-                axes_per_room[ae.src[1]].add(ax)
-            if isinstance(ae.dst, tuple) and ae.dst[0] == cid:
-                any_axes.add(ax)
-                axes_per_room[ae.dst[1]].add(ax)
+            for ax, d_val in enumerate(ae.direction):
+                if d_val == 0:
+                    continue
+                if isinstance(ae.src, tuple) and ae.src[0] == cid:
+                    any_axes.add(ax)
+                    axes_per_room[ae.src[1]].add(ax)
+                if isinstance(ae.dst, tuple) and ae.dst[0] == cid:
+                    any_axes.add(ax)
+                    axes_per_room[ae.dst[1]].add(ax)
     else:
         sub = _collect_subtree_rooms(child)
         for edge in graph.edges:
             if edge.cut:
                 continue
-            disp = _safe_displacement(edge.direction)
+            disp = _safe_displacement(edge)
             if disp is None:
                 continue
-            ax = 0 if disp[0] != 0 else (1 if disp[1] != 0 else (2 if disp[2] != 0 else None))
-            if ax is None:
+            nz_axes = tuple(ax for ax in (0, 1, 2) if disp[ax] != 0)
+            if not nz_axes:
                 continue
             if edge.src in sub and edge.dst not in sub:
-                any_axes.add(ax)
-                axes_per_room[edge.src].add(ax)
+                for ax in nz_axes:
+                    any_axes.add(ax)
+                    axes_per_room[edge.src].add(ax)
             elif edge.dst in sub and edge.src not in sub:
-                any_axes.add(ax)
-                axes_per_room[edge.dst].add(ax)
+                for ax in nz_axes:
+                    any_axes.add(ax)
+                    axes_per_room[edge.dst].add(ax)
 
     both_axes: set[int] = set()
     if len(axes_per_room) >= 2:
@@ -1229,6 +1301,7 @@ def _build_piece_node(
     severed_edges: set[tuple[int, int]],
     graph: LayoutGraph,
     orig_root_id: str,
+    extra_source_nodes: Sequence[SolveTreeNode] = (),
 ) -> SolveTreeNode:
     """Construct a piece SolveTreeNode with exact cut contract, boundary ports, and severed metadata."""
     subtree_rooms = set(rooms)
@@ -1238,14 +1311,14 @@ def _build_piece_node(
     severed_pair_set = {frozenset(e) for e in severed_edges}
 
     # Un-severed edges between this piece and parent_attach_rooms (node rooms / external ports)
-    parent_edges: list[tuple[int, int, int, int]] = []  # (parent_room, my_room, dir_p_to_my, weight)
+    parent_edges: list[tuple[int, int, int, int, tuple[int, int, int] | None]] = []
     seen_p_edges: set[frozenset[int]] = set()
     severed_parent_ports: set[int] = set()
     for edge in graph.edges:
         if edge.cut:
             continue
         pair = frozenset({edge.src, edge.dst})
-        disp = _safe_displacement(edge.direction)
+        disp = _safe_displacement(edge)
         if disp is None:
             continue
         if edge.src in parent_attach_rooms and edge.dst in subtree_rooms:
@@ -1254,15 +1327,25 @@ def _build_piece_node(
                 continue
             if pair not in seen_p_edges:
                 seen_p_edges.add(pair)
-                parent_edges.append((edge.src, edge.dst, int(edge.direction), max(1, edge.weight)))
+                parent_edges.append(
+                    (edge.src, edge.dst, int(edge.direction), max(1, edge.weight), edge.displacement)
+                )
         elif edge.dst in parent_attach_rooms and edge.src in subtree_rooms:
             if pair in severed_pair_set:
                 severed_parent_ports.add(edge.dst)
                 continue
             if pair not in seen_p_edges:
                 seen_p_edges.add(pair)
-                rev_dir = int(Direction(edge.direction).invert())
-                parent_edges.append((edge.dst, edge.src, rev_dir, max(1, edge.weight)))
+                if edge.displacement is not None:
+                    inv_d = invert_displacement(edge.displacement)
+                    rev_dir = displacement_to_direction_hint(inv_d)
+                    rev_disp: tuple[int, int, int] | None = (
+                        None if sum(1 for c in inv_d if c != 0) == 1 else inv_d
+                    )
+                else:
+                    rev_dir = int(Direction(edge.direction).invert())
+                    rev_disp = None
+                parent_edges.append((edge.dst, edge.src, rev_dir, max(1, edge.weight), rev_disp))
 
     unique_parent_ports = {pe[0] for pe in parent_edges}
     meta: dict[str, Any] = {
@@ -1272,6 +1355,20 @@ def _build_piece_node(
         meta["forced_axis_alignments"] = orig_child.metadata["forced_axis_alignments"]
     if "owning_poles" in orig_child.metadata:
         meta["owning_poles"] = orig_child.metadata["owning_poles"]
+    kept_list: list[AxisConstraint] = []
+    seen_kept: set[AxisConstraint] = set()
+    for src_n in (orig_child, *extra_source_nodes):
+        for c in src_n.metadata.get("axis_constraints", ()):
+            if (
+                isinstance(c, AxisConstraint)
+                and c not in seen_kept
+                and c.src in subtree_rooms
+                and c.dst in subtree_rooms
+            ):
+                seen_kept.add(c)
+                kept_list.append(c)
+    if kept_list:
+        meta["axis_constraints"] = tuple(kept_list)
 
     node_type = TreeNodeType.RIGID_CLUSTER
 
@@ -1284,17 +1381,20 @@ def _build_piece_node(
     elif len(unique_parent_ports) == 1:
         p_only = next(iter(unique_parent_ports))
         if len(parent_edges) == 1:
-            p_room, my_room, dir_p_to_my, weight = parent_edges[0]
+            p_room, my_room, dir_p_to_my, weight, custom_disp = parent_edges[0]
             meta["cut_type"] = CutType.BRIDGE
             meta["anchor_vnum"] = p_room
             meta["bridge_edge"] = (p_room, my_room)
             meta["direction"] = dir_p_to_my
             meta["weight"] = weight
+            if custom_disp is not None:
+                meta["displacement"] = custom_disp
             meta["cut_contract"] = BridgeCut(
                 bridge_edge=(p_room, my_room),
                 direction=dir_p_to_my,
                 weight=weight,
                 anchor_vnum=p_room,
+                displacement=custom_disp,
             )
         else:
             meta["cut_type"] = CutType.ARTICULATION_POINT
@@ -1302,34 +1402,49 @@ def _build_piece_node(
             meta["cut_contract"] = ArticulationPointCut(anchor_vnum=p_only)
     else:
         # Interior middle piece or multi-port piece: anchor on a severed inter-piece edge to sibling_rooms
-        sibling_bridge: tuple[int, int, int, int] | None = None
+        sibling_bridge: tuple[int, int, int, int, tuple[int, int, int] | None] | None = None
         for edge in graph.edges:
             if edge.cut:
                 continue
             pair = frozenset({edge.src, edge.dst})
             if pair not in severed_pair_set:
                 continue
-            if _safe_displacement(edge.direction) is None:
+            if _safe_displacement(edge) is None:
                 continue
             if edge.src in sibling_rooms and edge.dst in subtree_rooms:
-                sibling_bridge = (edge.src, edge.dst, int(edge.direction), max(1, edge.weight))
+                sibling_bridge = (
+                    edge.src,
+                    edge.dst,
+                    int(edge.direction),
+                    max(1, edge.weight),
+                    edge.displacement,
+                )
                 break
             if edge.dst in sibling_rooms and edge.src in subtree_rooms:
-                rev_dir = int(Direction(edge.direction).invert())
-                sibling_bridge = (edge.dst, edge.src, rev_dir, max(1, edge.weight))
+                if edge.displacement is not None:
+                    inv_d = invert_displacement(edge.displacement)
+                    rev_dir = displacement_to_direction_hint(inv_d)
+                    rev_disp = None if sum(1 for c in inv_d if c != 0) == 1 else inv_d
+                else:
+                    rev_dir = int(Direction(edge.direction).invert())
+                    rev_disp = None
+                sibling_bridge = (edge.dst, edge.src, rev_dir, max(1, edge.weight), rev_disp)
                 break
         if sibling_bridge is not None:
-            out_r, my_r, dir_o_to_m, weight = sibling_bridge
+            out_r, my_r, dir_o_to_m, weight, custom_disp = sibling_bridge
             meta["cut_type"] = CutType.BRIDGE
             meta["anchor_vnum"] = out_r
             meta["bridge_edge"] = (out_r, my_r)
             meta["direction"] = dir_o_to_m
             meta["weight"] = weight
+            if custom_disp is not None:
+                meta["displacement"] = custom_disp
             meta["cut_contract"] = BridgeCut(
                 bridge_edge=(out_r, my_r),
                 direction=dir_o_to_m,
                 weight=weight,
                 anchor_vnum=out_r,
+                displacement=custom_disp,
             )
         elif unique_parent_ports:
             p_first = min(unique_parent_ports)
@@ -1477,7 +1592,7 @@ def _find_directional_cut(
             continue
         if frozenset({edge.src, edge.dst}) in parent_port_pairs:
             continue
-        ed = _safe_displacement(edge.direction)
+        ed = _safe_displacement(edge)
         if ed is None:
             continue
         undir = (min(edge.src, edge.dst), max(edge.src, edge.dst))
@@ -1487,7 +1602,7 @@ def _find_directional_cut(
         adj[edge.src].append(edge.dst)
         adj[edge.dst].append(edge.src)
         edge_disp[(edge.src, edge.dst)] = ed
-        edge_disp[(edge.dst, edge.src)] = (-ed[0], -ed[1], -ed[2])
+        edge_disp[(edge.dst, edge.src)] = invert_displacement(ed)
 
     def _resolve_cut_seeds(rooms: Collection[int]) -> set[int]:
         seeds: set[int] = set()
@@ -1739,6 +1854,7 @@ def split_child_along_direction(
         severed_edges=severed_edges,
         graph=graph,
         orig_root_id=orig_root_id,
+        extra_source_nodes=unpacked_nodes,
     )
     piece_t = _build_piece_node(
         node_id=f"{child.node_id}__{split_tag}_T",
@@ -1750,6 +1866,7 @@ def split_child_along_direction(
         severed_edges=severed_edges,
         graph=graph,
         orig_root_id=orig_root_id,
+        extra_source_nodes=unpacked_nodes,
     )
     return piece_s, piece_t, unpacked_nodes
 

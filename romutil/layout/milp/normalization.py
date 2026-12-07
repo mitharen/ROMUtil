@@ -8,10 +8,15 @@ from romutil.layout.geometry import (
     BoundingBox3D,
     decompose_into_orthogonal_sub_boxes,
 )
-from romutil.layout.ir import LayoutGraph, NodeSolution, SolveTreeNode
+from romutil.layout.ir import (
+    LayoutGraph,
+    NodeSolution,
+    SolveTreeNode,
+    direction_to_displacement,
+)
 from romutil.layout.milp.solver import SolvedClusterExtraction
-from romutil.layout.simplification.warps import direction_to_displacement
 from romutil.models import scale_to_extent
+from romutil.relationships import AxisConstraint
 from romutil.types import Coord3D, LayoutOptions, SolverStatus
 
 if TYPE_CHECKING:
@@ -350,7 +355,7 @@ def _compute_component_cells(
 
 
 def _collect_active_component_links(
-    links: Sequence[tuple[int, int, int]],
+    links: Sequence[tuple[Any, ...]],
     comp_rooms: set[int],
     comp_coords: Mapping[int, Coord3D],
     placed_coords: Mapping[int, Coord3D],
@@ -358,13 +363,17 @@ def _collect_active_component_links(
     """Return active links (anchor_u, cu, target_v, cv, disp_u_to_v) to already-placed rooms."""
     active: list[tuple[int, Coord3D, int, Coord3D, tuple[int, int, int]]] = []
     for raw_link in links:
-        if len(raw_link) != 3:
+        if len(raw_link) not in (3, 4):
             continue
         src_v, dst_v, raw_dir = int(raw_link[0]), int(raw_link[1]), int(raw_link[2])
-        try:
-            disp = direction_to_displacement(raw_dir)
-        except ValueError:
-            continue
+        if len(raw_link) == 4 and raw_link[3] is not None:
+            raw_d = raw_link[3]
+            disp = (int(raw_d[0]), int(raw_d[1]), int(raw_d[2]))
+        else:
+            try:
+                disp = direction_to_displacement(raw_dir)
+            except ValueError:
+                continue
         if src_v in placed_coords and (dst_v in comp_coords or dst_v in comp_rooms):
             if dst_v in comp_coords:
                 active.append((src_v, placed_coords[src_v], dst_v, comp_coords[dst_v], disp))
@@ -377,6 +386,125 @@ def _collect_active_component_links(
     return active
 
 
+def _coord_axis(pt: Coord3D, ax: int) -> int:
+    """Return coordinate component for axis index 0 (x), 1 (y), or 2 (z)."""
+    return pt.x if ax == 0 else (pt.y if ax == 1 else pt.z)
+
+
+def _collect_active_axis_constraints(
+    axis_constraints: Sequence[AxisConstraint],
+    comp_coords: Mapping[int, Coord3D],
+    placed_coords: Mapping[int, Coord3D],
+) -> list[tuple[int, int | None, int | None]]:
+    """Convert cross-component AxisConstraints into (axis, lo, hi) offset bounds on the component."""
+    bounds: list[tuple[int, int | None, int | None]] = []
+    for c in axis_constraints:
+        ax = c.axis
+        md = 0 if c.operator == "eq" else max(1, c.min_distance)
+        if c.src in comp_coords and c.dst in placed_coords:
+            v = _coord_axis(comp_coords[c.src], ax)
+            u_w = _coord_axis(placed_coords[c.dst], ax)
+            if c.operator == "eq":
+                bounds.append((ax, u_w - v, u_w - v))
+            elif c.operator == "gt":
+                bounds.append((ax, u_w - v + md, None))
+            elif c.operator == "lt":
+                bounds.append((ax, None, u_w - v - md))
+        elif c.dst in comp_coords and c.src in placed_coords:
+            u_w = _coord_axis(placed_coords[c.src], ax)
+            v = _coord_axis(comp_coords[c.dst], ax)
+            if c.operator == "eq":
+                bounds.append((ax, u_w - v, u_w - v))
+            elif c.operator == "gt":
+                bounds.append((ax, None, u_w - v - md))
+            elif c.operator == "lt":
+                bounds.append((ax, u_w - v + md, None))
+    return bounds
+
+
+def _score_axis_bounds(
+    offset: tuple[int, int, int],
+    active_axis: Sequence[tuple[int, int | None, int | None]],
+) -> tuple[int, int]:
+    """Return (violation_count, total_violation_distance) for offset against axis bounds."""
+    viol = 0
+    dist = 0
+    for ax, lo, hi in active_axis:
+        val = offset[ax]
+        d = 0
+        if lo is not None and val < lo:
+            d += lo - val
+        if hi is not None and val > hi:
+            d += val - hi
+        if d > 0:
+            viol += 1
+            dist += d
+    return viol, dist
+
+
+def _select_axis_constrained_offset(
+    active_axis: Sequence[tuple[int, int | None, int | None]],
+    c_local_cells: set[tuple[int, int, int]],
+    occupied_cells: set[tuple[int, int, int]],
+    default_ox: int,
+    step_u: int,
+) -> Coord3D:
+    """Select collision-free offset minimizing violations of cross-component axis constraints."""
+    defaults = (default_ox, 0, 0)
+    targets: list[int] = []
+    for ax in (0, 1, 2):
+        los = [lo for a, lo, _ in active_axis if a == ax and lo is not None]
+        his = [hi for a, _, hi in active_axis if a == ax and hi is not None]
+        eff_lo = max(los) if los else None
+        eff_hi = min(his) if his else None
+        t = defaults[ax]
+        if eff_lo is not None and eff_hi is not None:
+            if eff_lo <= eff_hi:
+                t = min(max(t, eff_lo), eff_hi) if ax == 0 else eff_lo
+            else:
+                t = (eff_lo + eff_hi) // 2
+        elif eff_lo is not None:
+            t = max(t, eff_lo)
+        elif eff_hi is not None:
+            t = min(t, eff_hi)
+        targets.append(t)
+
+    tx, ty, tz = targets
+    deltas_xy = sorted({*range(-12, 13), *range(-24 * step_u, 24 * step_u + 1, step_u)})
+    z_offsets = sorted({0, -1, 1, -2, 2, -3, 3, -4, 4})
+
+    local_cells_list = list(c_local_cells)
+    candidates: list[tuple[int, int, int, int, int, int, int]] = []
+    seen_pts: set[tuple[int, int, int]] = set()
+    for ox, oy, oz in ((tx, ty, tz), (default_ox, 0, 0)):
+        if (ox, oy, oz) in seen_pts:
+            continue
+        seen_pts.add((ox, oy, oz))
+        v_cnt, v_dist = _score_axis_bounds((ox, oy, oz), active_axis)
+        candidates.append((v_cnt, abs(oz - tz), v_dist, abs(ox - tx) + abs(oy - ty), ox, oy, oz))
+
+    for dz in z_offsets:
+        oz = tz + dz
+        for dx in deltas_xy:
+            ox = tx + dx
+            for dy in deltas_xy:
+                oy = ty + dy
+                if (ox, oy, oz) in seen_pts:
+                    continue
+                seen_pts.add((ox, oy, oz))
+                v_cnt, v_dist = _score_axis_bounds((ox, oy, oz), active_axis)
+                candidates.append((v_cnt, abs(dz), v_dist, abs(dx) + abs(dy), ox, oy, oz))
+
+    candidates.sort()
+    for _vc, _dz, _vd, _l1, ox, oy, oz in candidates:
+        if not any(
+            (cx + ox, cy + oy, cz + oz) in occupied_cells
+            for cx, cy, cz in local_cells_list
+        ):
+            return Coord3D(ox, oy, oz)
+    return Coord3D(default_ox, 0, 0)
+
+
 def _select_anchored_offset(
     active_links: Sequence[tuple[int, Coord3D, int, Coord3D, tuple[int, int, int]]],
     c_local_cells: set[tuple[int, int, int]],
@@ -384,6 +512,8 @@ def _select_anchored_offset(
     extents: Mapping[int, tuple[int, int]],
     default_ext: tuple[int, int],
     step_u: int,
+    *,
+    active_axis: Sequence[tuple[int, int | None, int | None]] = (),
 ) -> Coord3D | None:
     """Find collision-free offset near cross-component link targets, or None if blocked."""
     link_specs: list[
@@ -416,7 +546,7 @@ def _select_anchored_offset(
         target_offsets.append((tv_x - cv.x, tv_y - cv.y, tv_z - cv.z))
 
     base_ox, base_oy, base_oz = target_offsets[0]
-    scored_candidates: list[tuple[int, int, int, int, int, int]] = []
+    scored_candidates: list[tuple[int, int, int, int, int, int, int]] = []
     search_span = 24 * step_u
     for dz in range(-4, 5):
         oz = base_oz + dz
@@ -434,11 +564,14 @@ def _select_anchored_offset(
                     if (svx - cux) * dx_u + (svy - cuy) * dy_u + (svz - cuz) * dz_u <= 0:
                         hv += 1
                     l1 += abs(svx - tvx) + abs(svy - tvy) + abs(svz - tvz)
-                scored_candidates.append((abs_dz, hv, l1, ox, oy, oz))
+                ac_viol, ac_dist = (
+                    _score_axis_bounds((ox, oy, oz), active_axis) if active_axis else (0, 0)
+                )
+                scored_candidates.append((ac_viol, abs_dz, hv, ac_dist + l1, ox, oy, oz))
 
     scored_candidates.sort()
     local_cells_list = list(c_local_cells)
-    for _abs_dz, _hv, _l1, ox, oy, oz in scored_candidates:
+    for _acv, _abs_dz, _hv, _l1, ox, oy, oz in scored_candidates:
         if not any(
             (cx + ox, cy + oy, cz + oz) in occupied_cells
             for cx, cy, cz in local_cells_list
@@ -500,10 +633,14 @@ def pack_world_root_components(
     padding = raw_padding * step_u
 
     raw_links = node.metadata.get("cross_component_severed_edges", ())
-    links: tuple[tuple[int, int, int], ...] = (
+    links: tuple[tuple[Any, ...], ...] = (
         tuple(raw_links) if isinstance(raw_links, (list, tuple)) else ()
     )
-    use_anchored = graph is not None and bool(links)
+    raw_axis = node.metadata.get("cross_component_axis_constraints", ())
+    axis_constraints: tuple[AxisConstraint, ...] = tuple(
+        c for c in raw_axis if isinstance(c, AxisConstraint)
+    )
+    use_anchored = (graph is not None and bool(links)) or bool(axis_constraints)
 
     child_offsets: dict[str, Coord3D] = {}
     all_room_coords: dict[Any, Coord3D] = {}
@@ -572,16 +709,25 @@ def pack_world_root_components(
 
         if use_anchored:
             for idx in remaining:
-                active_links = _collect_active_component_links(
-                    links,
-                    comp_rooms_list[idx],
-                    comp_coords_list[idx],
-                    placed_coords,
+                active_links = (
+                    _collect_active_component_links(
+                        links,
+                        comp_rooms_list[idx],
+                        comp_coords_list[idx],
+                        placed_coords,
+                    )
+                    if graph is not None and links
+                    else []
                 )
                 if active_links:
                     chosen_idx = idx
                     chosen_cells = _compute_component_cells(
                         comp_coords_list[idx], extents, default_ext, graph
+                    )
+                    active_axis = _collect_active_axis_constraints(
+                        axis_constraints,
+                        comp_coords_list[idx],
+                        placed_coords,
                     )
                     anchored_offset = _select_anchored_offset(
                         active_links,
@@ -590,6 +736,7 @@ def pack_world_root_components(
                         extents,
                         default_ext,
                         step_u,
+                        active_axis=active_axis,
                     )
                     if anchored_offset is not None:
                         chosen_offset = anchored_offset
@@ -597,6 +744,29 @@ def pack_world_root_components(
                         c_min_x, _ = spans[idx]
                         chosen_offset = Coord3D(current_max_x + padding - c_min_x, 0, 0)
                     break
+
+            if chosen_idx is None and axis_constraints:
+                for idx in remaining:
+                    active_axis = _collect_active_axis_constraints(
+                        axis_constraints,
+                        comp_coords_list[idx],
+                        placed_coords,
+                    )
+                    if active_axis:
+                        chosen_idx = idx
+                        chosen_cells = _compute_component_cells(
+                            comp_coords_list[idx], extents, default_ext, graph
+                        )
+                        c_min_x, _ = spans[idx]
+                        default_ox = current_max_x + padding - c_min_x
+                        chosen_offset = _select_axis_constrained_offset(
+                            active_axis,
+                            chosen_cells,
+                            occupied_cells,
+                            default_ox=default_ox,
+                            step_u=step_u,
+                        )
+                        break
 
         if chosen_idx is None:
             chosen_idx = remaining[0]
