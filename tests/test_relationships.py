@@ -1854,3 +1854,51 @@ class TestAuthenticAreaRelationships:
 
         # 4 distinct Z levels across {4059, 4060, 4100, 4152}
         assert len({c[v].z for v in (4059, 4060, 4100, 4152)}) == 4
+
+
+class TestMidgaardRegionRelationshipsCatalog:
+    """Fast structural and topological validation for examples/relationships/midgaard_region.json."""
+
+    def test_midgaard_region_relationships_valid_and_non_degrading(self) -> None:
+        from scripts.build_pages import _MIDGAARD_REGION_FILES
+
+        rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        assert len(rels) > 0
+
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in _MIDGAARD_REGION_FILES
+        ]
+        wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="midgaard_region"))
+
+        horizontal_dirs = {
+            int(Direction.north),
+            int(Direction.east),
+            int(Direction.south),
+            int(Direction.west),
+            int(Direction.northeast),
+            int(Direction.northwest),
+            int(Direction.southeast),
+            int(Direction.southwest),
+        }
+        for rel in rels:
+            assert rel.src in wg.rooms, f"src vnum {rel.src} not found in midgaard_region"
+            assert rel.dst in wg.rooms, f"dst vnum {rel.dst} not found in midgaard_region"
+            if rel.kind is RelationshipKind.EXIT_SLOPE:
+                matching_horizontal = [
+                    ex
+                    for ex in wg.rooms[rel.src].exits
+                    if ex.dst_vnum == rel.dst and int(ex.direction) in horizontal_dirs
+                ]
+                assert matching_horizontal, (
+                    f"exit_slope {rel.src}->{rel.dst} has no horizontal exit in midgaard_region"
+                )
+
+        base_simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
+            LayoutGraph.from_world_graph(wg)
+        )
+        hinted_simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
+            LayoutGraph.from_world_graph(wg, rels)
+        )
+        assert len(hinted_simp.severed_chords) <= len(base_simp.severed_chords)

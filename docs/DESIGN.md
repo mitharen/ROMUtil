@@ -133,7 +133,7 @@ ROMUtil/
 │   │   └── viewer.html          # Standalone HTML/JS map viewer template
 │   └── types.py                 # Core immutable data contracts (WorldGraph, SolvedLayout, Coord3D)
 ├── examples/                    # Reference inputs and supplemental relationship definitions
-│   └── relationships/           # Sample external relationship JSON specs (e.g. midgaard.json, moria.json)
+│   └── relationships/           # Sample external relationship JSON specs (e.g. midgaard.json, moria.json, midgaard_region.json)
 ├── pyproject.toml               # PEP 621 package metadata & configuration
 ├── uv.lock                      # Pinned dependency lockfile managed by uv
 └── tests/                       # Comprehensive unit and integration test suite
@@ -384,7 +384,7 @@ uv run romutil --circle-dir <world_dir> [-outbase <name>]
 ### 4.5. Dynamic Map Generation & Web Deployment
 
 Map assets are compiled dynamically rather than checked into version control:
-- **Build Automation (`scripts/build_pages.py`)**: Traverses discovered area files and test fixtures to compile standalone interactive HTML viewers and isometric SVG maps into an ephemeral `_site/` distribution directory.
+- **Build Automation (`scripts/build_pages.py`)**: Traverses discovered area files, test fixtures, and curated composite clusters (including variants configured with custom terrain scaling or external room relationship files) to compile standalone interactive HTML viewers and isometric SVG maps into an ephemeral `_site/` distribution directory.
 - **GitHub Pages Deployment Workflow (`.github/workflows/pages.yml`)**: Deploys the compiled site artifact directly to GitHub Pages via Actions.
 
 ---
