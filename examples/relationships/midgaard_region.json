@@ -302,6 +302,20 @@
     },
     {
       "kind": "exit_slope",
+      "src": 9217,
+      "dst": 9253,
+      "slope": "up",
+      "note": "canyon: Floor of the Canyon (#9217) states 'You can climb a rise in the canyon floor to the north' up to Mesa West (#9253), which corroborates 'climb down to the canyon floor to the south'."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 9219,
+      "dst": 9254,
+      "slope": "up",
+      "note": "canyon: Floor of the Canyon (#9219) states 'You can climb a rise in the canyon floor to the north' up to Mesa East (#9254), which corroborates 'climb down to the canyon floor to the south' and closes the #9217-#9218-#9219-#9254-#9253 Z-cycle."
+    },
+    {
+      "kind": "exit_slope",
       "src": 9223,
       "dst": 9225,
       "slope": "down",

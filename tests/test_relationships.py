@@ -1855,6 +1855,35 @@ class TestAuthenticAreaRelationships:
         # 4 distinct Z levels across {4059, 4060, 4100, 4152}
         assert len({c[v].z for v in (4059, 4060, 4100, 4152)}) == 4
 
+    def test_canyon_mesa_slopes(self) -> None:
+        wg = _load_fixture_world_graph("canyon.are")
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        canyon_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
+        assert len(canyon_rels) == 6
+
+        layout = HierarchicalLayoutSolver.production().solve(
+            wg, LayoutOptions(timeout_seconds=30, relationships=canyon_rels)
+        )
+        assert layout.diagnostics.status == SolverStatus.OPTIMAL
+        assert_zero_coordinate_collisions(layout)
+
+        c = layout.coordinates
+        # Canyon floor -> Mesa West/East slopes maintain exact X alignment (zero transverse shear)
+        assert c[9253].x == c[9217].x
+        assert c[9254].x == c[9219].x
+        assert c[9253].y > c[9217].y
+        assert c[9254].y > c[9219].y
+        assert c[9253].z > c[9217].z
+        assert c[9254].z > c[9219].z
+        assert c[9253].z == c[9254].z
+        assert c[9254].x > c[9253].x
+
+        # Remaining canyon slopes preserve directional alignment and descending Z steps
+        assert c[9206].x == c[9205].x and c[9206].y > c[9205].y and c[9206].z < c[9205].z
+        assert c[9225].x == c[9223].x and c[9225].y < c[9223].y and c[9225].z < c[9223].z
+        assert c[9226].x == c[9224].x and c[9226].y < c[9224].y and c[9226].z < c[9224].z
+        assert c[9248].x == c[9246].x and c[9248].y > c[9246].y and c[9248].z < c[9246].z
+
 
 class TestMidgaardRegionRelationshipsCatalog:
     """Fast structural and topological validation for examples/relationships/midgaard_region.json."""

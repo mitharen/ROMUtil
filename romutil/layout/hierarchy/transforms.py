@@ -694,18 +694,32 @@ class TransverseSNodeSplitPass:
 
             p0_disps: set[tuple[int, int, int]] = set()
             p1_disps: set[tuple[int, int, int]] = set()
+            p0_coupled_multi = False
+            p1_coupled_multi = False
             for e in graph.edges:
                 if e.cut:
                     continue
                 if e.src == p0 and e.dst in internal_rooms:
-                    p0_disps.add(get_edge_displacement(e))
+                    d = get_edge_displacement(e)
+                    p0_disps.add(d)
+                    if sum(1 for c in d if c != 0) > 1 and e.displacement is None:
+                        p0_coupled_multi = True
                 elif e.dst == p0 and e.src in internal_rooms:
-                    p0_disps.add(invert_displacement(get_edge_displacement(e)))
+                    d = invert_displacement(get_edge_displacement(e))
+                    p0_disps.add(d)
+                    if sum(1 for c in d if c != 0) > 1 and e.displacement is None:
+                        p0_coupled_multi = True
 
                 if e.src == p1 and e.dst in internal_rooms:
-                    p1_disps.add(get_edge_displacement(e))
+                    d = get_edge_displacement(e)
+                    p1_disps.add(d)
+                    if sum(1 for c in d if c != 0) > 1 and e.displacement is None:
+                        p1_coupled_multi = True
                 elif e.dst == p1 and e.src in internal_rooms:
-                    p1_disps.add(invert_displacement(get_edge_displacement(e)))
+                    d = invert_displacement(get_edge_displacement(e))
+                    p1_disps.add(d)
+                    if sum(1 for c in d if c != 0) > 1 and e.displacement is None:
+                        p1_coupled_multi = True
 
             if len(p0_disps) != 1 or len(p1_disps) != 1:
                 final_children.append(child_processed)
@@ -713,14 +727,10 @@ class TransverseSNodeSplitPass:
 
             disp_0 = next(iter(p0_disps))
             disp_1 = next(iter(p1_disps))
-            if sum(1 for c in disp_0 if c != 0) != 1 or sum(1 for c in disp_1 if c != 0) != 1:
-                final_children.append(child_processed)
-                continue
+            axes_0 = {ax for ax in (0, 1, 2) if disp_0[ax] != 0}
+            axes_1 = {ax for ax in (0, 1, 2) if disp_1[ax] != 0}
 
-            axis_0 = 0 if disp_0[0] != 0 else (1 if disp_0[1] != 0 else (2 if disp_0[2] != 0 else None))
-            axis_1 = 0 if disp_1[0] != 0 else (1 if disp_1[1] != 0 else (2 if disp_1[2] != 0 else None))
-
-            if axis_0 is None or axis_1 is None:
+            if not axes_0 or not axes_1 or p0_coupled_multi or p1_coupled_multi:
                 final_children.append(child_processed)
                 continue
 
@@ -775,7 +785,7 @@ class TransverseSNodeSplitPass:
                                     return invert_displacement(get_edge_displacement(e))
                 return None
 
-            covered_axes: set[int] = {axis_0, axis_1}
+            covered_axes: set[int] = axes_0 | axes_1
 
             # Classify pole-to-pole axes against the parent skeleton's positional bounds
             parent_dag = _build_parent_positional_dag(
@@ -963,11 +973,11 @@ class TransverseSNodeSplitPass:
             # Uncovered axes are processed before one-pole-covered axes so that an orthogonal
             # split populates sever_indices first; a one-pole-covered fixed axis only needs an
             # opposing-side split when the S-node is already being split across sub-problems.
-            for k in sorted(fixed_axes, key=lambda ax: (1 if (axis_0 == ax or axis_1 == ax) else 0, ax)):
+            for k in sorted(fixed_axes, key=lambda ax: (1 if (ax in axes_0 or ax in axes_1) else 0, ax)):
                 if k in severed_axes:
                     continue
-                p0_covers = axis_0 == k
-                p1_covers = axis_1 == k
+                p0_covers = k in axes_0
+                p1_covers = k in axes_1
                 if p0_covers and p1_covers:
                     continue
                 if not p0_covers and not p1_covers:

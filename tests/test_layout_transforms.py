@@ -599,6 +599,94 @@ class TestTransverseSNodeSplitPass:
         assert c_b.metadata.get("anchor_vnum") == 2
         assert "poles" not in c_b.metadata
 
+    def test_splits_s_node_with_independent_sloped_pole_edges(self) -> None:
+        # 5-cycle: parent spans x=0..2 (1 -e- 2 -e- 3), poles connect via (0,1,1) slopes
+        # to S-node {4, 5} with orthogonal X rung 4 -e- 5.
+        rooms = {v: _make_room(v) for v in (1, 2, 3, 4, 5)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=Direction.east, cut=False),
+                LayoutEdge(src=2, dst=1, direction=Direction.west, cut=False),
+                LayoutEdge(src=2, dst=3, direction=Direction.east, cut=False),
+                LayoutEdge(src=3, dst=2, direction=Direction.west, cut=False),
+                LayoutEdge(src=1, dst=4, direction=Direction.north, cut=False, displacement=(0, 1, 1)),
+                LayoutEdge(src=4, dst=1, direction=Direction.south, cut=False, displacement=(0, -1, -1)),
+                LayoutEdge(src=3, dst=5, direction=Direction.north, cut=False, displacement=(0, 1, 1)),
+                LayoutEdge(src=5, dst=3, direction=Direction.south, cut=False, displacement=(0, -1, -1)),
+                LayoutEdge(src=4, dst=5, direction=Direction.east, cut=False),
+                LayoutEdge(src=5, dst=4, direction=Direction.west, cut=False),
+            ),
+        )
+        child = SolveTreeNode(
+            node_id="s_sloped_mesa",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({1, 3, 4, 5}),
+            children=(),
+            metadata={"poles": (1, 3), "cut_type": CutType.SPLIT_PAIR},
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            children=(child,),
+        )
+        res = TransverseSNodeSplitPass(graph).transform_node(parent)
+        assert len(res.children) == 2
+        by_id = {c.node_id: c for c in res.children}
+        c_a = by_id["s_sloped_mesa_a"]
+        c_b = by_id["s_sloped_mesa_b"]
+
+        assert c_a.node_type == TreeNodeType.RIGID_CLUSTER
+        assert c_b.node_type == TreeNodeType.RIGID_CLUSTER
+        assert c_a.rooms == frozenset({4})
+        assert c_b.rooms == frozenset({5})
+
+        assert isinstance(c_a.cut_contract, BridgeCut)
+        assert c_a.cut_contract.bridge_edge == (1, 4)
+        assert c_a.cut_contract.displacement == (0, 1, 1)
+        assert isinstance(c_b.cut_contract, BridgeCut)
+        assert c_b.cut_contract.bridge_edge == (3, 5)
+        assert c_b.cut_contract.displacement == (0, 1, 1)
+        assert c_a.metadata.get("severed_bridge_edges") == ((4, 5),)
+        assert c_b.metadata.get("severed_bridge_edges") == ((4, 5),)
+
+    def test_skips_s_node_with_coupled_diagonal_pole_edges(self) -> None:
+        # Coupled 45-degree compass diagonal pole edges (displacement=None) must remain unsplit.
+        rooms = {v: _make_room(v) for v in (1, 2, 3, 4, 5)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=Direction.east, cut=False),
+                LayoutEdge(src=2, dst=1, direction=Direction.west, cut=False),
+                LayoutEdge(src=2, dst=3, direction=Direction.east, cut=False),
+                LayoutEdge(src=3, dst=2, direction=Direction.west, cut=False),
+                LayoutEdge(src=1, dst=4, direction=Direction.northeast, cut=False),
+                LayoutEdge(src=4, dst=1, direction=Direction.southwest, cut=False),
+                LayoutEdge(src=3, dst=5, direction=Direction.northeast, cut=False),
+                LayoutEdge(src=5, dst=3, direction=Direction.southwest, cut=False),
+                LayoutEdge(src=4, dst=5, direction=Direction.east, cut=False),
+                LayoutEdge(src=5, dst=4, direction=Direction.west, cut=False),
+            ),
+        )
+        child = SolveTreeNode(
+            node_id="s_diag",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({1, 3, 4, 5}),
+            children=(),
+            metadata={"poles": (1, 3), "cut_type": CutType.SPLIT_PAIR},
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            children=(child,),
+        )
+        res = TransverseSNodeSplitPass(graph).transform_node(parent)
+        assert len(res.children) == 1
+        assert res.children[0].node_id == "s_diag"
+        assert res.children[0].node_type == TreeNodeType.SERIES_LOOP
+
 
 class TestSpqrTreeBuilderPipelineIntegration:
     """Verify SpqrTreeBuilder pipeline integration and customization."""
