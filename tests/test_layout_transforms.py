@@ -687,6 +687,126 @@ class TestTransverseSNodeSplitPass:
         assert res.children[0].node_id == "s_diag"
         assert res.children[0].node_type == TreeNodeType.SERIES_LOOP
 
+    def test_splits_s_node_at_independent_multi_axis_spine_edge(self) -> None:
+        # Poles (1, 6) have +X exits (1->2, 6->5), while parent requires y(1)>y(6) and z(1)>z(6).
+        # Spine steps across compound independent edge 2 -> (0, -1, -1) -> 5 and must split there.
+        rooms = {v: _make_room(v) for v in (1, 2, 5, 6, 10, 11)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.south, cut=False),
+                LayoutEdge(src=10, dst=1, direction=Direction.north, cut=False),
+                LayoutEdge(src=10, dst=11, direction=Direction.down, cut=False),
+                LayoutEdge(src=11, dst=10, direction=Direction.up, cut=False),
+                LayoutEdge(src=11, dst=6, direction=Direction.east, cut=False),
+                LayoutEdge(src=6, dst=11, direction=Direction.west, cut=False),
+                LayoutEdge(src=1, dst=2, direction=Direction.east, cut=False),
+                LayoutEdge(src=2, dst=1, direction=Direction.west, cut=False),
+                LayoutEdge(src=2, dst=5, direction=Direction.south, cut=False, displacement=(0, -1, -1)),
+                LayoutEdge(src=5, dst=2, direction=Direction.north, cut=False, displacement=(0, 1, 1)),
+                LayoutEdge(src=6, dst=5, direction=Direction.east, cut=False),
+                LayoutEdge(src=5, dst=6, direction=Direction.west, cut=False),
+            ),
+        )
+        child = SolveTreeNode(
+            node_id="s_multi_spine",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({1, 2, 5, 6}),
+            children=(),
+            metadata={"poles": (1, 6), "cut_type": CutType.SPLIT_PAIR},
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 6, 10, 11}),
+            children=(child,),
+        )
+        res = TransverseSNodeSplitPass(graph).transform_node(parent)
+        assert len(res.children) == 2
+        by_id = {c.node_id: c for c in res.children}
+        c_a = by_id["s_multi_spine_a"]
+        c_b = by_id["s_multi_spine_b"]
+        assert c_a.rooms == frozenset({2})
+        assert c_b.rooms == frozenset({5})
+        assert c_a.metadata.get("severed_bridge_edges") == ((2, 5),)
+        assert c_b.metadata.get("severed_bridge_edges") == ((2, 5),)
+
+    def test_skips_coupled_diagonal_spine_edge_when_splitting_s_node(self) -> None:
+        # When the only Y-moving spine step is a coupled compass diagonal (displacement=None), keep intact.
+        rooms = {v: _make_room(v) for v in (1, 2, 5, 6, 10)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.south, cut=False),
+                LayoutEdge(src=10, dst=1, direction=Direction.north, cut=False),
+                LayoutEdge(src=10, dst=6, direction=Direction.east, cut=False),
+                LayoutEdge(src=6, dst=10, direction=Direction.west, cut=False),
+                LayoutEdge(src=1, dst=2, direction=Direction.east, cut=False),
+                LayoutEdge(src=2, dst=1, direction=Direction.west, cut=False),
+                LayoutEdge(src=2, dst=5, direction=Direction.southeast, cut=False),
+                LayoutEdge(src=5, dst=2, direction=Direction.northwest, cut=False),
+                LayoutEdge(src=6, dst=5, direction=Direction.east, cut=False),
+                LayoutEdge(src=5, dst=6, direction=Direction.west, cut=False),
+            ),
+        )
+        child = SolveTreeNode(
+            node_id="s_diag_spine",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({1, 2, 5, 6}),
+            children=(),
+            metadata={"poles": (1, 6), "cut_type": CutType.SPLIT_PAIR},
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 6, 10}),
+            children=(child,),
+        )
+        res = TransverseSNodeSplitPass(graph).transform_node(parent)
+        assert len(res.children) == 1
+        assert res.children[0].node_id == "s_diag_spine"
+        assert res.children[0].node_type == TreeNodeType.SERIES_LOOP
+
+    def test_splits_s_node_fixed_axis_at_independent_multi_axis_spine_edge(self) -> None:
+        # Parent fixes Y and Z between poles (1, 5) via 1 -E-> 10 -E-> 5 while spine steps +Y+Z then -Y-Z.
+        rooms = {v: _make_room(v) for v in (1, 2, 3, 4, 5, 10)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=Direction.east, cut=False),
+                LayoutEdge(src=10, dst=1, direction=Direction.west, cut=False),
+                LayoutEdge(src=10, dst=5, direction=Direction.east, cut=False),
+                LayoutEdge(src=5, dst=10, direction=Direction.west, cut=False),
+                LayoutEdge(src=1, dst=2, direction=Direction.east, cut=False),
+                LayoutEdge(src=2, dst=1, direction=Direction.west, cut=False),
+                LayoutEdge(src=2, dst=3, direction=Direction.north, cut=False, displacement=(0, 1, 1)),
+                LayoutEdge(src=3, dst=2, direction=Direction.south, cut=False, displacement=(0, -1, -1)),
+                LayoutEdge(src=3, dst=4, direction=Direction.south, cut=False, displacement=(0, -1, -1)),
+                LayoutEdge(src=4, dst=3, direction=Direction.north, cut=False, displacement=(0, 1, 1)),
+                LayoutEdge(src=5, dst=4, direction=Direction.east, cut=False),
+                LayoutEdge(src=4, dst=5, direction=Direction.west, cut=False),
+            ),
+        )
+        child = SolveTreeNode(
+            node_id="s_fixed_multi",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({1, 2, 3, 4, 5}),
+            children=(),
+            metadata={"poles": (1, 5), "cut_type": CutType.SPLIT_PAIR},
+        )
+        parent = SolveTreeNode(
+            node_id="parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 5, 10}),
+            children=(child,),
+        )
+        res = TransverseSNodeSplitPass(graph).transform_node(parent)
+        assert len(res.children) == 2
+        by_id = {c.node_id: c for c in res.children}
+        assert by_id["s_fixed_multi_a"].rooms == frozenset({2})
+        assert by_id["s_fixed_multi_b"].rooms == frozenset({3, 4})
+        assert by_id["s_fixed_multi_a"].metadata.get("severed_bridge_edges") == ((2, 3),)
+
 
 class TestSpqrTreeBuilderPipelineIntegration:
     """Verify SpqrTreeBuilder pipeline integration and customization."""
@@ -3624,3 +3744,198 @@ class TestBlockCutMonotoneBridgeGrouping:
         assert child_2.metadata.get("bridge_edge") == (3, 4)
         assert child_2.metadata.get("direction") == int(Direction.north)
         assert child_2.metadata.get("anchor_vnum") == 3
+
+
+class TestAxisConstraintBridgePromotion:
+    """Verify _promote_axis_constraint_bridges behavior and safety guards."""
+
+    @staticmethod
+    def _wrap_world_root(comp: SolveTreeNode) -> SolveTree:
+        graph = LayoutGraph(rooms={v: _make_room(v) for v in (1, 2, 3, 10, 20, 30, 40, 99)}, edges=())
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(comp,),
+        )
+        return SolveTree(root=root, components=(comp,), graph=graph)
+
+    def test_promotes_deepest_helpful_nested_bridge_for_axis_constraint(self) -> None:
+        from romutil.layout.hierarchy.pipeline import _promote_axis_constraint_bridges
+        from romutil.relationships import AxisConstraint
+
+        leaf = SolveTreeNode(
+            node_id="leaf_30",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({30}),
+            children=(),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=20)},
+        )
+        bridge_x = SolveTreeNode(
+            node_id="bridge_x",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({20}),
+            children=(leaf,),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(10, 20), direction=int(Direction.east), anchor_vnum=10)},
+        )
+        child_a = SolveTreeNode(
+            node_id="child_a",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({10}),
+            children=(bridge_x,),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1)},
+        )
+        lca = SolveTreeNode(
+            node_id="lca",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            children=(child_a,),
+        )
+        tree = self._wrap_world_root(lca)
+        c = AxisConstraint(src=30, dst=3, axis=0, operator="gt", min_distance=1)
+
+        res = _promote_axis_constraint_bridges(tree, (c,))
+        new_lca = res.root.children[0]
+        child_ids = {ch.node_id for ch in new_lca.children}
+        assert child_ids == {"child_a", "bridge_x"}
+        new_child_a = next(ch for ch in new_lca.children if ch.node_id == "child_a")
+        assert new_child_a.children == ()
+        promoted = next(ch for ch in new_lca.children if ch.node_id == "bridge_x")
+        assert [c_ch.node_id for c_ch in promoted.children] == ["leaf_30"]
+
+        # Running again when bridge_x is already a direct helpful child of lca is a no-op
+        res_again = _promote_axis_constraint_bridges(res, (c,))
+        assert {ch.node_id for ch in res_again.root.children[0].children} == {"child_a", "bridge_x"}
+
+    def test_axis_constraint_bridge_promotion_skips_unsafe_external_anchor_dependency(self) -> None:
+        from romutil.layout.hierarchy.pipeline import _promote_axis_constraint_bridges
+        from romutil.relationships import AxisConstraint
+
+        # Guard A: sibling_bad attached under child_a uses anchor_vnum=20 inside bridge_x -> must skip
+        sibling_bad = SolveTreeNode(
+            node_id="sibling_bad",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({99}),
+            children=(),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(20, 99), direction=int(Direction.north), anchor_vnum=20)},
+        )
+        bridge_x = SolveTreeNode(
+            node_id="bridge_x",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({20}),
+            children=(),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(10, 20), direction=int(Direction.east), anchor_vnum=10)},
+        )
+        child_a = SolveTreeNode(
+            node_id="child_a",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({10}),
+            children=(bridge_x, sibling_bad),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1)},
+        )
+        lca_a = SolveTreeNode(
+            node_id="lca_a",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            children=(child_a,),
+        )
+        c_a = AxisConstraint(src=20, dst=3, axis=0, operator="gt", min_distance=1)
+        res_a = _promote_axis_constraint_bridges(self._wrap_world_root(lca_a), (c_a,))
+        assert [ch.node_id for ch in res_a.root.children[0].children] == ["child_a"]
+
+        # Guard B: bridge_y's outside endpoint (10) is an external boundary port of direct child_sp
+        # and not in lca_b.rooms -> must skip promotion
+        bridge_y = SolveTreeNode(
+            node_id="bridge_y",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({20}),
+            children=(),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(10, 20), direction=int(Direction.east), anchor_vnum=10)},
+        )
+        child_sp = SolveTreeNode(
+            node_id="child_sp",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({10, 40}),
+            children=(bridge_y,),
+            metadata={
+                "cut_contract": SplitPairCut(poles=(1, 2)),
+                "boundary_ports": (10,),
+            },
+        )
+        lca_b = SolveTreeNode(
+            node_id="lca_b",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3}),
+            children=(child_sp,),
+        )
+        c_b = AxisConstraint(src=20, dst=3, axis=0, operator="gt", min_distance=1)
+        res_b = _promote_axis_constraint_bridges(self._wrap_world_root(lca_b), (c_b,))
+        assert [ch.node_id for ch in res_b.root.children[0].children] == ["child_sp"]
+
+    def test_axis_constraint_bridge_promotion_eq_inverted_and_noop_cases(self) -> None:
+        from romutil.layout.hierarchy.pipeline import _promote_axis_constraint_bridges
+        from romutil.relationships import AxisConstraint
+
+        # Inverted bridge_edge: (20, 10) with Direction.west (u=20 inside -> inverted displacement = East)
+        # Also test operator="eq", operator="lt", invalid BridgeCut direction, cross-component & missing room.
+        bad_bridge = SolveTreeNode(
+            node_id="bad_bridge",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({40}),
+            children=(),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(20, 40), direction=99)},
+        )
+        bridge_inv = SolveTreeNode(
+            node_id="bridge_inv",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({20}),
+            children=(bad_bridge,),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(20, 10), direction=int(Direction.west))},
+        )
+        bridge_west = SolveTreeNode(
+            node_id="bridge_west",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({30}),
+            children=(),
+            metadata={"cut_contract": BridgeCut(bridge_edge=(10, 30), direction=int(Direction.west))},
+        )
+        child_a = SolveTreeNode(
+            node_id="child_a",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({10}),
+            children=(bridge_inv, bridge_west),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1)},
+        )
+        lca = SolveTreeNode(
+            node_id="lca",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+            children=(child_a,),
+        )
+        comp_other = SolveTreeNode(
+            node_id="comp_other",
+            node_type=TreeNodeType.BICONNECTED_BLOCK,
+            rooms=frozenset({99}),
+            children=(),
+        )
+        graph = LayoutGraph(rooms={v: _make_room(v) for v in (1, 2, 10, 20, 30, 40, 99)}, edges=())
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.WORLD_ROOT,
+            rooms=frozenset(),
+            children=(lca, comp_other),
+        )
+        tree = SolveTree(root=root, components=(lca, comp_other), graph=graph)
+
+        # Empty constraints -> fast return
+        assert _promote_axis_constraint_bridges(tree, ()) is tree
+
+        constraints = (
+            AxisConstraint(src=40, dst=2, axis=0, operator="eq", min_distance=0),
+            AxisConstraint(src=30, dst=2, axis=0, operator="lt", min_distance=1),
+            AxisConstraint(src=40, dst=99, axis=0, operator="gt", min_distance=1),
+            AxisConstraint(src=40, dst=999, axis=0, operator="gt", min_distance=1),
+        )
+        res = _promote_axis_constraint_bridges(tree, constraints)
+        promoted_ids = {ch.node_id for ch in res.root.children[0].children}
+        assert promoted_ids == {"child_a", "bridge_inv", "bridge_west"}

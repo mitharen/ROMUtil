@@ -252,6 +252,14 @@
       "note": "newthalos: Isolated Nabil's Back Room (#9706; 'Nabil's pets are kept here') shares city ground floor Z with Nabil's Exotic Animals (#9621)."
     },
     {
+      "kind": "axis_constraint",
+      "src": 9734,
+      "dst": 1561,
+      "relation": "east_of",
+      "min_distance": 1,
+      "note": "newthalos/gnome: The River of Lost Souls (#9734; 'The river flows south through a valley in the mountains. You can see a small village to the west') flows through the mountain valley east of Gnome Village (#1501-#1504) and its eastern mountain clearing (#1561; 'stopped by mountains on all sides')."
+    },
+    {
       "kind": "exit_slope",
       "src": 3458,
       "dst": 3472,
@@ -420,6 +428,22 @@
       "dst": 5070,
       "slope": "up",
       "note": "eastern: A small cavern. (#5069) slopes north up into A small shaft (#5070; 'The floor now slopes upwards.')."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 3530,
+      "dst": 5027,
+      "direction": "south+down",
+      "bidirectional": true,
+      "note": "midennir/eastern: Near the Sands of Sorrow (#3530; 'The endless waste of the Sands of Sorrows is south', corroborated by #3531-#3532 on the outskirts of New Thalos) overlooks The Sands of Sorrow (#5027, south and below surface level via the Midgaard river tunnel #5001-#5007), stretching the eastern underground tunnel beneath Dwarf Forest and Gnome Village to abut New Thalos."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 8700,
+      "dst": 5062,
+      "relation": "east_of",
+      "min_distance": 2,
+      "note": "eastern/pyramid: The Great Eastern Desert (#8700, east of Nomad Camp tent #5057; 'Rising out of the sand to the east you see a mighty pyramid') lies east of Strange Glowing Sand (#5062), keeping Nomad Camp (#5056-#5061) and the Pyramid compactly south of the Eastern Road."
     },
     {
       "kind": "spatial_link",

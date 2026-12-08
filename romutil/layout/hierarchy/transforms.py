@@ -785,6 +785,21 @@ class TransverseSNodeSplitPass:
                                     return invert_displacement(get_edge_displacement(e))
                 return None
 
+            def _is_splittable_step_displacement(
+                u: int, v: int, step_disp: tuple[int, int, int]
+            ) -> bool:
+                nonzero = sum(1 for c in step_disp if c != 0)
+                if nonzero == 1:
+                    return True
+                if nonzero > 1:
+                    return any(
+                        not e.cut
+                        and e.displacement is not None
+                        and {e.src, e.dst} == {u, v}
+                        for e in graph.edges
+                    )
+                return False
+
             covered_axes: set[int] = axes_0 | axes_1
 
             # Classify pole-to-pole axes against the parent skeleton's positional bounds
@@ -953,7 +968,9 @@ class TransverseSNodeSplitPass:
                     candidates: list[int] = []
                     for i in range(1, len(spine_path) - 2):
                         step_disp = _get_forward_step_displacement(spine_path[i], spine_path[i + 1])
-                        if step_disp is None or sum(1 for c in step_disp if c != 0) != 1:
+                        if step_disp is None or not _is_splittable_step_displacement(
+                            spine_path[i], spine_path[i + 1], step_disp
+                        ):
                             continue
                         if (step_disp[k] > 0 if target_sign > 0 else step_disp[k] < 0) and _is_valid_split_step(i):
                             candidates.append(i)
@@ -999,10 +1016,14 @@ class TransverseSNodeSplitPass:
                 candidates = []
                 for i in range(1, len(spine_path) - 2):
                     step_disp = _get_forward_step_displacement(spine_path[i], spine_path[i + 1])
-                    if step_disp is None or sum(1 for c in step_disp if c != 0) != 1:
-                        continue
-                    step_ax = 0 if step_disp[0] != 0 else (1 if step_disp[1] != 0 else (2 if step_disp[2] != 0 else None))
-                    if step_ax != k or not _is_valid_split_step(i):
+                    if (
+                        step_disp is None
+                        or step_disp[k] == 0
+                        or not _is_splittable_step_displacement(
+                            spine_path[i], spine_path[i + 1], step_disp
+                        )
+                        or not _is_valid_split_step(i)
+                    ):
                         continue
                     if p0_covers and step_disp[k] * disp_0[k] >= 0:
                         continue

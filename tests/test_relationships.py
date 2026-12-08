@@ -1884,6 +1884,53 @@ class TestAuthenticAreaRelationships:
         assert c[9226].x == c[9224].x and c[9226].y < c[9224].y and c[9226].z < c[9224].z
         assert c[9248].x == c[9246].x and c[9248].y > c[9246].y and c[9248].z < c[9246].z
 
+    def test_eastern_corridor_sands_and_river_hints(self) -> None:
+        corridor_files = (
+            "midgaard.are",
+            "midennir.are",
+            "thalos.are",
+            "gnome.are",
+            "eastern.are",
+            "pyramid.are",
+            "mega1.are",
+            "newthalos.are",
+        )
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in corridor_files
+        ]
+        wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="eastern_corridor"))
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        corridor_rels = tuple(
+            r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms
+        )
+
+        layout = HierarchicalLayoutSolver.production().solve(
+            wg, LayoutOptions(timeout_seconds=20, relationships=corridor_rels)
+        )
+        assert layout.diagnostics.status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE)
+        assert_zero_coordinate_collisions(layout)
+
+        c = layout.coordinates
+        # Midgaard East Gate stays cleanly north of river without vertical shear
+        assert c[3053].y - c[3205].y >= 4
+
+        # Sands of Sorrow (#5027) sits directly south and below Near the Sands of Sorrow (#3530)
+        # and stretches east past Dwarf Forest (#3502) and Gnome Village junction (#3526).
+        assert c[5027].x == c[3530].x
+        assert c[5027].y < c[3530].y
+        assert c[5027].z < c[3530].z
+        assert c[5027].x > c[3502].x
+        assert c[5027].x > c[3526].x
+
+        # Nomad Camp remains south of Eastern Road and Pyramid lies east of Strange Glowing Sand
+        assert c[5060].y < c[3530].y
+        assert c[8700].x - c[5062].x >= 2
+
+        # River of Lost Souls (#9734) flows east of Gnome Village's eastern mountain clearing (#1561)
+        assert c[9734].x > c[1561].x
+
 
 class TestMidgaardRegionRelationshipsCatalog:
     """Fast structural and topological validation for examples/relationships/midgaard_region.json."""
@@ -1931,3 +1978,4 @@ class TestMidgaardRegionRelationshipsCatalog:
             LayoutGraph.from_world_graph(wg, rels)
         )
         assert len(hinted_simp.severed_chords) <= len(base_simp.severed_chords)
+        assert len(hinted_simp.severed_chords) <= 277

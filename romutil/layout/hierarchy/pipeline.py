@@ -14,18 +14,249 @@ from romutil.layout.hierarchy.transforms import (
     TreeTransformationPipeline,
 )
 from romutil.layout.ir import (
+    BridgeCut,
     CorridorSegment,
     LayoutEdge,
     LayoutGraph,
     SimplifiedGraph,
     SolveTree,
     SolveTreeNode,
+    SplitPairCut,
     TreeNodeType,
     WarpRampChord,
+    bridge_cut_displacement,
 )
 from romutil.layout.protocols import TreeBuilder
 from romutil.relationships import AxisConstraint
 from romutil.types import LayoutOptions
+
+
+def _promote_axis_constraint_bridges(
+    tree: SolveTree,
+    axis_constraints: tuple[AxisConstraint, ...],
+) -> SolveTree:
+    """Promote nested 1-cut BridgeCut subtrees to intra-component AxisConstraint LCAs."""
+    if not axis_constraints:
+        return tree
+
+    def _find_lca_and_depth(
+        root: SolveTreeNode,
+        src: int,
+        dst: int,
+        sub_map: dict[int, frozenset[int]],
+    ) -> tuple[SolveTreeNode | None, int]:
+        if src not in sub_map[id(root)] or dst not in sub_map[id(root)]:
+            return None, -1
+        cur = root
+        depth = 0
+        if cur.node_type == TreeNodeType.WORLD_ROOT:
+            matches = [
+                ch
+                for ch in cur.children
+                if src in sub_map[id(ch)] and dst in sub_map[id(ch)]
+            ]
+            if len(matches) != 1:
+                return None, -1
+            cur = matches[0]
+            depth = 1
+        while True:
+            matches = [
+                ch
+                for ch in cur.children
+                if src in sub_map[id(ch)] and dst in sub_map[id(ch)]
+            ]
+            if len(matches) == 1:
+                cur = matches[0]
+                depth += 1
+            else:
+                break
+        if cur.node_type == TreeNodeType.WORLD_ROOT:
+            return None, -1
+        return cur, depth
+
+    def _direct_child_external_ports(child: SolveTreeNode) -> set[int]:
+        ports: set[int] = set()
+        ct = child.cut_contract
+        if isinstance(ct, SplitPairCut):
+            ports.update(int(p) for p in ct.poles)
+        else:
+            anchor_vnum = getattr(ct, "anchor_vnum", None)
+            if anchor_vnum is not None:
+                ports.add(int(anchor_vnum))
+        if "boundary_ports" in child.metadata:
+            ports.update(int(p) for p in child.metadata["boundary_ports"])
+        contract_ports = getattr(ct, "boundary_ports", None)
+        if contract_ports:
+            ports.update(int(p) for p in contract_ports)
+        return ports
+
+    cur_root = tree.root
+    init_sub_map: dict[int, frozenset[int]] = {}
+    _collect_subtree_room_map(cur_root, init_sub_map)
+    ordered = sorted(
+        axis_constraints,
+        key=lambda c: (
+            _find_lca_and_depth(cur_root, c.src, c.dst, init_sub_map)[1],
+            c.src,
+            c.dst,
+            c.axis,
+            c.operator,
+            c.min_distance,
+        ),
+    )
+
+    for c in ordered:
+        if c.operator == "gt":
+            needed_sign_pairs: tuple[tuple[int, int], ...] = ((1, -1),)
+        elif c.operator == "lt":
+            needed_sign_pairs = ((-1, 1),)
+        else:
+            needed_sign_pairs = ((1, -1), (-1, 1))
+
+        for src_sign, dst_sign in needed_sign_pairs:
+            sub_map: dict[int, frozenset[int]] = {}
+            root_rooms = _collect_subtree_room_map(cur_root, sub_map)
+            if c.src not in root_rooms or c.dst not in root_rooms:
+                break
+            lca, _ = _find_lca_and_depth(cur_root, c.src, c.dst, sub_map)
+            if lca is None:
+                break
+
+            def _path_to(node: SolveTreeNode, target: int) -> list[SolveTreeNode]:
+                path = [node]
+                cur = node
+                while True:
+                    matches = [ch for ch in cur.children if target in sub_map[id(ch)]]
+                    if not matches:
+                        break
+                    cur = matches[0]
+                    path.append(cur)
+                return path
+
+            def _oriented_disp(
+                bnode: SolveTreeNode,
+            ) -> tuple[tuple[int, int, int], int] | None:
+                ct = bnode.cut_contract
+                if not isinstance(ct, BridgeCut):
+                    return None
+                try:
+                    disp = bridge_cut_displacement(ct)
+                except ValueError:
+                    return None
+                u, v = ct.bridge_edge
+                bsub = sub_map[id(bnode)]
+                if u in bsub and v not in bsub:
+                    return (-disp[0], -disp[1], -disp[2]), v
+                if v in bsub and u not in bsub:
+                    return disp, u
+                return None
+
+            def _is_helpful(
+                bnode: SolveTreeNode,
+                want_sign: int,
+                *,
+                pure_only: bool = False,
+            ) -> bool:
+                res = _oriented_disp(bnode)
+                if res is None:
+                    return False
+                disp, _ = res
+                if pure_only and sum(1 for val in disp if val != 0) != 1:
+                    return False
+                val = disp[c.axis]
+                return (val > 0) if want_sign > 0 else (val < 0)
+
+            p_src = _path_to(lca, c.src)
+            p_dst = _path_to(lca, c.dst)
+
+            if (len(p_src) >= 2 and _is_helpful(p_src[1], src_sign)) or (
+                len(p_dst) >= 2 and _is_helpful(p_dst[1], dst_sign)
+            ):
+                continue
+
+            def _outside_bridge_endpoints(root: SolveTreeNode, skip_id: str) -> set[int]:
+                anchors: set[int] = set()
+
+                def _walk(nd: SolveTreeNode) -> None:
+                    if nd.node_id == skip_id:
+                        return
+                    ct = nd.cut_contract
+                    if isinstance(ct, BridgeCut):
+                        if ct.anchor_vnum is not None:
+                            anchors.add(int(ct.anchor_vnum))
+                        nd_sub = sub_map[id(nd)]
+                        for ep in ct.bridge_edge:
+                            if ep not in nd_sub:
+                                anchors.add(int(ep))
+                    for ch in nd.children:
+                        _walk(ch)
+
+                _walk(root)
+                return anchors
+
+            candidate: SolveTreeNode | None = None
+            for pure_only in (True, False):
+                for path, sign in ((p_src, src_sign), (p_dst, dst_sign)):
+                    if len(path) < 3:
+                        continue
+                    direct_ext_ports = _direct_child_external_ports(path[1])
+                    for nd in reversed(path[2:]):
+                        if not _is_helpful(nd, sign, pure_only=pure_only):
+                            continue
+                        oriented = _oriented_disp(nd)
+                        if oriented is None:
+                            continue
+                        _, outside_ep = oriented
+                        if outside_ep not in lca.rooms and outside_ep in direct_ext_ports:
+                            continue
+                        if _outside_bridge_endpoints(lca, nd.node_id) & sub_map[id(nd)]:
+                            continue
+                        candidate = nd
+                        break
+                    if candidate is not None:
+                        break
+                if candidate is not None:
+                    break
+
+            if candidate is None:
+                continue
+
+            target_id = candidate.node_id
+            lca_id = lca.node_id
+            promoted_node = candidate
+
+            def _rewrite(node: SolveTreeNode) -> SolveTreeNode:
+                changed = False
+                new_children: list[SolveTreeNode] = []
+                for ch in node.children:
+                    if ch.node_id == target_id:
+                        changed = True
+                        continue
+                    rw_ch = _rewrite(ch)
+                    if rw_ch is not ch:
+                        changed = True
+                    new_children.append(rw_ch)
+                if node.node_id == lca_id:
+                    new_children.append(promoted_node)
+                    changed = True
+                if not changed:
+                    return node
+                return SolveTreeNode(
+                    node_id=node.node_id,
+                    node_type=node.node_type,
+                    rooms=node.rooms,
+                    children=tuple(new_children),
+                    metadata=dict(node.metadata),
+                )
+
+            cur_root = _rewrite(cur_root)
+
+    components = (
+        cur_root.children
+        if cur_root.node_type == TreeNodeType.WORLD_ROOT
+        else (cur_root,)
+    )
+    return SolveTree(root=cur_root, components=components, graph=tree.graph)
 
 
 def _attach_axis_constraints(
@@ -362,6 +593,7 @@ class PipelineTreeBuilder(TreeBuilder):
         """Decompose a simplified graph into a hierarchical SolveTree via the pipeline."""
         seed = SolveTree.seed(simplified.graph)
         tree = self._pipeline.apply(seed)
+        tree = _promote_axis_constraint_bridges(tree, simplified.graph.axis_constraints)
         tree = _attach_warp_ramp_chords(tree, simplified.severed_chords)
         tree = _attach_cross_component_severed_edges(tree, simplified.severed_chords)
         return _attach_axis_constraints(tree, simplified.graph.axis_constraints)
