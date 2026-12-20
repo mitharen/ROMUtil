@@ -1980,8 +1980,8 @@ class TestMidgaardRegionRelationshipsCatalog:
         assert len(hinted_simp.severed_chords) <= len(base_simp.severed_chords)
         assert len(hinted_simp.severed_chords) <= 154
 
-    def test_dylan_cliffs_placed_south_of_midgaard_walls(self) -> None:
-        """The #9151 south_of #3256 hint keeps Dylan's surface and cliffs south of Midgaard's South Gate."""
+    def test_dylan_cliffs_placed_east_of_midgaard_east_wall(self) -> None:
+        """The #9167 east_of #3253 hint keeps Dylan east of Midgaard's East Wall with a short south hop."""
         from romutil.models import is_surface_terrain
 
         subset_files = (
@@ -1991,6 +1991,7 @@ class TestMidgaardRegionRelationshipsCatalog:
             "hood.are",
             "grave.are",
             "midennir.are",
+            "eastern.are",
         )
         parser = Parser()
         parsed_areas = [
@@ -2001,7 +2002,10 @@ class TestMidgaardRegionRelationshipsCatalog:
         all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
         subset_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
         assert any(
-            r.kind is RelationshipKind.AXIS_CONSTRAINT and r.src == 9151 and r.dst == 3256
+            r.kind is RelationshipKind.AXIS_CONSTRAINT
+            and r.src == 9167
+            and r.dst == 3253
+            and r.relation is AxisRelation.EAST_OF
             for r in subset_rels
         )
 
@@ -2009,16 +2013,21 @@ class TestMidgaardRegionRelationshipsCatalog:
             wg,
             LayoutOptions(timeout_seconds=15, relationships=subset_rels, surface_separation=True),
         )
+        assert_zero_coordinate_collisions(sol)
         c = sol.coordinates
-        south_gate_y = c[3256].y
+        east_wall_x = c[3253].x
         dylan_surface = [
             v for v, r in wg.rooms.items() if r.area_file == "dylan.are" and is_surface_terrain(r.terrain)
         ]
         assert dylan_surface
-        assert all(c[v].y < south_gate_y for v in dylan_surface)
-        for v in (*range(9111, 9123), 9151):
+        assert all(c[v].x > east_wall_x for v in dylan_surface)
+        for v in (*range(9167, 9170), *range(9154, 9157), *range(9144, 9153), *range(9111, 9123)):
             if v in c:
-                assert c[v].y < south_gate_y
+                assert c[v].x > east_wall_x
+
+        assert abs(c[9101].y - c[7900].y) <= 3
+        assert c[9103].x > east_wall_x
+        assert c[3120].x < east_wall_x
 
         mg_surface_xy = {
             (c[v].x, c[v].y)

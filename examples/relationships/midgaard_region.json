@@ -499,11 +499,11 @@
     },
     {
       "kind": "axis_constraint",
-      "src": 9151,
-      "dst": 3256,
-      "relation": "south_of",
+      "src": 9167,
+      "dst": 3253,
+      "relation": "east_of",
       "min_distance": 1,
-      "note": "midgaard/dylan: Dylan's Area northern mountain/hurricane ridge (#9151, co-aligned with #9152 and Roc's Nest mountainside #9154-#9156) lies south of Outside the South Gate of Midgaard (#3256), stretching the #7900->south->#9101 cloud bridge from Redferne's Residence so Dylan's cliffs (#9111-#9122) and mountain landmass sit outside Midgaard's southern city walls."
+      "note": "midgaard/dylan: Dylan's Area western lawn border (#9167, co-aligned with #9168-#9169 and west of Roc's Nest #9154-#9156, hurricane #9144-#9152, and cliffs #9111-#9122) lies east of Midgaard's East Wall bridge (#3253, directly above the #3205->#5001 mountain tunnel to the Sands of Sorrow), keeping the #7900->south->#9101 cloud hop short while stretching the #9102->east->#9103 cloud bridge so Dylan's cliffs and landmass sit east of the East Wall."
     }
   ]
 }
