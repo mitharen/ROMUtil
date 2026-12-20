@@ -131,17 +131,20 @@ class TestGalleryAssetsGeneration:
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
         from scripts.build_pages import resolve_candidate_areas, generate_index_html
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 12
+        assert len(candidates) == 15
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
             "arachnos",
+            "astral",
             "chapel",
+            "galaxy",
             "midgaard",
             "midgaard_region",
             "midgaard_region_hints",
             "midgaard_region_scaled",
             "moria",
             "newthalos",
+            "nirvana",
             "school",
             "sewer",
             "shire",
@@ -150,7 +153,7 @@ class TestGalleryAssetsGeneration:
 
         # Verify individual showcase zones
         single_candidates = [c for c in candidates if c[0] == "ROM 2.4 / QuickMUD"]
-        assert len(single_candidates) == 9
+        assert len(single_candidates) == 12
         for cat, name, path, is_dir in single_candidates:
             assert isinstance(path, Path)
             assert path.is_file()
@@ -191,7 +194,6 @@ class TestGalleryAssetsGeneration:
             "smurf.are",
             "gnome.are",
             "grove.are",
-            "nirvana.are",
             "thalos.are",
             "canyon.are",
             "wyvern.are",
@@ -203,10 +205,8 @@ class TestGalleryAssetsGeneration:
             "redferne.are",
             "dylan.are",
             "air.are",
-            "astral.are",
             "hitower.are",
             "draconia.are",
-            "galaxy.are",
         ]
         for slug, expected_scales, expected_rels in (
             ("midgaard_region", None, ()),
@@ -219,10 +219,13 @@ class TestGalleryAssetsGeneration:
         ):
             cat, name, paths, is_dir = comp_by_name[slug][:4]
             assert isinstance(paths, list)
-            assert len(paths) == 42
+            assert len(paths) == 39
             discovered_names = [p.name for p in paths]
             assert "mirror.are" not in discovered_names
             assert "dream.are" not in discovered_names
+            assert "nirvana.are" not in discovered_names
+            assert "astral.are" not in discovered_names
+            assert "galaxy.are" not in discovered_names
             assert discovered_names == expected_region_files
             for wing_file in (
                 "plains.are",
@@ -240,7 +243,6 @@ class TestGalleryAssetsGeneration:
                 "smurf.are",
                 "gnome.are",
                 "grove.are",
-                "nirvana.are",
                 "thalos.are",
                 "canyon.are",
                 "wyvern.are",
@@ -252,10 +254,8 @@ class TestGalleryAssetsGeneration:
                 "redferne.are",
                 "dylan.are",
                 "air.are",
-                "astral.are",
                 "hitower.are",
                 "draconia.are",
-                "galaxy.are",
             ):
                 assert wing_file in discovered_names
             assert all(p.is_file() for p in paths)
@@ -601,7 +601,6 @@ class TestGalleryAssetsGeneration:
             "smurf.are",
             "gnome.are",
             "grove.are",
-            "nirvana.are",
             "thalos.are",
             "canyon.are",
             "wyvern.are",
@@ -613,10 +612,8 @@ class TestGalleryAssetsGeneration:
             "redferne.are",
             "dylan.are",
             "air.are",
-            "astral.are",
             "hitower.are",
             "draconia.are",
-            "galaxy.are",
         )
         candidates = resolve_candidate_areas()
 
@@ -628,9 +625,12 @@ class TestGalleryAssetsGeneration:
             cluster_entry = next((item for item in COMPOSITE_SHOWCASE_AREAS if item[1] == slug), None)
             assert cluster_entry is not None
             cat, name, filenames = cluster_entry[:3]
-            assert len(filenames) == 42
+            assert len(filenames) == 39
             assert "mirror.are" not in filenames
             assert "dream.are" not in filenames
+            assert "nirvana.are" not in filenames
+            assert "astral.are" not in filenames
+            assert "galaxy.are" not in filenames
             assert "moria.are" in filenames
             assert "haon.are" in filenames
             assert "midennir.are" in filenames
@@ -651,7 +651,6 @@ class TestGalleryAssetsGeneration:
                 "smurf.are",
                 "gnome.are",
                 "grove.are",
-                "nirvana.are",
                 "thalos.are",
                 "canyon.are",
                 "wyvern.are",
@@ -663,10 +662,8 @@ class TestGalleryAssetsGeneration:
                 "redferne.are",
                 "dylan.are",
                 "air.are",
-                "astral.are",
                 "hitower.are",
                 "draconia.are",
-                "galaxy.are",
             ):
                 assert wing_file in filenames
             assert filenames == expected_filenames
@@ -680,10 +677,13 @@ class TestGalleryAssetsGeneration:
             assert comp_candidate.relationships == expected_resolved_rels
             source_paths = comp_candidate.source_path
             assert isinstance(source_paths, list)
-            assert len(source_paths) == 42
+            assert len(source_paths) == 39
             source_filenames = [p.name for p in source_paths]
             assert "mirror.are" not in source_filenames
             assert "dream.are" not in source_filenames
+            assert "nirvana.are" not in source_filenames
+            assert "astral.are" not in source_filenames
+            assert "galaxy.are" not in source_filenames
             assert "moria.are" in source_filenames
             for wing_file in (
                 "plains.are",
@@ -701,7 +701,6 @@ class TestGalleryAssetsGeneration:
                 "smurf.are",
                 "gnome.are",
                 "grove.are",
-                "nirvana.are",
                 "thalos.are",
                 "canyon.are",
                 "wyvern.are",
@@ -713,10 +712,8 @@ class TestGalleryAssetsGeneration:
                 "redferne.are",
                 "dylan.are",
                 "air.are",
-                "astral.are",
                 "hitower.are",
                 "draconia.are",
-                "galaxy.are",
             ):
                 assert wing_file in source_filenames
             assert source_filenames == list(expected_filenames)
@@ -886,7 +883,7 @@ class TestGalleryAssetsGeneration:
             area = parse_file(str(area_path))
             assert len(area.rooms) >= min_rooms, f"{filename} has {len(area.rooms)} rooms, expected >={min_rooms}"
 
-    def test_midgaard_region_42_constituents_parse_and_merge(self):
+    def test_midgaard_region_39_constituents_parse_and_merge(self):
         from scripts.build_pages import _MIDGAARD_REGION_FILES
         from romutil.models import merge_areas
         from romutil.parser import parse_file
@@ -920,7 +917,6 @@ class TestGalleryAssetsGeneration:
             "smurf.are": 29,
             "gnome.are": 89,
             "grove.are": 22,
-            "nirvana.are": 60,
             "thalos.are": 81,
             "canyon.are": 55,
             "wyvern.are": 61,
@@ -932,14 +928,15 @@ class TestGalleryAssetsGeneration:
             "redferne.are": 17,
             "dylan.are": 88,
             "air.are": 40,
-            "astral.are": 80,
             "hitower.are": 183,
             "draconia.are": 44,
-            "galaxy.are": 61,
         }
         assert "mirror.are" not in _MIDGAARD_REGION_FILES
         assert "dream.are" not in _MIDGAARD_REGION_FILES
-        assert len(_MIDGAARD_REGION_FILES) == 42
+        assert "nirvana.are" not in _MIDGAARD_REGION_FILES
+        assert "astral.are" not in _MIDGAARD_REGION_FILES
+        assert "galaxy.are" not in _MIDGAARD_REGION_FILES
+        assert len(_MIDGAARD_REGION_FILES) == 39
         assert set(_MIDGAARD_REGION_FILES) == set(expected_room_counts)
 
         parsed_areas = []
@@ -955,7 +952,7 @@ class TestGalleryAssetsGeneration:
 
         merged = merge_areas(parsed_areas, title="midgaard_region")
         graph = WorldGraph.from_area_data(merged)
-        assert len(graph.rooms) == 2915
+        assert len(graph.rooms) == 2714
 
     def test_build_pages_main_e2e(self, tmp_path):
         from scripts.build_pages import main

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import collections
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import logging
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -25,7 +25,7 @@ from romutil.layout.milp.inventory import (
     direction_to_displacement,
     get_child_coordinate,
 )
-from romutil.layout.milp.spatial_dag import ClusterPositionalDAG
+from romutil.layout.milp.spatial_dag import ClusterPositionalDAG, PLANAR_DIRECTIONS
 from romutil.layout.hierarchy.spqr import SplitPairCut
 from romutil.types import Coord3D
 
@@ -80,6 +80,16 @@ class ClearanceViolation:
     overlap_volume: int = 1
 
 
+SURFACE_VIOLATION_CATEGORIES: frozenset[str] = frozenset(
+    {
+        "surface_child_child",
+        "surface_room_child",
+        "surface_room",
+        "surface_corridor_child",
+        "surface_corridor_room",
+    }
+)
+
 VIOLATION_TIER_PRIORITY: Mapping[str, int] = {
     "child_child": 0,
     "room_child": 1,
@@ -87,6 +97,11 @@ VIOLATION_TIER_PRIORITY: Mapping[str, int] = {
     "corridor_child": 3,
     "corridor_room": 4,
     "corridor_crossing": 5,
+    "surface_child_child": 6,
+    "surface_room_child": 7,
+    "surface_room": 8,
+    "surface_corridor_child": 9,
+    "surface_corridor_room": 10,
 }
 
 
@@ -99,6 +114,68 @@ class _PendingCut:
     pair: tuple[Any, Any]
     valid_dirs: tuple[str, ...]
     grown: GrownClearanceCut | None = None
+    skip_key: tuple[Any, ...] | None = None
+
+
+@dataclass
+class _SurfaceCutBatch:
+    """Transactional checkpoint for a surface cut batch and any secondary physical cuts."""
+
+    comp_names: list[str]
+    surface_norm_keys: list[tuple[Any, ...]]
+    surface_skip_keys: list[tuple[Any, ...]]
+    extra_norm_keys: list[tuple[Any, ...]] = field(default_factory=list)
+    unsat_watermark: int = 0
+    confirmed: bool = False
+
+
+def _unwrap_child_id(item: Any) -> str:
+    """Extract canonical child node ID from a clearance reference."""
+    if isinstance(item, ChildSubClearanceBox):
+        return item.child_id
+    if hasattr(item, "child_id"):
+        return str(item.child_id)
+    if isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str):
+        return item[0]
+    return str(item)
+
+
+def _unwrap_room_id(item: Any) -> Any:
+    """Extract canonical room VNUM from a clearance reference."""
+    if isinstance(item, RoomClearanceBox):
+        return item.vnum
+    if hasattr(item, "vnum"):
+        return item.vnum
+    return item
+
+
+def _unwrap_edge_id(item: Any) -> Any:
+    """Extract canonical corridor edge index from a clearance reference."""
+    if isinstance(item, CorridorClearanceBox):
+        return item.edge_index
+    if hasattr(item, "edge_index"):
+        return item.edge_index
+    return item
+
+
+def _surface_skip_key(category: str, item_a: Any, item_b: Any) -> tuple[Any, ...]:
+    """Return macro-level skip key for a ground-surface violation pair."""
+    if category == "surface_child_child":
+        c1 = _unwrap_child_id(item_a)
+        c2 = _unwrap_child_id(item_b)
+        return ("surface_child_child", min(c1, c2), max(c1, c2))
+    if category == "surface_room_child":
+        return ("surface_room_child", _unwrap_room_id(item_a), _unwrap_child_id(item_b))
+    if category == "surface_corridor_child":
+        return ("surface_corridor_child", _unwrap_edge_id(item_a), _unwrap_child_id(item_b))
+    if category == "surface_room":
+        u1 = _unwrap_room_id(item_a)
+        u2 = _unwrap_room_id(item_b)
+        first, second = (u1, u2) if _item_sort_key(u1) <= _item_sort_key(u2) else (u2, u1)
+        return ("surface_room", first, second)
+    if category == "surface_corridor_room":
+        return ("surface_corridor_room", _unwrap_edge_id(item_a), _unwrap_room_id(item_b))
+    return (category, item_a, item_b)
 
 
 def _item_sort_key(it: Any) -> tuple[int, Any]:
@@ -123,7 +200,13 @@ def _normalize_violation_pair(
     cat = viol.category
     a = viol.item_a
     b = viol.item_b
-    if cat in ("parent_room", "child_child", "corridor_crossing"):
+    if cat in (
+        "parent_room",
+        "child_child",
+        "corridor_crossing",
+        "surface_room",
+        "surface_child_child",
+    ):
         first, second = (a, b) if _item_sort_key(a) <= _item_sort_key(b) else (b, a)
         return cat, (cat, first, second), (first, second)
     return cat, (cat, a, b), (a, b)
@@ -158,8 +241,13 @@ class ClearanceConstraintBuilder:
         self.formulation = formulation
         self.separated_pairs: set[tuple[Any, ...]] = set()
         self.spatial_dag = ClusterPositionalDAG.from_formulation(formulation)
+        self.zero_shear_dag = ClusterPositionalDAG.from_formulation(
+            formulation, ignore_transverse_slack=True
+        )
         self.unsatisfiable_collisions: list[ClearanceViolation] = []
         self.unsatisfiable_collision_reasons: list[dict[str, str]] = []
+        self.skipped_surface_pairs: set[tuple[Any, ...]] = set()
+        self._surface_cut_batches: list[_SurfaceCutBatch] = []
         self._cut_grower: ExactCollisionCutGrower | None = None
         self._injected_model_components: list[str] = []
 
@@ -174,10 +262,69 @@ class ClearanceConstraintBuilder:
         self.separated_pairs.clear()
         self.unsatisfiable_collisions.clear()
         self.unsatisfiable_collision_reasons.clear()
+        self.skipped_surface_pairs.clear()
+        self._surface_cut_batches.clear()
         self._cut_grower = None
         self.spatial_dag = ClusterPositionalDAG.from_formulation(
             self.formulation, allow_z_slack=True
         )
+
+    def has_active_surface_cuts(self) -> bool:
+        """Return True if any rollbackable surface-separation cut batch is active."""
+        return bool(self._surface_cut_batches)
+
+    def confirm_pending_surface_batch(self) -> None:
+        """Mark the latest surface cut batch as confirmed once physical clearance succeeds."""
+        if self._surface_cut_batches:
+            self._surface_cut_batches[-1].confirmed = True
+
+    def rollback_last_surface_batch(self, *, mark_skipped: bool) -> int:
+        """Remove the most recently injected surface cut batch and any attached secondary cuts."""
+        if not self._surface_cut_batches:
+            return 0
+        batch = self._surface_cut_batches.pop()
+        model = getattr(self.formulation, "model", None)
+        if model is not None:
+            for comp_name in batch.comp_names:
+                if hasattr(model, comp_name):
+                    model.del_component(comp_name)
+        comp_set = set(batch.comp_names)
+        self._injected_model_components = [
+            name for name in self._injected_model_components if name not in comp_set
+        ]
+        for key in batch.surface_norm_keys:
+            self.separated_pairs.discard(key)
+            if mark_skipped:
+                self.skipped_surface_pairs.add(key)
+        for key in batch.extra_norm_keys:
+            self.separated_pairs.discard(key)
+        if mark_skipped:
+            for skip_key in batch.surface_skip_keys:
+                self.skipped_surface_pairs.add(skip_key)
+        del self.unsatisfiable_collisions[batch.unsat_watermark :]
+        del self.unsatisfiable_collision_reasons[batch.unsat_watermark :]
+        return len(batch.surface_norm_keys)
+
+    def filter_actionable_surface_violations(
+        self,
+        violations: Sequence[ClearanceViolation],
+    ) -> list[ClearanceViolation]:
+        """Filter surface overlaps to those not skipped and separable under the zero-shear DAG."""
+        inventory = getattr(self.formulation, "inventory", None)
+        actionable: list[ClearanceViolation] = []
+        for viol in violations:
+            cat, norm_key, pair = _normalize_violation_pair(viol)
+            skip_key = _surface_skip_key(cat, pair[0], pair[1])
+            if norm_key in self.skipped_surface_pairs or skip_key in self.skipped_surface_pairs:
+                continue
+            valid_dirs, _ = self.zero_shear_dag.filter_candidate_directions(
+                pair[0], pair[1], cat, inventory, candidate_dirs=PLANAR_DIRECTIONS
+            )
+            if not valid_dirs:
+                self.skipped_surface_pairs.add(norm_key)
+                continue
+            actionable.append(viol)
+        return actionable
 
     def _get_cut_grower(self) -> ExactCollisionCutGrower | None:
         """Lazily initialize the exact collision cut grower when cluster inventory supports it."""
@@ -194,7 +341,9 @@ class ClearanceConstraintBuilder:
             or not isinstance(rooms, (list, tuple))
         ):
             return None
-        self._cut_grower = ExactCollisionCutGrower(inventory, self.spatial_dag)
+        self._cut_grower = ExactCollisionCutGrower(
+            inventory, self.spatial_dag, zero_shear_dag=self.zero_shear_dag
+        )
         return self._cut_grower
 
     def _get_child_origin_box(self, cid: str) -> tuple[Any, Any, Any, Any, Any, Any]:
@@ -493,6 +642,14 @@ class ClearanceConstraintBuilder:
     ) -> _PendingCut | None:
         """Pick the highest-penetration resolvable cut for one macro entity pair."""
         for viol in items:
+            is_viol_surface = viol.category in SURFACE_VIOLATION_CATEGORIES
+            viol_skip_key = (
+                _surface_skip_key(viol.category, viol.item_a, viol.item_b)
+                if is_viol_surface
+                else None
+            )
+            if viol_skip_key is not None and viol_skip_key in self.skipped_surface_pairs:
+                continue
             if grower is not None and extraction is not None:
                 grown = grower.try_grow_cut(
                     viol.category, viol.item_a, viol.item_b, extraction
@@ -500,6 +657,7 @@ class ClearanceConstraintBuilder:
                 if (
                     grown is not None
                     and grown.norm_key not in self.separated_pairs
+                    and grown.norm_key not in self.skipped_surface_pairs
                     and grown.norm_key not in batch_seen
                 ):
                     pair = (grown.entity_a, (grown.target_child_id, grown.obstacle_box))
@@ -509,27 +667,52 @@ class ClearanceConstraintBuilder:
                         pair=pair,
                         valid_dirs=grown.valid_dirs,
                         grown=grown,
+                        skip_key=viol_skip_key,
                     )
 
             cat, norm_key, pair = _normalize_violation_pair(viol)
-            if norm_key in self.separated_pairs or norm_key in batch_seen:
-                continue
-            valid_dirs, pruned_reasons = self.spatial_dag.filter_candidate_directions(
-                pair[0], pair[1], cat, inventory
+            is_surface = cat in SURFACE_VIOLATION_CATEGORIES
+            skip_key = (
+                _surface_skip_key(cat, pair[0], pair[1])
+                if is_surface
+                else None
             )
-            if not valid_dirs:
-                self.unsatisfiable_collisions.append(viol)
-                self.unsatisfiable_collision_reasons.append(dict(pruned_reasons))
-                self.separated_pairs.add(norm_key)
-                logger.warning(
-                    "Detected unresolvable geometric deadlock (UNSATISFIABLE_COLLISION) between %s and %s in category '%s'. "
-                    "All 6 separation directions contradicted by positional constraint DAG: %s",
-                    pair[0],
-                    pair[1],
-                    cat,
-                    pruned_reasons,
+            if (
+                norm_key in self.separated_pairs
+                or (
+                    is_surface
+                    and (
+                        norm_key in self.skipped_surface_pairs
+                        or (skip_key is not None and skip_key in self.skipped_surface_pairs)
+                    )
                 )
+                or norm_key in batch_seen
+            ):
                 continue
+            if is_surface:
+                valid_dirs, pruned_reasons = self.zero_shear_dag.filter_candidate_directions(
+                    pair[0], pair[1], cat, inventory, candidate_dirs=PLANAR_DIRECTIONS
+                )
+                if not valid_dirs:
+                    self.skipped_surface_pairs.add(norm_key)
+                    continue
+            else:
+                valid_dirs, pruned_reasons = self.spatial_dag.filter_candidate_directions(
+                    pair[0], pair[1], cat, inventory
+                )
+                if not valid_dirs:
+                    self.unsatisfiable_collisions.append(viol)
+                    self.unsatisfiable_collision_reasons.append(dict(pruned_reasons))
+                    self.separated_pairs.add(norm_key)
+                    logger.warning(
+                        "Detected unresolvable geometric deadlock (UNSATISFIABLE_COLLISION) between %s and %s in category '%s'. "
+                        "All 6 separation directions contradicted by positional constraint DAG: %s",
+                        pair[0],
+                        pair[1],
+                        cat,
+                        pruned_reasons,
+                    )
+                    continue
 
             if pruned_reasons:
                 logger.debug(
@@ -547,6 +730,7 @@ class ClearanceConstraintBuilder:
                 pair=pair,
                 valid_dirs=tuple(valid_dirs),
                 grown=None,
+                skip_key=skip_key,
             )
         return None
 
@@ -588,6 +772,7 @@ class ClearanceConstraintBuilder:
 
         inventory = getattr(self.formulation, "inventory", None)
         grower = self._get_cut_grower() if extraction is not None else None
+        unsat_before = len(self.unsatisfiable_collisions)
 
         macro_groups: dict[
             tuple[int, tuple[tuple[str, Any], tuple[str, Any]]],
@@ -659,9 +844,18 @@ class ClearanceConstraintBuilder:
         std_dirs_by_cat: dict[str, dict[tuple[Any, Any], list[str]]] = collections.defaultdict(dict)
         grown_pairs_by_kind: dict[str, list[tuple[Any, Any]]] = collections.defaultdict(list)
         grown_dirs_by_kind: dict[str, dict[tuple[Any, Any], list[str]]] = collections.defaultdict(dict)
+        surface_norm_keys: list[tuple[Any, ...]] = []
+        surface_skip_keys: list[tuple[Any, ...]] = []
+        non_surface_norm_keys: list[tuple[Any, ...]] = []
 
         for cut in selected:
             self.separated_pairs.add(cut.norm_key)
+            if cut.category in SURFACE_VIOLATION_CATEGORIES:
+                surface_norm_keys.append(cut.norm_key)
+                if cut.skip_key is not None:
+                    surface_skip_keys.append(cut.skip_key)
+            else:
+                non_surface_norm_keys.append(cut.norm_key)
             if cut.grown is not None:
                 grown_pairs_by_kind[cut.grown.kind].append(cut.pair)
                 grown_dirs_by_kind[cut.grown.kind][cut.pair] = list(cut.valid_dirs)
@@ -676,17 +870,29 @@ class ClearanceConstraintBuilder:
             "corridor_room": (self.get_corridor_room_box, self.formulation.get_room_box),
             "corridor_child": (self.get_corridor_interior_box, self.formulation.get_child_sub_box),
             "corridor_crossing": (self.get_corridor_full_box, self.get_corridor_full_box),
+            "surface_room": (self.formulation.get_room_box, self.formulation.get_room_box),
+            "surface_room_child": (self.formulation.get_room_box, self.formulation.get_child_surface_box),
+            "surface_child_child": (self.formulation.get_child_surface_box, self.formulation.get_child_surface_box),
+            "surface_corridor_room": (self.get_corridor_room_box, self.formulation.get_room_box),
+            "surface_corridor_child": (self.get_corridor_interior_box, self.formulation.get_child_surface_box),
         }
-        model = self.formulation.model
-        before_names = (
-            set(model.component_map().keys())
-            if hasattr(model, "component_map") and callable(model.component_map)
-            else set()
+        surface_grown_kinds = frozenset(
+            {
+                "mink_surface_child_child",
+                "grown_surface_room_child",
+                "grown_surface_corridor_child",
+            }
         )
+        model = self.formulation.model
+        has_comp_map = hasattr(model, "component_map") and callable(model.component_map)
+        before_names = set(model.component_map().keys()) if has_comp_map else set()
+        surface_comp_names: list[str] = []
+        non_surface_comp_names: list[str] = []
         for cat, pairs in std_pairs_by_cat.items():
             getters = std_box_getters.get(cat)
             if getters is None:
                 continue
+            sub_before = set(model.component_map().keys()) if has_comp_map else None
             add_disjunctive_box_separation(
                 model=model,
                 pairs=pairs,
@@ -696,14 +902,25 @@ class ClearanceConstraintBuilder:
                 m_big=self.formulation.m_big,
                 allowed_directions=std_dirs_by_cat[cat],
             )
+            if sub_before is not None:
+                target_comps = (
+                    surface_comp_names if cat in SURFACE_VIOLATION_CATEGORIES else non_surface_comp_names
+                )
+                for comp_name in model.component_map().keys():
+                    if comp_name not in sub_before:
+                        target_comps.append(comp_name)
 
         grown_box_getters: Mapping[str, tuple[Any, Any]] = {
             "mink_child_child": (self._get_child_origin_box, self._get_child_offset_box),
             "grown_corridor_child": (self.get_corridor_interior_box, self._get_child_offset_box),
             "grown_room_child": (self.formulation.get_room_box, self._get_child_offset_box),
+            "mink_surface_child_child": (self._get_child_origin_box, self._get_child_offset_box),
+            "grown_surface_corridor_child": (self.get_corridor_interior_box, self._get_child_offset_box),
+            "grown_surface_room_child": (self.formulation.get_room_box, self._get_child_offset_box),
         }
         for kind, pairs in grown_pairs_by_kind.items():
             getters = grown_box_getters[kind]
+            sub_before = set(model.component_map().keys()) if has_comp_map else None
             add_disjunctive_box_separation(
                 model=model,
                 pairs=pairs,
@@ -713,11 +930,37 @@ class ClearanceConstraintBuilder:
                 m_big=self.formulation.m_big,
                 allowed_directions=grown_dirs_by_kind[kind],
             )
+            if sub_before is not None:
+                target_comps = (
+                    surface_comp_names if kind in surface_grown_kinds else non_surface_comp_names
+                )
+                for comp_name in model.component_map().keys():
+                    if comp_name not in sub_before:
+                        target_comps.append(comp_name)
 
-        if hasattr(model, "component_map") and callable(model.component_map):
+        if has_comp_map:
             for comp_name in model.component_map().keys():
                 if comp_name not in before_names:
                     self._injected_model_components.append(comp_name)
+
+        if surface_norm_keys:
+            self._surface_cut_batches.append(
+                _SurfaceCutBatch(
+                    comp_names=surface_comp_names,
+                    surface_norm_keys=surface_norm_keys,
+                    surface_skip_keys=surface_skip_keys,
+                    extra_norm_keys=[],
+                    unsat_watermark=unsat_before,
+                    confirmed=False,
+                )
+            )
+        elif (
+            non_surface_norm_keys
+            and self._surface_cut_batches
+            and not self._surface_cut_batches[-1].confirmed
+        ):
+            self._surface_cut_batches[-1].comp_names.extend(non_surface_comp_names)
+            self._surface_cut_batches[-1].extra_norm_keys.extend(non_surface_norm_keys)
 
         return len(selected)
 
@@ -1190,6 +1433,216 @@ def detect_cluster_collisions(
                     )
                 )
 
+    # Layer 2: Ground-surface 2D XY overlaps across distinct Z levels
+    surface_rooms: frozenset[int] = getattr(inventory, "surface_rooms", frozenset())
+    child_surface_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = getattr(
+        inventory, "child_surface_boxes", {}
+    )
+    if surface_rooms or child_surface_boxes:
+        def _extract_child_surface_bounds(
+            cid: str,
+            k: int,
+        ) -> tuple[int, int, int, int]:
+            cx, cy, _cz = extraction.raw_child_offsets[cid]
+            raw_sb = child_surface_boxes[cid][k]
+            sb = (
+                raw_sb
+                if isinstance(raw_sb, BoundingBox3D)
+                else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
+            )
+            return (
+                cx + sb.min_x,
+                cx + sb.max_x,
+                cy + sb.min_y,
+                cy + sb.max_y,
+            )
+
+        # Surface Category 1: surface_room (different Z only; same Z handled by parent_room)
+        if surface_rooms:
+            surf_parent_rooms = [u for u in rooms if u in surface_rooms]
+            for i in range(len(surf_parent_rooms)):
+                u = surf_parent_rooms[i]
+                coord_u = parent_coords.get(u)
+                if coord_u is None:
+                    continue
+                u_lo, u_hi = room_extents.get(u, (0, 0))
+                u_x0, u_x1 = coord_u[0] - u_lo, coord_u[0] + u_hi
+                u_y0, u_y1 = coord_u[1] - u_lo, coord_u[1] + u_hi
+                for j in range(i + 1, len(surf_parent_rooms)):
+                    v = surf_parent_rooms[j]
+                    coord_v = parent_coords.get(v)
+                    if coord_v is None or coord_u[2] == coord_v[2]:
+                        continue
+                    v_lo, v_hi = room_extents.get(v, (0, 0))
+                    v_x0, v_x1 = coord_v[0] - v_lo, coord_v[0] + v_hi
+                    v_y0, v_y1 = coord_v[1] - v_lo, coord_v[1] + v_hi
+                    if max(u_x0, v_x0) <= min(u_x1, v_x1) and max(u_y0, v_y0) <= min(u_y1, v_y1):
+                        ov_x = min(u_x1, v_x1) - max(u_x0, v_x0) + 1
+                        ov_y = min(u_y1, v_y1) - max(u_y0, v_y0) + 1
+                        violations.append(
+                            ClearanceViolation(
+                                category="surface_room",
+                                item_a=u,
+                                item_b=v,
+                                description=(
+                                    f"Surface room {u} at {coord_u} and surface room {v} at {coord_v} overlap in XY."
+                                ),
+                                overlap_volume=ov_x * ov_y,
+                            )
+                        )
+
+        # Surface Category 2: surface_room_child
+        if surface_rooms and child_surface_boxes:
+            for child in children:
+                cid = child.node_id
+                c_sol = child_solutions.get(cid)
+                ssb = child_surface_boxes.get(cid, ())
+                if not c_sol or not ssb or cid not in extraction.raw_child_offsets:
+                    continue
+                for u in rooms:
+                    if u not in surface_rooms or u in c_sol.local_coordinates:
+                        continue
+                    u_coord = parent_coords.get(u)
+                    if u_coord is None:
+                        continue
+                    ux, uy, _uz = u_coord
+                    u_lo, u_hi = room_extents.get(u, (0, 0))
+                    u_x0, u_x1 = ux - u_lo, ux + u_hi
+                    u_y0, u_y1 = uy - u_lo, uy + u_hi
+                    for k in range(len(ssb)):
+                        min_x, max_x, min_y, max_y = _extract_child_surface_bounds(cid, k)
+                        if max(u_x0, min_x) <= min(u_x1, max_x) and max(u_y0, min_y) <= min(u_y1, max_y):
+                            ov_x = min(u_x1, max_x) - max(u_x0, min_x) + 1
+                            ov_y = min(u_y1, max_y) - max(u_y0, min_y) + 1
+                            violations.append(
+                                ClearanceViolation(
+                                    category="surface_room_child",
+                                    item_a=u,
+                                    item_b=(cid, k),
+                                    description=(
+                                        f"Surface room {u} at {u_coord} overlaps child '{cid}' "
+                                        f"surface sub-box {k} XY bounds ({min_x}..{max_x}, {min_y}..{max_y})."
+                                    ),
+                                    overlap_volume=ov_x * ov_y,
+                                )
+                            )
+
+        # Surface Category 3: surface_child_child
+        if child_surface_boxes:
+            for i in range(len(children)):
+                for j in range(i + 1, len(children)):
+                    c1 = children[i]
+                    c2 = children[j]
+                    if c1.node_id == c2.node_id:
+                        continue
+                    sol1 = child_solutions.get(c1.node_id)
+                    sol2 = child_solutions.get(c2.node_id)
+                    ssb1 = child_surface_boxes.get(c1.node_id, ())
+                    ssb2 = child_surface_boxes.get(c2.node_id, ())
+                    if not sol1 or not sol2 or not ssb1 or not ssb2:
+                        continue
+                    if (
+                        c1.node_id not in extraction.raw_child_offsets
+                        or c2.node_id not in extraction.raw_child_offsets
+                    ):
+                        continue
+                    for k1 in range(len(ssb1)):
+                        b1 = _extract_child_surface_bounds(c1.node_id, k1)
+                        for k2 in range(len(ssb2)):
+                            b2 = _extract_child_surface_bounds(c2.node_id, k2)
+                            if max(b1[0], b2[0]) <= min(b1[1], b2[1]) and max(b1[2], b2[2]) <= min(b1[3], b2[3]):
+                                ov_x = min(b1[1], b2[1]) - max(b1[0], b2[0]) + 1
+                                ov_y = min(b1[3], b2[3]) - max(b1[2], b2[2]) + 1
+                                violations.append(
+                                    ClearanceViolation(
+                                        category="surface_child_child",
+                                        item_a=(c1.node_id, k1),
+                                        item_b=(c2.node_id, k2),
+                                        description=(
+                                            f"Child '{c1.node_id}' surface sub-box {k1} overlaps "
+                                            f"child '{c2.node_id}' surface sub-box {k2} in XY."
+                                        ),
+                                        overlap_volume=ov_x * ov_y,
+                                    )
+                                )
+
+        # Surface Categories 4 & 5: compacted planar surface corridors
+        for i, ae in enumerate(active_edges):
+            if not getattr(ae, "is_surface_corridor", False):
+                continue
+            if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+                continue
+            try:
+                p1 = _extract_entity_coord(ae.src, extraction, inventory)
+                p2 = _extract_entity_coord(ae.dst, extraction, inventory)
+            except KeyError:
+                continue
+            c_min_x, c_max_x, c_min_y, c_max_y, _c_min_z, _c_max_z = _corridor_interior_aabb(ae, p1, p2)
+            if c_min_x > c_max_x or c_min_y > c_max_y:
+                continue
+
+            if surface_rooms:
+                for w in rooms:
+                    if w not in surface_rooms or w in ae.associated_rooms:
+                        continue
+                    if any(
+                        w in child_solutions[cid].local_coordinates
+                        or w in getattr(child_solutions[cid], "port_coordinates", {})
+                        for cid in ae.associated_children
+                        if cid in child_solutions
+                    ):
+                        continue
+                    w_coord = parent_coords.get(w)
+                    if w_coord is None or w_coord[2] == p1[2]:
+                        continue
+                    wx, wy, _wz = w_coord
+                    w_lo, w_hi = room_extents.get(w, (0, 0))
+                    if (
+                        max(c_min_x, wx - w_lo) <= min(c_max_x, wx + w_hi)
+                        and max(c_min_y, wy - w_lo) <= min(c_max_y, wy + w_hi)
+                    ):
+                        ov_x = min(c_max_x, wx + w_hi) - max(c_min_x, wx - w_lo) + 1
+                        ov_y = min(c_max_y, wy + w_hi) - max(c_min_y, wy - w_lo) + 1
+                        violations.append(
+                            ClearanceViolation(
+                                category="surface_corridor_room",
+                                item_a=i,
+                                item_b=w,
+                                description=(
+                                    f"Surface corridor '{ae.edge_id}' interior overlaps surface room {w} at {w_coord} in XY."
+                                ),
+                                overlap_volume=ov_x * ov_y,
+                            )
+                        )
+
+            if child_surface_boxes and not ae.edge_id.startswith("sp_"):
+                for s_child in children:
+                    s_id = s_child.node_id
+                    s_sol = child_solutions.get(s_id)
+                    ssb = child_surface_boxes.get(s_id, ())
+                    if not s_sol or not ssb or s_id not in extraction.raw_child_offsets:
+                        continue
+                    for k in range(len(ssb)):
+                        min_x, max_x, min_y, max_y = _extract_child_surface_bounds(s_id, k)
+                        if (
+                            max(c_min_x, min_x) <= min(c_max_x, max_x)
+                            and max(c_min_y, min_y) <= min(c_max_y, max_y)
+                        ):
+                            ov_x = min(c_max_x, max_x) - max(c_min_x, min_x) + 1
+                            ov_y = min(c_max_y, max_y) - max(c_min_y, min_y) + 1
+                            violations.append(
+                                ClearanceViolation(
+                                    category="surface_corridor_child",
+                                    item_a=i,
+                                    item_b=(s_id, k),
+                                    description=(
+                                        f"Surface corridor '{ae.edge_id}' interior intersects child '{s_id}' "
+                                        f"surface sub-box {k} in XY."
+                                    ),
+                                    overlap_volume=ov_x * ov_y,
+                                )
+                            )
+
     return violations
 
 
@@ -1200,6 +1653,7 @@ __all__ = [
     "ClearanceViolation",
     "CorridorClearanceBox",
     "RoomClearanceBox",
+    "SURFACE_VIOLATION_CATEGORIES",
     "VIOLATION_TIER_PRIORITY",
     "_extract_child_sub_box_bounds",
     "_extract_entity_coord",

@@ -2278,3 +2278,313 @@ class TestSpSpanZSlackInDiagnostic:
             equated_children=frozenset(),
         )
         assert solve_3d_deformation_diagnostic(inv_rigid, [child], graph=graph) == []
+
+
+class TestSplitPairOpenRayRecovery:
+    """Unit and tree-solver tests for reactive SplitPairCut outward-ray recovery."""
+
+    def test_try_resolve_split_pair_ray_blockage_negative_cases(self) -> None:
+        """Returns None for non-SplitPairCut nodes, empty ports, and unblocked rays."""
+        from romutil.layout.milp.tree import _try_resolve_split_pair_ray_blockage
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 20)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.north, 1),
+                    (3, 4, Direction.east, 1),
+                    (2, 20, Direction.east, 1),
+                ]
+            ),
+        )
+        opts = LayoutOptions(timeout_seconds=10)
+        sol = NodeSolution(
+            node_id="child",
+            local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(0, 1, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(1, 1, 0)},
+        )
+
+        # Non-SplitPairCut node returns None immediately.
+        art_node = SolveTreeNode(
+            node_id="art",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.ARTICULATION_POINT,
+                "cut_contract": ArticulationPointCut(anchor_vnum=1),
+            },
+        )
+        assert _try_resolve_split_pair_ray_blockage(art_node, sol, {}, graph, opts) is None
+
+        # SplitPairCut with no solved room/port coordinates returns None.
+        empty_sp = SolveTreeNode(
+            node_id="empty_sp",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset(),
+            metadata={"cut_type": CutType.SPLIT_PAIR, "cut_contract": SplitPairCut(poles=(1, 4))},
+        )
+        empty_sol = NodeSolution(node_id="empty_sp", local_coordinates={}, port_coordinates={})
+        assert _try_resolve_split_pair_ray_blockage(empty_sp, empty_sol, {}, graph, opts) is None
+
+        # SplitPairCut whose outward east ray from room 2 is completely unobstructed returns None.
+        clear_sp = SolveTreeNode(
+            node_id="clear_sp",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        assert _try_resolve_split_pair_ray_blockage(clear_sp, sol, {}, graph, opts) is None
+
+    def test_try_resolve_split_pair_ray_blockage_unblocks_interior_and_subbox_ray(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Re-solves SplitPairCut child when an interior room or descendant sub-box blocks a port ray."""
+        import romutil.layout.milp.tree as tree_mod
+        from romutil.layout.milp.tree import _try_resolve_split_pair_ray_blockage
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 5, 20)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.north, 1),
+                    (3, 4, Direction.east, 1),
+                    (3, 5, Direction.east, 1),
+                    (2, 20, Direction.east, 1),
+                ]
+            ),
+        )
+        sp_node = SolveTreeNode(
+            node_id="sp_blocked",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3, 5}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        blocked_sol = NodeSolution(
+            node_id="sp_blocked",
+            local_coordinates={
+                2: Coord3D(0, 0, 0),
+                3: Coord3D(0, 1, 0),
+                5: Coord3D(2, 0, 0),
+            },
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(1, 1, 0)},
+        )
+        captured: list[list[tuple[int, tuple[int, int, int], tuple[int, int]]]] = []
+        sentinel = NodeSolution(
+            node_id="sp_blocked",
+            local_coordinates={
+                2: Coord3D(0, 0, 0),
+                3: Coord3D(0, 1, 0),
+                5: Coord3D(1, 1, 0),
+            },
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(1, 1, 0)},
+        )
+
+        def _fake_open_ray(
+            *,
+            blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]],
+            **_kw: object,
+        ) -> NodeSolution:
+            captured.append(list(blocked_port_rays))
+            return sentinel
+
+        monkeypatch.setattr(tree_mod, "_solve_with_open_ray_constraints", _fake_open_ray)
+        opts = LayoutOptions(timeout_seconds=10)
+        res = _try_resolve_split_pair_ray_blockage(sp_node, blocked_sol, {}, graph, opts)
+        assert res is sentinel
+        assert captured and any(port == 2 and d == (1, 0, 0) for port, d, _ext in captured[0])
+
+        # Also exercise the derived sub_boxes ray-hit fallback when _is_ray_blocked_by_solution returns False.
+        captured.clear()
+        monkeypatch.setattr(tree_mod, "_is_ray_blocked_by_solution", lambda **_kw: False)
+        subbox_sol = replace(
+            blocked_sol,
+            local_coordinates={
+                2: Coord3D(0, 0, 0),
+                3: Coord3D(0, 1, 0),
+                5: Coord3D(1, 1, 0),
+            },
+            sub_boxes=(BoundingBox3D(min_x=2, max_x=3, min_y=0, max_y=0, min_z=0, max_z=0),),
+        )
+        res_sb = _try_resolve_split_pair_ray_blockage(sp_node, subbox_sol, {}, graph, opts)
+        assert res_sb is sentinel
+        assert captured and any(port == 2 and d == (1, 0, 0) for port, d, _ext in captured[0])
+
+    @pytest.mark.parametrize("exc_kind", ["infeasible", "collision"])
+    def test_solve_tree_reactive_split_loop_recovers_via_split_pair_ray_blockage(
+        self, monkeypatch: pytest.MonkeyPatch, exc_kind: str
+    ) -> None:
+        """Reactive-split loop invokes SplitPairCut open-ray recovery and commits updated child solution."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.north, 1),
+                    (3, 4, Direction.east, 1),
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 4, Direction.south, 1),
+                ]
+            ),
+        )
+        child_sp = SolveTreeNode(
+            node_id="sp_child",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10, 11}),
+            children=(child_sp,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        real_solve_cluster = tree_mod.solve_cluster
+        root_attempts = 0
+        updated_child_sol = NodeSolution(
+            node_id="sp_child",
+            local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(0, 2, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(1, 2, 0)},
+            metadata={"ray_fixed": True},
+        )
+
+        def _fake_solve_cluster(
+            node: SolveTreeNode, *args: object, **kwargs: object
+        ) -> NodeSolution:
+            nonlocal root_attempts
+            if node.node_id == "root":
+                root_attempts += 1
+                if root_attempts == 1:
+                    if exc_kind == "infeasible":
+                        raise LayoutInfeasibleError("blocked ray infeasible")
+                    raise UnresolvableCollisionError("blocked ray collision", node_id="root")
+                c_sols = kwargs.get("child_solutions")
+                assert isinstance(c_sols, dict)
+                assert c_sols["sp_child"] is updated_child_sol
+                return NodeSolution(
+                    node_id="root",
+                    local_coordinates={
+                        1: Coord3D(0, 0, 0),
+                        4: Coord3D(2, 2, 0),
+                        10: Coord3D(0, 1, 0),
+                        11: Coord3D(2, 1, 0),
+                    },
+                    metadata={"child_offsets": {"sp_child": Coord3D(1, 0, 0)}},
+                )
+            return real_solve_cluster(node, *args, **kwargs)
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", _fake_solve_cluster)
+        monkeypatch.setattr(tree_mod, "solve_3d_deformation_diagnostic", lambda **_kw: [])
+        monkeypatch.setattr(tree_mod, "diagnose_unresolvable_collision", lambda *_a, **_kw: [])
+        monkeypatch.setattr(
+            tree_mod,
+            "_try_resolve_split_pair_ray_blockage",
+            lambda node, **_kw: updated_child_sol if node.node_id == "sp_child" else None,
+        )
+
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert root_attempts == 2
+        assert tree_sol.node_solutions["sp_child"] is updated_child_sol
+
+    def test_solve_tree_non_split_branch_recovers_and_propagates_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Non-split branch recovers via SplitPairCut ray re-solve and still raises if retry fails."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 4, 10)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 4, Direction.east, 1),
+                    (1, 10, Direction.north, 1),
+                ]
+            ),
+        )
+        child_sp = SolveTreeNode(
+            node_id="sp_single",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10}),
+            children=(child_sp,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        real_solve_cluster = tree_mod.solve_cluster
+        updated_child_sol = NodeSolution(
+            node_id="sp_single",
+            local_coordinates={2: Coord3D(0, 0, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(1, 0, 0)},
+            metadata={"ray_fixed": True},
+        )
+        attempts = 0
+        fail_always = False
+
+        def _fake_solve_cluster(
+            node: SolveTreeNode, *args: object, **kwargs: object
+        ) -> NodeSolution:
+            nonlocal attempts
+            if node.node_id == "root":
+                attempts += 1
+                if fail_always or attempts == 1:
+                    raise LayoutInfeasibleError("blocked ray infeasible")
+                c_sols = kwargs.get("child_solutions")
+                assert isinstance(c_sols, dict)
+                assert c_sols["sp_single"] is updated_child_sol
+                return NodeSolution(
+                    node_id="root",
+                    local_coordinates={1: Coord3D(0, 0, 0), 4: Coord3D(2, 0, 0), 10: Coord3D(0, 1, 0)},
+                    metadata={"child_offsets": {"sp_single": Coord3D(1, 0, 0)}},
+                )
+            return real_solve_cluster(node, *args, **kwargs)
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", _fake_solve_cluster)
+        monkeypatch.setattr(
+            tree_mod,
+            "_try_resolve_split_pair_ray_blockage",
+            lambda node, **_kw: updated_child_sol if node.node_id == "sp_single" else None,
+        )
+
+        # Recovery succeeds on retry and commits updated child solution.
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert attempts == 2
+        assert tree_sol.node_solutions["sp_single"] is updated_child_sol
+
+        # If retry still raises LayoutInfeasibleError with no articulation child to unpack, propagate.
+        attempts = 0
+        fail_always = True
+        with pytest.raises(LayoutInfeasibleError):
+            HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert attempts == 2

@@ -83,6 +83,7 @@ class LayoutOptions:
     warmstart: bool = False
     terrain_scales: Mapping[TerrainType, int] | None = None
     relationships: tuple[RoomRelationship, ...] = ()
+    surface_separation: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.relationships, tuple):

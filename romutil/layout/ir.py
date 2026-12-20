@@ -320,6 +320,7 @@ class CorridorSegment:
     step_lengths: tuple[int, ...] = ()
     transverse_extent: tuple[int, int] = (0, 0)
     intermediate_scales: tuple[int, ...] = ()
+    intermediate_surface: tuple[bool, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.intermediate_vnums, tuple):
@@ -328,6 +329,8 @@ class CorridorSegment:
             object.__setattr__(self, "step_lengths", tuple(int(s) for s in self.step_lengths))
         if not isinstance(self.intermediate_scales, tuple):
             object.__setattr__(self, "intermediate_scales", tuple(int(s) for s in self.intermediate_scales))
+        if not isinstance(self.intermediate_surface, tuple):
+            object.__setattr__(self, "intermediate_surface", tuple(bool(s) for s in self.intermediate_surface))
 
 
 @dataclass(frozen=True)

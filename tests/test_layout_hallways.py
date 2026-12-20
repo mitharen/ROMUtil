@@ -1020,3 +1020,55 @@ class TestSeveredCorridorUncompaction:
         assert res.corridors[0].intermediate_vnums == (99,)
         assert len(res.severed_chords) == 1
         assert res.severed_chords[0].metadata.get("warp_ramp_axes") == (2,)
+
+    @pytest.mark.parametrize(
+        ("terrains", "expected_surface"),
+        [
+            (
+                (TerrainType.CITY, TerrainType.FIELD, TerrainType.FOREST, TerrainType.CITY),
+                (True, True),
+            ),
+            (
+                (TerrainType.CITY, TerrainType.INSIDE, TerrainType.FIELD, TerrainType.CITY),
+                (False, True),
+            ),
+            (
+                (TerrainType.INSIDE, TerrainType.UNDERGROUND, TerrainType.AIR, TerrainType.INSIDE),
+                (False, False),
+            ),
+        ],
+    )
+    def test_corridor_segment_intermediate_surface_provenance(
+        self,
+        terrains: tuple[TerrainType, TerrainType, TerrainType, TerrainType],
+        expected_surface: tuple[bool, bool],
+    ) -> None:
+        """HallwayCompactor records per-intermediate ground-surface flags on CorridorSegment."""
+        vnums = [10, 11, 12, 13]
+        _rooms, edges = _make_bidirectional_corridor(
+            vnums,
+            direction_forward=int(Direction.east),
+            direction_backward=int(Direction.west),
+        )
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", terrain=t)
+            for v, t in zip(vnums, terrains)
+        }
+        res = HallwayCompactor().simplify(
+            LayoutGraph(rooms=rooms, edges=tuple(edges)), LayoutOptions()
+        )
+        assert len(res.corridors) == 1
+        assert res.corridors[0].intermediate_vnums == (11, 12)
+        assert res.corridors[0].intermediate_surface == expected_surface
+
+    def test_corridor_segment_coerces_intermediate_surface_to_bool_tuple(self) -> None:
+        """CorridorSegment.__post_init__ normalizes intermediate_surface lists into bool tuples."""
+        seg = CorridorSegment(
+            start_vnum=1,
+            end_vnum=4,
+            direction=int(Direction.east),
+            intermediate_vnums=(2, 3),
+            intermediate_surface=[1, 0],  # type: ignore[arg-type]
+        )
+        assert seg.intermediate_surface == (True, False)
+        assert isinstance(seg.intermediate_surface, tuple)

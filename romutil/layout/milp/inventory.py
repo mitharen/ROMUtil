@@ -27,7 +27,7 @@ from romutil.layout.positional_dag import (
     NodeRef,
     PositionalConstraintDAG,
 )
-from romutil.models import compute_room_footprints, scale_to_extent
+from romutil.models import compute_room_footprints, is_surface_terrain, scale_to_extent
 from romutil.relationships import AxisConstraint
 from romutil.types import Coord3D, LayoutOptions
 
@@ -69,6 +69,7 @@ class ActiveEdge:
     warp_ramp_axes: tuple[int, ...] = ()
     independent_axes: bool = False
     axis_min_lengths: tuple[int, int, int] | None = None
+    is_surface_corridor: bool = False
 
     def get_axis_min_length(self, axis: int) -> int:
         """Return minimum step length along the given coordinate axis."""
@@ -295,6 +296,8 @@ class ClusterInventory:
     room_extents: Mapping[int, tuple[int, int]] = field(default_factory=dict)
     soft_attraction_edges: tuple[SoftAttractionEdge, ...] = ()
     axis_constraints: tuple[ClusterAxisConstraint, ...] = ()
+    surface_rooms: frozenset[int] = frozenset()
+    child_surface_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = field(default_factory=dict)
 
 
 def get_child_boundary_ports(child: SolveTreeNode) -> set[int]:
@@ -588,6 +591,63 @@ def derive_child_sub_boxes(
     if bbox is not None:
         return (bbox,)
     return ()
+
+
+def _collect_surface_rooms(graph: LayoutGraph) -> frozenset[int]:
+    """Collect real ground-surface room IDs, including compacted corridor intermediates."""
+    surface: set[int] = {
+        vnum
+        for vnum, room in graph.rooms.items()
+        if vnum not in graph.virtual_rooms
+        and is_surface_terrain(getattr(room, "terrain", None))
+    }
+    for edge in graph.edges:
+        corr = edge.metadata.get("corridor") if edge.metadata else None
+        if corr is None or not corr.intermediate_vnums:
+            continue
+        inter_surf = getattr(corr, "intermediate_surface", ())
+        if len(inter_surf) == len(corr.intermediate_vnums):
+            for vnum, is_surf in zip(corr.intermediate_vnums, inter_surf):
+                if is_surf:
+                    surface.add(vnum)
+        elif corr.start_vnum in surface and corr.end_vnum in surface:
+            surface.update(corr.intermediate_vnums)
+    return frozenset(surface)
+
+
+def derive_child_surface_boxes(
+    child: SolveTreeNode,
+    child_solution: NodeSolution,
+    *,
+    surface_rooms: frozenset[int],
+    boundary_ports: frozenset[int] | None = None,
+    room_extents: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[BoundingBox3D, ...]:
+    """Derive 2D-projected (z=0) keep-out rectangles for interior surface rooms of a child.
+
+    Boundary ports are excluded strictly by room ID so an interior surface room stacked
+    vertically above or below a boundary port retains its XY keep-out footprint for
+    unrelated surface entities.
+    """
+    if not surface_rooms:
+        return ()
+    if boundary_ports is None:
+        boundary_ports = frozenset(get_child_boundary_ports(child))
+    extents = room_extents or {}
+
+    all_coords = child_solution.metadata.get("all_room_coordinates")
+    source_coords = all_coords if all_coords else child_solution.local_coordinates
+
+    surface_cells: set[Coord3D] = set()
+    for u, coord in source_coords.items():
+        if isinstance(u, int) and u in surface_rooms and u not in boundary_ports:
+            surface_cells.update(
+                _expand_room_cells(Coord3D(coord.x, coord.y, 0), extents.get(u, (0, 0)))
+            )
+
+    if not surface_cells:
+        return ()
+    return decompose_into_orthogonal_sub_boxes(surface_cells)
 
 
 class SplitPairHandler:
@@ -1859,6 +1919,7 @@ def _finalize_active_edges(
     active_edges: Sequence[ActiveEdge],
     graph: LayoutGraph,
     room_extents: Mapping[int, tuple[int, int]],
+    surface_rooms: frozenset[int] = frozenset(),
 ) -> tuple[ActiveEdge, ...]:
     """Populate endpoint footprints, corridor transverse extents, and terrain-scaled min lengths."""
     from dataclasses import replace
@@ -1883,6 +1944,7 @@ def _finalize_active_edges(
                     src_extent=(0, 0),
                     dst_extent=(0, 0),
                     transverse_extent=(0, 0),
+                    is_surface_corridor=False,
                 )
             )
             continue
@@ -1895,6 +1957,7 @@ def _finalize_active_edges(
                     src_extent=src_ext,
                     dst_extent=dst_ext,
                     transverse_extent=(0, 0),
+                    is_surface_corridor=False,
                 )
             )
             continue
@@ -1912,6 +1975,11 @@ def _finalize_active_edges(
         is_compacted = bool(le is not None and le.metadata and le.metadata.get("is_compacted"))
         corridor = le.metadata.get("corridor") if (le is not None and le.metadata) else None
         t_ext = corridor.transverse_extent if corridor is not None else (0, 0)
+        is_surf_corr = bool(
+            is_compacted
+            and corridor is not None
+            and any(v in surface_rooms for v in corridor.intermediate_vnums)
+        )
 
         dx, dy, dz = ae.direction
         indep = bool(
@@ -1947,6 +2015,7 @@ def _finalize_active_edges(
                 transverse_extent=t_ext,
                 independent_axes=indep,
                 axis_min_lengths=axis_min_lengths,
+                is_surface_corridor=is_surf_corr,
             )
         )
     return tuple(finalized)
@@ -2379,8 +2448,11 @@ def inventory_cluster(
     )
     aligned_children.update(bridge_res.aligned_children)
 
-    # 4. Keep-out sub-boxes for children
+    # 4. Keep-out sub-boxes (physical 3D and ground-surface 2D) for children
+    use_surface_sep = options is None or bool(getattr(options, "surface_separation", True))
+    surface_rooms = _collect_surface_rooms(graph) if use_surface_sep else frozenset()
     child_sub_boxes: dict[str, tuple[BoundingBox3D, ...]] = {}
+    child_surface_boxes: dict[str, tuple[BoundingBox3D, ...]] = {}
     for child in children:
         if child.node_id in child_solutions:
             child_ports = set(get_child_boundary_ports(child))
@@ -2399,8 +2471,19 @@ def inventory_cluster(
                 boundary_ports=frozenset(child_ports),
                 room_extents=room_extents,
             )
+            if use_surface_sep and surface_rooms:
+                child_surface_boxes[child.node_id] = derive_child_surface_boxes(
+                    child=child,
+                    child_solution=child_solutions[child.node_id],
+                    surface_rooms=surface_rooms,
+                    boundary_ports=frozenset(child_ports),
+                    room_extents=room_extents,
+                )
+            else:
+                child_surface_boxes[child.node_id] = ()
         else:
             child_sub_boxes[child.node_id] = ()
+            child_surface_boxes[child.node_id] = ()
 
     # 5. Direct internal and boundary interface edges
     direct_edges = _build_internal_room_edges(
@@ -2416,7 +2499,7 @@ def inventory_cluster(
         *bridge_res.active_edges,
         *direct_edges,
     ]
-    active_edges = _finalize_active_edges(raw_active_edges, graph, room_extents)
+    active_edges = _finalize_active_edges(raw_active_edges, graph, room_extents, surface_rooms)
 
     warp_active_edges, soft_attraction_edges = _build_warp_ramp_edges(
         node=node,
@@ -2456,6 +2539,8 @@ def inventory_cluster(
         room_extents=room_extents,
         soft_attraction_edges=soft_attraction_edges,
         axis_constraints=axis_constraints,
+        surface_rooms=surface_rooms,
+        child_surface_boxes=child_surface_boxes,
     )
 
 
@@ -2473,6 +2558,7 @@ __all__ = [
     "SplitPairHandler",
     "SplitPairResult",
     "derive_child_sub_boxes",
+    "derive_child_surface_boxes",
     "get_all_child_coordinates",
     "get_child_boundary_ports",
     "get_child_coordinate",

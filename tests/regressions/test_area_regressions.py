@@ -534,3 +534,46 @@ class TestShadowGroveHighTowerWingRegression:
                 (1482, 1483),
             ],
         )
+
+
+class TestSurfaceSeparationRegression:
+    """Regression suite verifying ground-surface XY separation across distinct Z levels."""
+
+    def test_midgaard_sky_chain_dylan_surface_xy_disjoint_and_bridge_aligned(self) -> None:
+        """Midgaard + Redferne + Dylan separates ground-surface rooms across Z in XY."""
+        from romutil.models import is_surface_terrain
+
+        midgaard_area = parse_file(FIXTURES_DIR / "midgaard.are")
+        dylan_area = parse_file(FIXTURES_DIR / "dylan.are")
+        midgaard_vnums = {r.vnum for r in midgaard_area.rooms}
+        dylan_vnums = {r.vnum for r in dylan_area.rooms}
+        area = merge_areas(
+            [
+                midgaard_area,
+                parse_file(FIXTURES_DIR / "redferne.are"),
+                dylan_area,
+            ]
+        )
+        graph = WorldGraph.from_area_data(area)
+        layout = HierarchicalLayoutSolver.production().solve(
+            graph, LayoutOptions(timeout_seconds=30, surface_separation=True)
+        )
+        assert layout.diagnostics.status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}
+        assert_zero_coordinate_collisions(layout)
+        c = layout.coordinates
+
+        # Vertical cliff/climb rooms in Dylan remain aligned across Z where directly linked.
+        assert_axis_aligned_exits(layout, graph, [(3120, 7914), (7900, 9101)])
+
+        # Zero XY overlap between Midgaard surface rooms and Dylan surface rooms at different Z.
+        mg_surf_xy = {
+            (c[v].x, c[v].y)
+            for v in midgaard_vnums
+            if is_surface_terrain(graph.rooms[v].terrain)
+        }
+        dylan_surf_xy = {
+            (c[v].x, c[v].y)
+            for v in dylan_vnums
+            if is_surface_terrain(graph.rooms[v].terrain)
+        }
+        assert mg_surf_xy.isdisjoint(dylan_surf_xy)

@@ -1978,4 +1978,52 @@ class TestMidgaardRegionRelationshipsCatalog:
             LayoutGraph.from_world_graph(wg, rels)
         )
         assert len(hinted_simp.severed_chords) <= len(base_simp.severed_chords)
-        assert len(hinted_simp.severed_chords) <= 277
+        assert len(hinted_simp.severed_chords) <= 154
+
+    def test_dylan_cliffs_placed_south_of_midgaard_walls(self) -> None:
+        """The #9151 south_of #3256 hint keeps Dylan's surface and cliffs south of Midgaard's South Gate."""
+        from romutil.models import is_surface_terrain
+
+        subset_files = (
+            "midgaard.are",
+            "redferne.are",
+            "dylan.are",
+            "hood.are",
+            "grave.are",
+            "midennir.are",
+        )
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in subset_files
+        ]
+        wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="midgaard_dylan"))
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        subset_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
+        assert any(
+            r.kind is RelationshipKind.AXIS_CONSTRAINT and r.src == 9151 and r.dst == 3256
+            for r in subset_rels
+        )
+
+        sol = HierarchicalLayoutSolver().solve(
+            wg,
+            LayoutOptions(timeout_seconds=15, relationships=subset_rels, surface_separation=True),
+        )
+        c = sol.coordinates
+        south_gate_y = c[3256].y
+        dylan_surface = [
+            v for v, r in wg.rooms.items() if r.area_file == "dylan.are" and is_surface_terrain(r.terrain)
+        ]
+        assert dylan_surface
+        assert all(c[v].y < south_gate_y for v in dylan_surface)
+        for v in (*range(9111, 9123), 9151):
+            if v in c:
+                assert c[v].y < south_gate_y
+
+        mg_surface_xy = {
+            (c[v].x, c[v].y)
+            for v, r in wg.rooms.items()
+            if r.area_file == "midgaard.are" and is_surface_terrain(r.terrain)
+        }
+        dylan_surface_xy = {(c[v].x, c[v].y) for v in dylan_surface}
+        assert not (mg_surface_xy & dylan_surface_xy)

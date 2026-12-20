@@ -772,3 +772,186 @@ class TestCorridorBoundaryPortClearance:
         cuts = form_cuts.clearance_builder.inject_clearance_cuts(viols)
         assert cuts == 1
         assert ("corridor_room", 0, 1561) in form_cuts.clearance_builder.separated_pairs
+
+
+class TestSurfaceClearanceAndRollback:
+    """Unit tests for Layer-2 surface detection, zero-shear skipping, and transactional rollback."""
+
+    def test_detects_all_five_surface_categories_across_distinct_z(self) -> None:
+        from romutil.layout.milp.clearance import SURFACE_VIOLATION_CATEGORIES
+
+        assert SURFACE_VIOLATION_CATEGORIES == frozenset(
+            {
+                "surface_child_child",
+                "surface_room_child",
+                "surface_room",
+                "surface_corridor_child",
+                "surface_corridor_room",
+            }
+        )
+        c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
+        c2 = SolveTreeNode(node_id="c2", node_type="leaf", rooms=frozenset({20}))
+        parent = SolveTreeNode(
+            node_id="root", node_type="container", rooms=frozenset({1, 2, 3, 4}), children=(c1, c2)
+        )
+        sol1 = NodeSolution(node_id="c1", local_coordinates={10: Coord3D(0, 0, 0)})
+        sol2 = NodeSolution(node_id="c2", local_coordinates={20: Coord3D(0, 0, 0)})
+        graph = _make_graph([1, 2, 3, 4, 10, 20], [])
+        inv = inventory_cluster(
+            node=parent,
+            child_solutions={"c1": sol1, "c2": sol2},
+            graph=graph,
+            options=LayoutOptions(surface_separation=False),
+        )
+        ae_corr = ActiveEdge(
+            edge_id="corr_3_4",
+            src=3,
+            dst=4,
+            direction=(1, 0, 0),
+            min_length=4,
+            associated_rooms=frozenset({3, 4}),
+            associated_children=frozenset(),
+            is_compacted=True,
+            is_surface_corridor=True,
+        )
+        inv = dataclasses.replace(
+            inv,
+            active_edges=(ae_corr,),
+            surface_rooms=frozenset({1, 2, 3, 4, 10, 20}),
+            child_surface_boxes={
+                "c1": (BoundingBox3D(0, 0, 0, 0, 0, 0),),
+                "c2": (BoundingBox3D(0, 0, 0, 0, 0, 0),),
+            },
+        )
+        form = ClusterFormulation(inventory=inv)
+        # Room 1 at (0,0,0), Room 2 at (0,0,1) -> surface_room (diff Z) + both overlap c1/c2 at (0,0).
+        # Corridor 3( -2, 2, 0 ) -> 4( 2, 2, 0 ) overlaps nothing unless we shift y=0!
+        # Put corridor at y=0, z=2 from x=-2 to x=2 so interior covers (0,0) in XY at diff Z.
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 1), 3: (-2, 0, 2), 4: (2, 0, 2)},
+            raw_child_offsets={"c1": (0, 0, -1), "c2": (0, 0, -2)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols = detect_cluster_collisions(form, extraction)
+        cats = {v.category for v in viols}
+        assert {
+            "surface_room",
+            "surface_room_child",
+            "surface_child_child",
+            "surface_corridor_room",
+            "surface_corridor_child",
+        }.issubset(cats)
+        # Verify same-Z surface rooms are NOT duplicated as surface_room (handled by parent_room)
+        ext_same_z = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 0), 3: (-2, 0, 0), 4: (2, 0, 0)},
+            raw_child_offsets={"c1": (0, 0, -1), "c2": (0, 0, -2)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_same_z = detect_cluster_collisions(form, ext_same_z)
+        assert not [v for v in viols_same_z if v.category in ("surface_room", "surface_corridor_room")]
+        assert [v for v in viols_same_z if v.category == "parent_room"]
+
+    def test_zero_shear_filter_skips_vertical_bridge_without_unsatisfiable(self) -> None:
+        parent = SolveTreeNode(node_id="root", node_type="container", rooms=frozenset({1, 2}))
+        inv = inventory_cluster(
+            node=parent,
+            child_solutions={},
+            graph=_make_graph([1, 2], []),
+            options=LayoutOptions(surface_separation=False),
+        )
+        inv = dataclasses.replace(
+            inv,
+            active_edges=(
+                ActiveEdge(
+                    edge_id="cliff_drop",
+                    src=1,
+                    dst=2,
+                    direction=(0, 0, -1),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=True,
+                ),
+            ),
+            surface_rooms=frozenset({1, 2}),
+        )
+        form = ClusterFormulation(inventory=inv)
+        cb = form.clearance_builder
+        viol = ClearanceViolation(category="surface_room", item_a=1, item_b=2)
+
+        assert cb.filter_actionable_surface_violations([viol]) == []
+        assert cb.inject_clearance_cuts([viol]) == 0
+        assert cb.unsatisfiable_collisions == []
+        assert ("surface_room", 1, 2) in cb.skipped_surface_pairs
+
+    def test_transactional_rollback_removes_secondary_cuts_and_macro_skips(self) -> None:
+        from romutil.layout.milp.clearance import _surface_skip_key
+
+        c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
+        c2 = SolveTreeNode(node_id="c2", node_type="leaf", rooms=frozenset({20}))
+        parent = SolveTreeNode(
+            node_id="root", node_type="container", rooms=frozenset({1, 2}), children=(c1, c2)
+        )
+        sol1 = NodeSolution(node_id="c1", local_coordinates={10: Coord3D(0, 0, 0)})
+        sol2 = NodeSolution(node_id="c2", local_coordinates={20: Coord3D(0, 0, 0)})
+        inv = inventory_cluster(
+            node=parent,
+            child_solutions={"c1": sol1, "c2": sol2},
+            graph=_make_graph([1, 2, 10, 20], []),
+            options=LayoutOptions(surface_separation=False),
+        )
+        inv = dataclasses.replace(
+            inv,
+            surface_rooms=frozenset({1, 2, 10, 20}),
+            child_surface_boxes={
+                "c1": (BoundingBox3D(0, 0, 0, 0, 0, 0),),
+                "c2": (BoundingBox3D(0, 0, 0, 0, 0, 0),),
+            },
+        )
+        form = ClusterFormulation(inventory=inv)
+        cb = form.clearance_builder
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 0)},
+            raw_child_offsets={"c1": (0, 0, -1), "c2": (0, 0, -2)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+
+        # Inject surface cut batch (uses grown cut mink_surface_child_child)
+        surf_v = ClearanceViolation(
+            category="surface_child_child", item_a=("c1", 0), item_b=("c2", 0)
+        )
+        assert cb.inject_clearance_cuts([surf_v], extraction=ext) == 1
+        assert cb.has_active_surface_cuts() is True
+        comps_before_sec = set(form.model.component_map().keys())
+
+        # Inject a secondary physical cut while the surface batch is still unconfirmed
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+        assert cb.inject_clearance_cuts([phys_v], extraction=ext) == 1
+        assert ("parent_room", 1, 2) in cb.separated_pairs
+        assert set(form.model.component_map().keys()) != comps_before_sec
+
+        # Simulate an unsat entry appended during the unconfirmed batch
+        cb.unsatisfiable_collisions.append(phys_v)
+        cb.unsatisfiable_collision_reasons.append({"r": "test"})
+
+        # Rollback with mark_skipped=True removes both surface + secondary cuts and unsat watermark
+        removed = cb.rollback_last_surface_batch(mark_skipped=True)
+        assert removed == 1
+        assert ("parent_room", 1, 2) not in cb.separated_pairs
+        assert cb.unsatisfiable_collisions == []
+        assert cb.unsatisfiable_collision_reasons == []
+        assert _surface_skip_key("surface_child_child", ("c1", 0), ("c2", 0)) in cb.skipped_surface_pairs
+        assert not [k for k in form.model.component_map().keys() if "surface" in k or k.startswith("parent_room_")]
+
+        # Re-injecting the same surface pair (even without extraction / fallback sub-box) is blocked by macro skip key
+        assert cb.inject_clearance_cuts([surf_v], extraction=ext) == 0
+        assert cb.inject_clearance_cuts([surf_v], extraction=None) == 0
+        assert cb.filter_actionable_surface_violations([surf_v]) == []
+
+        # Confirming a batch prevents subsequent secondary physical cuts from attaching to it
+        cb.skipped_surface_pairs.clear()
+        assert cb.inject_clearance_cuts([surf_v], extraction=ext) == 1
+        cb.confirm_pending_surface_batch()
+        assert cb.inject_clearance_cuts([phys_v], extraction=ext) == 1
+        cb.rollback_last_surface_batch(mark_skipped=False)
+        assert ("parent_room", 1, 2) in cb.separated_pairs

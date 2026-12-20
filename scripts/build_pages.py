@@ -21,10 +21,13 @@ log = logging.getLogger("build_pages")
 # Curated authentic showcase areas bundled in tests/fixtures/areas/
 SHOWCASE_AREAS = (
     "arachnos.are",
+    "astral.are",
     "chapel.are",
+    "galaxy.are",
     "midgaard.are",
     "moria.are",
     "newthalos.are",
+    "nirvana.are",
     "school.are",
     "sewer.are",
     "shire.are",
@@ -58,7 +61,6 @@ _MIDGAARD_REGION_FILES = (
     "smurf.are",
     "gnome.are",
     "grove.are",
-    "nirvana.are",
     "thalos.are",
     "canyon.are",
     "wyvern.are",
@@ -70,10 +72,8 @@ _MIDGAARD_REGION_FILES = (
     "redferne.are",
     "dylan.are",
     "air.are",
-    "astral.are",
     "hitower.are",
     "draconia.are",
-    "galaxy.are",
 )
 
 # Curated composite showcase clusters (category, name/slug, constituent filenames, [optional timeout], [optional terrain_scales], [optional relationships])

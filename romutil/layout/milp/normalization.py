@@ -442,12 +442,35 @@ def _score_axis_bounds(
     return viol, dist
 
 
+def _compute_component_surface_xy(
+    comp_coords: Mapping[int, Coord3D],
+    extents: Mapping[int, tuple[int, int]],
+    default_ext: tuple[int, int],
+    surface_rooms: frozenset[int],
+) -> set[tuple[int, int]]:
+    """Build 2D XY occupied cells for ground-surface rooms in a component."""
+    if not surface_rooms:
+        return set()
+    cells: set[tuple[int, int]] = set()
+    for u, pt in comp_coords.items():
+        if u not in surface_rooms:
+            continue
+        lo, hi = extents.get(u, default_ext)
+        for cx in range(pt.x - lo, pt.x + hi + 1):
+            for cy in range(pt.y - lo, pt.y + hi + 1):
+                cells.add((cx, cy))
+    return cells
+
+
 def _select_axis_constrained_offset(
     active_axis: Sequence[tuple[int, int | None, int | None]],
     c_local_cells: set[tuple[int, int, int]],
     occupied_cells: set[tuple[int, int, int]],
     default_ox: int,
     step_u: int,
+    *,
+    c_local_surface_xy: set[tuple[int, int]] | None = None,
+    occupied_surface_xy: set[tuple[int, int]] | None = None,
 ) -> Coord3D:
     """Select collision-free offset minimizing violations of cross-component axis constraints."""
     defaults = (default_ox, 0, 0)
@@ -474,6 +497,8 @@ def _select_axis_constrained_offset(
     z_offsets = sorted({0, -1, 1, -2, 2, -3, 3, -4, 4})
 
     local_cells_list = list(c_local_cells)
+    local_surf_list = list(c_local_surface_xy) if c_local_surface_xy else []
+    occ_surf = occupied_surface_xy if occupied_surface_xy is not None else set()
     candidates: list[tuple[int, int, int, int, int, int, int]] = []
     seen_pts: set[tuple[int, int, int]] = set()
     for ox, oy, oz in ((tx, ty, tz), (default_ox, 0, 0)):
@@ -496,13 +521,19 @@ def _select_axis_constrained_offset(
                 candidates.append((v_cnt, abs(dz), v_dist, abs(dx) + abs(dy), ox, oy, oz))
 
     candidates.sort()
+    first_3d_free: Coord3D | None = None
     for _vc, _dz, _vd, _l1, ox, oy, oz in candidates:
         if not any(
             (cx + ox, cy + oy, cz + oz) in occupied_cells
             for cx, cy, cz in local_cells_list
         ):
-            return Coord3D(ox, oy, oz)
-    return Coord3D(default_ox, 0, 0)
+            if not local_surf_list or not occ_surf:
+                return Coord3D(ox, oy, oz)
+            if first_3d_free is None:
+                first_3d_free = Coord3D(ox, oy, oz)
+            if not any((sx + ox, sy + oy) in occ_surf for sx, sy in local_surf_list):
+                return Coord3D(ox, oy, oz)
+    return first_3d_free if first_3d_free is not None else Coord3D(default_ox, 0, 0)
 
 
 def _select_anchored_offset(
@@ -514,6 +545,8 @@ def _select_anchored_offset(
     step_u: int,
     *,
     active_axis: Sequence[tuple[int, int | None, int | None]] = (),
+    c_local_surface_xy: set[tuple[int, int]] | None = None,
+    occupied_surface_xy: set[tuple[int, int]] | None = None,
 ) -> Coord3D | None:
     """Find collision-free offset near cross-component link targets, or None if blocked."""
     link_specs: list[
@@ -571,13 +604,21 @@ def _select_anchored_offset(
 
     scored_candidates.sort()
     local_cells_list = list(c_local_cells)
+    local_surf_list = list(c_local_surface_xy) if c_local_surface_xy else []
+    occ_surf = occupied_surface_xy if occupied_surface_xy is not None else set()
+    first_3d_free: Coord3D | None = None
     for _acv, _abs_dz, _hv, _l1, ox, oy, oz in scored_candidates:
         if not any(
             (cx + ox, cy + oy, cz + oz) in occupied_cells
             for cx, cy, cz in local_cells_list
         ):
-            return Coord3D(ox, oy, oz)
-    return None
+            if not local_surf_list or not occ_surf:
+                return Coord3D(ox, oy, oz)
+            if first_3d_free is None:
+                first_3d_free = Coord3D(ox, oy, oz)
+            if not any((sx + ox, sy + oy) in occ_surf for sx, sy in local_surf_list):
+                return Coord3D(ox, oy, oz)
+    return first_3d_free
 
 
 def pack_world_root_components(
@@ -641,11 +682,22 @@ def pack_world_root_components(
         c for c in raw_axis if isinstance(c, AxisConstraint)
     )
     use_anchored = (graph is not None and bool(links)) or bool(axis_constraints)
+    use_surface_sep = (
+        use_anchored
+        and graph is not None
+        and (options is None or bool(getattr(options, "surface_separation", True)))
+    )
+    surface_rooms: frozenset[int] = frozenset()
+    if use_surface_sep and graph is not None:
+        from romutil.layout.milp.inventory import _collect_surface_rooms
+
+        surface_rooms = _collect_surface_rooms(graph)
 
     child_offsets: dict[str, Coord3D] = {}
     all_room_coords: dict[Any, Coord3D] = {}
     placed_coords: dict[int, Coord3D] = {}
     occupied_cells: set[tuple[int, int, int]] = set()
+    occupied_surface_xy: set[tuple[int, int]] = set()
     sub_boxes_map: dict[str, tuple[BoundingBox3D, ...]] = {}
 
     n_children = len(node.children)
@@ -663,6 +715,7 @@ def pack_world_root_components(
         idx: int,
         offset: Coord3D,
         local_cells: set[tuple[int, int, int]] | None,
+        local_surface_xy: set[tuple[int, int]] | None = None,
     ) -> None:
         nonlocal current_max_x
         cid = node.children[idx].node_id
@@ -698,6 +751,16 @@ def pack_world_root_components(
             )
             for cx, cy, cz in cells:
                 occupied_cells.add((cx + offset.x, cy + offset.y, cz + offset.z))
+            if surface_rooms:
+                surf_cells = (
+                    local_surface_xy
+                    if local_surface_xy is not None
+                    else _compute_component_surface_xy(
+                        comp_coords_list[idx], extents, default_ext, surface_rooms
+                    )
+                )
+                for sx, sy in surf_cells:
+                    occupied_surface_xy.add((sx + offset.x, sy + offset.y))
 
     _commit_child(0, Coord3D(0, 0, 0), None)
 
@@ -706,6 +769,7 @@ def pack_world_root_components(
         chosen_idx: int | None = None
         chosen_offset = Coord3D(0, 0, 0)
         chosen_cells: set[tuple[int, int, int]] | None = None
+        chosen_surface_xy: set[tuple[int, int]] | None = None
 
         if use_anchored:
             for idx in remaining:
@@ -724,6 +788,13 @@ def pack_world_root_components(
                     chosen_cells = _compute_component_cells(
                         comp_coords_list[idx], extents, default_ext, graph
                     )
+                    chosen_surface_xy = (
+                        _compute_component_surface_xy(
+                            comp_coords_list[idx], extents, default_ext, surface_rooms
+                        )
+                        if surface_rooms
+                        else None
+                    )
                     active_axis = _collect_active_axis_constraints(
                         axis_constraints,
                         comp_coords_list[idx],
@@ -737,6 +808,8 @@ def pack_world_root_components(
                         default_ext,
                         step_u,
                         active_axis=active_axis,
+                        c_local_surface_xy=chosen_surface_xy,
+                        occupied_surface_xy=occupied_surface_xy,
                     )
                     if anchored_offset is not None:
                         chosen_offset = anchored_offset
@@ -757,6 +830,13 @@ def pack_world_root_components(
                         chosen_cells = _compute_component_cells(
                             comp_coords_list[idx], extents, default_ext, graph
                         )
+                        chosen_surface_xy = (
+                            _compute_component_surface_xy(
+                                comp_coords_list[idx], extents, default_ext, surface_rooms
+                            )
+                            if surface_rooms
+                            else None
+                        )
                         c_min_x, _ = spans[idx]
                         default_ox = current_max_x + padding - c_min_x
                         chosen_offset = _select_axis_constrained_offset(
@@ -765,6 +845,8 @@ def pack_world_root_components(
                             occupied_cells,
                             default_ox=default_ox,
                             step_u=step_u,
+                            c_local_surface_xy=chosen_surface_xy,
+                            occupied_surface_xy=occupied_surface_xy,
                         )
                         break
 
@@ -774,7 +856,7 @@ def pack_world_root_components(
             chosen_offset = Coord3D(current_max_x + padding - c_min_x, 0, 0)
 
         remaining.remove(chosen_idx)
-        _commit_child(chosen_idx, chosen_offset, chosen_cells)
+        _commit_child(chosen_idx, chosen_offset, chosen_cells, chosen_surface_xy)
 
     metadata: dict[str, Any] = {
         "child_offsets": child_offsets,

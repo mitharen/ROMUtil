@@ -558,3 +558,143 @@ class TestClearanceConstraintBuilderDAGIntegration:
         assert cuts_injected == 0
         assert len(formulation.clearance_builder.unsatisfiable_collisions) == 1
         assert formulation.clearance_builder.unsatisfiable_collisions[0] == violations[0]
+
+
+class TestSurfaceBoxesAndZeroShearDAG:
+    """Tests for 2D surface box derivation, surface room collection, and zero-shear DAG pruning."""
+
+    def test_derive_child_surface_boxes_and_collect_surface_rooms(self) -> None:
+        from romutil.layout.ir import CorridorSegment, LayoutEdge, LayoutGraph
+        from romutil.layout.milp.inventory import _collect_surface_rooms, derive_child_surface_boxes
+        from romutil.models import Direction, Room, TerrainType
+
+        rooms = {
+            1: Room(vnum=1, name="CityPort", description="", terrain=TerrainType.CITY),
+            2: Room(vnum=2, name="StackedField", description="", terrain=TerrainType.FIELD),
+            3: Room(vnum=3, name="Cellar", description="", terrain=TerrainType.INSIDE),
+            4: Room(vnum=4, name="Sky", description="", terrain=TerrainType.AIR),
+            5: Room(vnum=5, name="CorrEnd", description="", terrain=TerrainType.FOREST),
+            99: Room(vnum=99, name="Virt", description="", terrain=TerrainType.CITY),
+        }
+        corr_edge = LayoutEdge(
+            src=1,
+            dst=5,
+            direction=int(Direction.east),
+            weight=3,
+            metadata={
+                "is_compacted": True,
+                "corridor": CorridorSegment(
+                    start_vnum=1,
+                    end_vnum=5,
+                    direction=int(Direction.east),
+                    intermediate_vnums=(20, 21),
+                    intermediate_surface=(True, False),
+                ),
+            },
+        )
+        # Fallback corridor without intermediate_surface flags: both endpoints surface -> all intermediates included
+        corr_fallback = LayoutEdge(
+            src=2,
+            dst=5,
+            direction=int(Direction.north),
+            weight=2,
+            metadata={
+                "is_compacted": True,
+                "corridor": CorridorSegment(
+                    start_vnum=2,
+                    end_vnum=5,
+                    direction=int(Direction.north),
+                    intermediate_vnums=(30,),
+                ),
+            },
+        )
+        graph = LayoutGraph(rooms=rooms, edges=(corr_edge, corr_fallback), virtual_rooms=frozenset({99}))
+        surf_rooms = _collect_surface_rooms(graph)
+        assert surf_rooms == frozenset({1, 2, 5, 20, 30})
+        assert 3 not in surf_rooms and 4 not in surf_rooms and 21 not in surf_rooms and 99 not in surf_rooms
+
+        # Boundary port 1 shares (0, 0) XY with interior surface room 2 at z=1.
+        # Excluding ports strictly by ID keeps (0, 0) in child_surface_boxes!
+        child = SolveTreeNode(node_id="c_stack", node_type="leaf", rooms=frozenset({1, 2, 3, 4}))
+        sol = NodeSolution(
+            node_id="c_stack",
+            local_coordinates={
+                1: Coord3D(0, 0, 0),
+                2: Coord3D(0, 0, 1),
+                3: Coord3D(5, 5, -1),
+                4: Coord3D(6, 6, 2),
+            },
+        )
+        boxes = derive_child_surface_boxes(
+            child, sol, surface_rooms=surf_rooms, boundary_ports=frozenset({1})
+        )
+        assert boxes == (BoundingBox3D(0, 0, 0, 0, 0, 0),)
+
+        # Empty when no surface rooms
+        assert derive_child_surface_boxes(child, sol, surface_rooms=frozenset()) == ()
+        assert derive_child_surface_boxes(child, sol, surface_rooms=frozenset({999})) == ()
+
+    def test_zero_shear_dag_retains_equalities_on_elastic_edges_and_filters_planar(self) -> None:
+        from romutil.layout.milp.spatial_dag import PLANAR_DIRECTIONS
+
+        inv = ClusterInventory(
+            node=SolveTreeNode(node_id="root", node_type="container", rooms=frozenset({1, 2})),
+            rooms=(1, 2),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="bridge_z",
+                    src=1,
+                    dst=2,
+                    direction=(0, 0, -1),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1, 2}),
+        )
+        form = ClusterFormulation(inventory=inv)
+        # Normal DAG allows transverse X/Y slack so planar directions stay open
+        normal_dag = ClusterPositionalDAG.from_formulation(form, ignore_transverse_slack=False)
+        normal_dirs, _ = normal_dag.filter_candidate_directions(
+            1, 2, "surface_room", inv, candidate_dirs=PLANAR_DIRECTIONS
+        )
+        assert normal_dirs == list(PLANAR_DIRECTIONS)
+
+        # Zero-shear DAG retains x1==x2 and y1==y2, pruning all 4 planar directions!
+        zero_dag = ClusterPositionalDAG.from_formulation(form, ignore_transverse_slack=True)
+        zero_dirs, reasons = zero_dag.filter_candidate_directions(
+            1, 2, "surface_room", inv, candidate_dirs=PLANAR_DIRECTIONS
+        )
+        assert zero_dirs == []
+        assert set(reasons.keys()) == set(PLANAR_DIRECTIONS)
+
+        # Bounds check for surface categories including legacy 2-point tuple boxes
+        inv_box = ClusterInventory(
+            node=SolveTreeNode(node_id="root", node_type="container", rooms=frozenset({1})),
+            rooms=(1,),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1}),
+            child_surface_boxes={"c1": ((Coord3D(0, 0, 0), Coord3D(2, 1, 0)),)},  # type: ignore[dict-item]
+        )
+        b = get_entity_spatial_bounds(("c1", 0), "surface_child_child", inv_box, is_item_a=True)
+        assert b is not None
+        assert b[0].max_const == 2 and b[1].max_const == 1 and b[2].min_const == 0
+        assert get_entity_spatial_bounds(("c1", 5), "surface_child_child", inv_box, is_item_a=True) is None

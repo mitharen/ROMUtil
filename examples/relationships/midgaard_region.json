@@ -498,11 +498,12 @@
       "note": "redferne: The Balcony of Redferne's Residence (#7912) looks directly down onto Outside Redferne's residence (#7900) ('Down below you can see the entrance of this magnificent building', with down sentinel -> -1 looking onto the clouds; #7912 sits south of Bedroom #7911 directly above Southern Hall #7901, which is directly north of #7900)."
     },
     {
-      "kind": "exit_slope",
-      "src": 7776,
-      "dst": 7777,
-      "slope": "up",
-      "note": "astral: The Altar Chamber (#7776) describes 'columnar statues of githyanki turned towards the altar standing at the top of a series of steps' to the north, and Before the Altar (#7777) confirms 'You have climbed the mighty steps of the altar chamber'."
+      "kind": "axis_constraint",
+      "src": 9151,
+      "dst": 3256,
+      "relation": "south_of",
+      "min_distance": 1,
+      "note": "midgaard/dylan: Dylan's Area northern mountain/hurricane ridge (#9151, co-aligned with #9152 and Roc's Nest mountainside #9154-#9156) lies south of Outside the South Gate of Midgaard (#3256), stretching the #7900->south->#9101 cloud bridge from Redferne's Residence so Dylan's cliffs (#9111-#9122) and mountain landmass sit outside Midgaard's southern city walls."
     }
   ]
 }
