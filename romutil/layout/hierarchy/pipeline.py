@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+from collections.abc import Callable
 from typing import Any, Sequence
 
 from romutil.layout.hierarchy.block_cut import BlockCutDecompositionPass
@@ -16,6 +17,7 @@ from romutil.layout.hierarchy.transforms import (
 from romutil.layout.ir import (
     BridgeCut,
     CorridorSegment,
+    CutType,
     LayoutEdge,
     LayoutGraph,
     SimplifiedGraph,
@@ -25,10 +27,210 @@ from romutil.layout.ir import (
     TreeNodeType,
     WarpRampChord,
     bridge_cut_displacement,
+    direction_to_displacement,
+    displacement_to_direction_hint,
+    get_edge_displacement,
+    invert_displacement,
 )
 from romutil.layout.protocols import TreeBuilder
+from romutil.models import Direction
 from romutil.relationships import AxisConstraint
 from romutil.types import LayoutOptions
+
+
+_SKIP_SPLIT_METADATA_KEYS = ("owning_poles", "forced_axis_alignments", "severed_bridge_edges")
+
+
+def _find_internal_bridge_split(
+    lca: SolveTreeNode,
+    constraint: AxisConstraint,
+    p_src: list[SolveTreeNode],
+    p_dst: list[SolveTreeNode],
+    src_sign: int,
+    dst_sign: int,
+    sub_map: dict[int, frozenset[int]],
+    outside_anchors_fn: Callable[[SolveTreeNode, str], set[int]],
+    direct_ext_ports_fn: Callable[[SolveTreeNode], set[int]],
+    adj_all: dict[int, set[int]],
+    edges_between: dict[tuple[int, int], list[LayoutEdge]],
+) -> tuple[str, SolveTreeNode, SolveTreeNode] | None:
+    """Split a safe internal 1-cut bridge inside a descendant block to satisfy an AxisConstraint."""
+    for pure_only in (True, False):
+        for path, target, want_sign in ((p_src, constraint.src, src_sign), (p_dst, constraint.dst, dst_sign)):
+            if len(path) < 2:
+                continue
+            direct_ext_ports = direct_ext_ports_fn(path[1])
+            for nd in reversed(path[1:]):
+                if len(nd.rooms) < 2 or isinstance(nd.cut_contract, SplitPairCut):
+                    continue
+                if any(k in nd.metadata for k in _SKIP_SPLIT_METADATA_KEYS):
+                    continue
+
+                sub_rooms = sub_map[id(nd)]
+                ext_touched = {r for r in sub_rooms if any(nb not in sub_rooms for nb in adj_all[r])}
+                nd_ports = {int(p) for p in nd.metadata.get("boundary_ports", ())}
+                if isinstance(nd.cut_contract, BridgeCut):
+                    for ep in nd.cut_contract.bridge_edge:
+                        if ep in sub_rooms:
+                            nd_ports.add(int(ep))
+                pinned_to_u = ext_touched | (nd_ports & sub_rooms) | (outside_anchors_fn(lca, nd.node_id) & sub_rooms)
+
+                room_owner: dict[int, tuple[str, int]] = {r: ("r", r) for r in nd.rooms}
+                for ci, ch in enumerate(nd.children):
+                    for r in sub_map[id(ch)]:
+                        room_owner[r] = ("c", ci)
+
+                c_adj: dict[tuple[str, int], set[tuple[str, int]]] = collections.defaultdict(set)
+                internal_pairs: set[tuple[int, int]] = set()
+                for r in sub_rooms:
+                    ou = room_owner[r]
+                    for nb in adj_all[r]:
+                        if nb not in sub_rooms:
+                            continue
+                        ov = room_owner[nb]
+                        if ou != ov:
+                            c_adj[ou].add(ov)
+                            c_adj[ov].add(ou)
+                            if ou[0] == "r" and ov[0] == "r":
+                                internal_pairs.add((min(r, nb), max(r, nb)))
+
+                for ci, ch in enumerate(nd.children):
+                    ct = ch.cut_contract
+                    ports: set[int] = set()
+                    if isinstance(ct, SplitPairCut):
+                        ports.update(int(p) for p in ct.poles)
+                    else:
+                        anc = getattr(ct, "anchor_vnum", None)
+                        if anc is not None:
+                            ports.add(int(anc))
+                        be = getattr(ct, "bridge_edge", None)
+                        if be is not None:
+                            ports.update(int(p) for p in be)
+                    for raw_p in ch.metadata.get("boundary_ports", ()):
+                        ports.add(int(raw_p))
+                    child_key = ("c", ci)
+                    for p in ports:
+                        owner = room_owner.get(p)
+                        if owner is not None and owner != child_key:
+                            c_adj[child_key].add(owner)
+                            c_adj[owner].add(child_key)
+
+                target_node = room_owner.get(target)
+                if target_node is None:
+                    continue
+
+                best: tuple[tuple[int, int, int], SolveTreeNode, SolveTreeNode] | None = None
+                for a, b in sorted(internal_pairs):
+                    node_a, node_b = ("r", a), ("r", b)
+                    visited: set[tuple[str, int]] = {target_node}
+                    queue = collections.deque([target_node])
+                    while queue:
+                        cur = queue.popleft()
+                        for nxt in c_adj[cur]:
+                            if (cur == node_a and nxt == node_b) or (cur == node_b and nxt == node_a):
+                                continue
+                            if nxt not in visited:
+                                visited.add(nxt)
+                                queue.append(nxt)
+                    if (node_a in visited) == (node_b in visited):
+                        continue
+
+                    v_room = a if node_a in visited else b
+                    u_room = b if node_a in visited else a
+                    v_rooms = frozenset(n[1] for n in visited if n[0] == "r")
+                    v_children = tuple(nd.children[n[1]] for n in sorted(visited) if n[0] == "c")
+                    v_sub_rooms = set(v_rooms)
+                    for ch in v_children:
+                        v_sub_rooms.update(sub_map[id(ch)])
+                    if pinned_to_u & v_sub_rooms:
+                        continue
+                    if u_room not in lca.rooms and u_room in direct_ext_ports:
+                        continue
+
+                    eff_disps: set[tuple[int, int, int]] = set()
+                    eff_dirs: set[int] = set()
+                    weights: list[int] = []
+                    for e in edges_between.get((u_room, v_room), ()):
+                        try:
+                            eff_disps.add(get_edge_displacement(e))
+                        except ValueError:
+                            pass
+                        eff_dirs.add(int(e.direction))
+                        weights.append(e.weight)
+                    for e in edges_between.get((v_room, u_room), ()):
+                        try:
+                            eff_disps.add(invert_displacement(get_edge_displacement(e)))
+                        except ValueError:
+                            pass
+                        try:
+                            eff_dirs.add(int(Direction(e.direction).invert()))
+                        except (ValueError, KeyError):
+                            pass
+                        weights.append(e.weight)
+                    if len(eff_disps) != 1:
+                        continue
+
+                    disp = next(iter(eff_disps))
+                    if pure_only and sum(1 for val in disp if val != 0) != 1:
+                        continue
+                    val = disp[constraint.axis]
+                    if not ((val > 0) if want_sign > 0 else (val < 0)):
+                        continue
+
+                    cand_key = (len(v_sub_rooms), u_room, v_room)
+                    if best is not None and cand_key >= best[0]:
+                        continue
+
+                    edge_dir = (
+                        next(iter(eff_dirs))
+                        if len(eff_dirs) == 1
+                        else displacement_to_direction_hint(disp)
+                    )
+                    try:
+                        canonical = direction_to_displacement(edge_dir)
+                    except ValueError:
+                        canonical = None
+                    custom_disp = None if (canonical is not None and disp == canonical) else disp
+                    edge_weight = max(weights) if weights else 1
+                    contract = BridgeCut(
+                        bridge_edge=(u_room, v_room),
+                        direction=edge_dir,
+                        weight=edge_weight,
+                        anchor_vnum=u_room,
+                        displacement=custom_disp,
+                    )
+                    meta: dict[str, Any] = {
+                        "cut_type": CutType.BRIDGE,
+                        "anchor_vnum": u_room,
+                        "cut_contract": contract,
+                        "bridge_edge": (u_room, v_room),
+                        "direction": edge_dir,
+                        "weight": edge_weight,
+                    }
+                    if custom_disp is not None:
+                        meta["displacement"] = custom_disp
+                    u_rooms = frozenset(nd.rooms) - v_rooms
+                    v_child_ids = {id(ch) for ch in v_children}
+                    u_children = tuple(ch for ch in nd.children if id(ch) not in v_child_ids)
+                    reduced_nd = SolveTreeNode(
+                        node_id=nd.node_id,
+                        node_type=nd.node_type,
+                        rooms=u_rooms,
+                        children=u_children,
+                        metadata=dict(nd.metadata),
+                    )
+                    promoted_nd = SolveTreeNode(
+                        node_id=f"{nd.node_id}__bridge_{u_room}_{v_room}",
+                        node_type=TreeNodeType.BLOCK,
+                        rooms=v_rooms,
+                        children=v_children,
+                        metadata=meta,
+                    )
+                    best = (cand_key, reduced_nd, promoted_nd)
+
+                if best is not None:
+                    return nd.node_id, best[1], best[2]
+    return None
 
 
 def _promote_axis_constraint_bridges(
@@ -104,6 +306,9 @@ def _promote_axis_constraint_bridges(
             c.min_distance,
         ),
     )
+
+    adj_all: dict[int, set[int]] | None = None
+    edges_between: dict[tuple[int, int], list[LayoutEdge]] = collections.defaultdict(list)
 
     for c in ordered:
         if c.operator == "gt":
@@ -219,6 +424,58 @@ def _promote_axis_constraint_bridges(
                     break
 
             if candidate is None:
+                if tree.graph is None:
+                    continue
+                if adj_all is None:
+                    adj_all = collections.defaultdict(set)
+                    for e in tree.graph.edges:
+                        if e.cut or e.src == e.dst:
+                            continue
+                        adj_all[e.src].add(e.dst)
+                        adj_all[e.dst].add(e.src)
+                        edges_between[(e.src, e.dst)].append(e)
+                split_res = _find_internal_bridge_split(
+                    lca=lca,
+                    constraint=c,
+                    p_src=p_src,
+                    p_dst=p_dst,
+                    src_sign=src_sign,
+                    dst_sign=dst_sign,
+                    sub_map=sub_map,
+                    outside_anchors_fn=_outside_bridge_endpoints,
+                    direct_ext_ports_fn=_direct_child_external_ports,
+                    adj_all=adj_all,
+                    edges_between=edges_between,
+                )
+                if split_res is None:
+                    continue
+                split_id, reduced_nd, promoted_nd = split_res
+                lca_id = lca.node_id
+
+                def _rewrite_split(node: SolveTreeNode) -> SolveTreeNode:
+                    if node.node_id == split_id:
+                        return reduced_nd
+                    changed = False
+                    new_children: list[SolveTreeNode] = []
+                    for ch in node.children:
+                        rw_ch = _rewrite_split(ch)
+                        if rw_ch is not ch:
+                            changed = True
+                        new_children.append(rw_ch)
+                    if node.node_id == lca_id:
+                        new_children.append(promoted_nd)
+                        changed = True
+                    if not changed:
+                        return node
+                    return SolveTreeNode(
+                        node_id=node.node_id,
+                        node_type=node.node_type,
+                        rooms=node.rooms,
+                        children=tuple(new_children),
+                        metadata=dict(node.metadata),
+                    )
+
+                cur_root = _rewrite_split(cur_root)
                 continue
 
             target_id = candidate.node_id
