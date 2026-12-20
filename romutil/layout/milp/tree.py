@@ -16,6 +16,7 @@ from romutil.layout.ir import (
     NodeSolution,
     SolveTree,
     SolveTreeNode,
+    SplitPairCut,
     TreeNodeType,
     TreeSolution,
     bridge_cut_displacement,
@@ -849,6 +850,87 @@ def _try_resolve_severed_bridge_ray_blockage(
     )
 
 
+def _try_resolve_split_pair_ray_blockage(
+    node: SolveTreeNode,
+    node_sol: NodeSolution,
+    child_solutions_map: Mapping[str, NodeSolution],
+    graph: LayoutGraph,
+    options: LayoutOptions | None,
+    solver_name: str = "cbc",
+) -> NodeSolution | None:
+    """Re-solve a SplitPairCut cluster with open outward-ray clearance on blocked ports."""
+    if not isinstance(node.cut_contract, SplitPairCut):
+        return None
+
+    subtree_rooms = _collect_subtree_rooms(node)
+    boundary_ports = frozenset(get_child_boundary_ports(node))
+    candidate_ports = set(node.rooms) | set(boundary_ports)
+    if not candidate_ports:
+        return None
+
+    _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
+    blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = []
+    for port in sorted(candidate_ports):
+        origin = get_child_coordinate(node_sol, port)
+        if origin is None:
+            continue
+        outward_dirs = [
+            (d, nbrs)
+            for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+            if (nbrs := _collect_outward_neighbors_in_direction(port, d, subtree_rooms, graph))
+        ]
+        if not outward_dirs:
+            continue
+
+        sub_boxes: tuple[BoundingBox3D, ...] | None = None
+        p_lo, p_hi = room_extents.get(port, (0, 0))
+        for d, outward_nbrs in outward_dirs:
+            max_nbr_lo = max(room_extents.get(nbr, (0, 0))[0] for nbr in outward_nbrs)
+            max_nbr_hi = max(room_extents.get(nbr, (0, 0))[1] for nbr in outward_nbrs)
+            eff_ext = (max(p_lo, max_nbr_lo), max(p_hi, max_nbr_hi))
+            blocked = _is_ray_blocked_by_solution(
+                node=node,
+                node_sol=node_sol,
+                anchor=port,
+                origin=origin,
+                ray_ext=eff_ext,
+                direction=d,
+                graph=graph,
+                room_extents=room_extents,
+            )
+            if not blocked:
+                if sub_boxes is None:
+                    sub_boxes = derive_child_sub_boxes(
+                        node,
+                        node_sol,
+                        boundary_ports=boundary_ports | {port},
+                        room_extents=room_extents,
+                    )
+                blocked = any(
+                    _ray_hits_box_with_extent(
+                        origin,
+                        eff_ext,
+                        d,
+                        (sb.min_x, sb.max_x, sb.min_y, sb.max_y, sb.min_z, sb.max_z),
+                    )
+                    for sb in sub_boxes
+                )
+            if blocked:
+                blocked_port_rays.append((port, d, eff_ext))
+
+    if not blocked_port_rays:
+        return None
+
+    return _solve_with_open_ray_constraints(
+        node=node,
+        child_solutions_map=child_solutions_map,
+        blocked_port_rays=blocked_port_rays,
+        graph=graph,
+        options=options,
+        solver_name=solver_name,
+    )
+
+
 def _try_split_ray_blocked_child(
     child: SolveTreeNode,
     child_sol: NodeSolution,
@@ -1668,6 +1750,55 @@ class HierarchicalTreeSolver(TreeSolver):
             has_split_candidate = any(is_split_pair_origin(c) for c in effective_children)
             reactive_unpacked_ids: dict[str, set[str]] = collections.defaultdict(set)
             unpacked_art_children: list[SolveTreeNode] = []
+            ray_resolved_cids: set[str] = set()
+            ray_updated_cids: set[str] = set()
+
+            def _try_resolve_blocked_split_pair_children(
+                cur_children: Sequence[SolveTreeNode],
+                cur_child_sols: dict[str, NodeSolution],
+            ) -> bool:
+                resolved_any = False
+                for c in sorted(
+                    cur_children,
+                    key=lambda ch: (len(ch.rooms) + len(ch.children), ch.node_id),
+                ):
+                    cid = c.node_id
+                    if cid in ray_resolved_cids or cid not in cur_child_sols:
+                        continue
+                    if not isinstance(c.cut_contract, SplitPairCut):
+                        continue
+                    if not all(gc.node_id in solutions for gc in c.children):
+                        continue
+                    ray_resolved_cids.add(cid)
+                    gc_sols = {gc.node_id: solutions[gc.node_id] for gc in c.children}
+                    resolved = _try_resolve_split_pair_ray_blockage(
+                        node=c,
+                        node_sol=cur_child_sols[cid],
+                        child_solutions_map=gc_sols,
+                        graph=g,
+                        options=options,
+                        solver_name=self.solver_name,
+                    )
+                    if resolved is not None:
+                        cur_child_sols[cid] = resolved
+                        ray_updated_cids.add(cid)
+                        resolved_any = True
+                return resolved_any
+
+            def _commit_ray_updated_children(
+                unpacked_ids: set[str] | frozenset[str] = frozenset(),
+            ) -> None:
+                if not cache_solution or not ray_updated_cids:
+                    return
+                active_ids = {c.node_id for c in effective_children}
+                for cid in ray_updated_cids:
+                    if (
+                        cid in active_ids
+                        and cid in effective_child_solutions
+                        and cid not in split_map
+                        and cid not in unpacked_ids
+                    ):
+                        solutions[cid] = effective_child_solutions[cid]
 
             def _try_unpack_blocked_articulation_children(
                 cur_children: Sequence[SolveTreeNode],
@@ -1803,27 +1934,61 @@ class HierarchicalTreeSolver(TreeSolver):
                         solver_name=self.solver_name,
                     )
                 except (LayoutInfeasibleError, UnresolvableCollisionError):
-                    unpack_res = _try_unpack_blocked_articulation_children(
+                    if _try_resolve_blocked_split_pair_children(
                         effective_children, effective_child_solutions
-                    )
-                    if unpack_res is None:
-                        raise
-                    (
-                        target_node,
-                        cluster_sol,
-                        active_children,
-                        active_child_sols,
-                        unpacked_art_children,
-                    ) = unpack_res
-                    effective_children[:] = active_children
-                    effective_child_solutions.clear()
-                    effective_child_solutions.update(active_child_sols)
-                    target_sols = effective_child_solutions
-                    for art_c in unpacked_art_children:
-                        split_map.pop(art_c.node_id, None)
-                        reactive_unpacked_ids.pop(art_c.node_id, None)
+                    ):
+                        target_sols = effective_child_solutions
+                        try:
+                            cluster_sol = solve_cluster(
+                                node=target_node,
+                                child_solutions=target_sols,
+                                graph=g,
+                                options=options,
+                                solver_name=self.solver_name,
+                            )
+                        except (LayoutInfeasibleError, UnresolvableCollisionError):
+                            unpack_res = _try_unpack_blocked_articulation_children(
+                                effective_children, effective_child_solutions
+                            )
+                            if unpack_res is None:
+                                raise
+                            (
+                                target_node,
+                                cluster_sol,
+                                active_children,
+                                active_child_sols,
+                                unpacked_art_children,
+                            ) = unpack_res
+                            effective_children[:] = active_children
+                            effective_child_solutions.clear()
+                            effective_child_solutions.update(active_child_sols)
+                            target_sols = effective_child_solutions
+                            for art_c in unpacked_art_children:
+                                split_map.pop(art_c.node_id, None)
+                                reactive_unpacked_ids.pop(art_c.node_id, None)
+                    else:
+                        unpack_res = _try_unpack_blocked_articulation_children(
+                            effective_children, effective_child_solutions
+                        )
+                        if unpack_res is None:
+                            raise
+                        (
+                            target_node,
+                            cluster_sol,
+                            active_children,
+                            active_child_sols,
+                            unpacked_art_children,
+                        ) = unpack_res
+                        effective_children[:] = active_children
+                        effective_child_solutions.clear()
+                        effective_child_solutions.update(active_child_sols)
+                        target_sols = effective_child_solutions
+                        for art_c in unpacked_art_children:
+                            split_map.pop(art_c.node_id, None)
+                            reactive_unpacked_ids.pop(art_c.node_id, None)
                 cluster_sol = _maybe_resolve_rays(target_node, cluster_sol, target_sols)
                 if not split_map and not unpacked_art_children:
+                    _commit_ray_updated_children()
                     if cache_solution:
                         solutions[node.node_id] = cluster_sol
                     return cluster_sol
@@ -2057,6 +2222,13 @@ class HierarchicalTreeSolver(TreeSolver):
                                 for cid, s_rooms, t_rooms, u_dir in candidates
                             ):
                                 continue
+                        if (
+                            round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
+                            and _try_resolve_blocked_split_pair_children(
+                                effective_children, effective_child_solutions
+                            )
+                        ):
+                            continue
                         if best_valid_state is not None:
                             cluster_sol_opt = _restore_best_valid_state()
                             break
@@ -2114,6 +2286,13 @@ class HierarchicalTreeSolver(TreeSolver):
                                     break
                             if split_ok:
                                 continue
+                        if (
+                            round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
+                            and _try_resolve_blocked_split_pair_children(
+                                effective_children, effective_child_solutions
+                            )
+                        ):
+                            continue
                         if best_valid_state is not None:
                             cluster_sol_opt = _restore_best_valid_state()
                             break
@@ -2236,6 +2415,7 @@ class HierarchicalTreeSolver(TreeSolver):
                     split_map[orig_cid] = (orig_child_by_id[orig_cid], r_pieces)
 
                 if not split_map and not unpacked_art_children:
+                    _commit_ray_updated_children(unpacked_art_ids)
                     if cache_solution:
                         solutions[node.node_id] = cluster_sol
                     return cluster_sol
@@ -2294,6 +2474,7 @@ class HierarchicalTreeSolver(TreeSolver):
                 )
             else:
                 resynthesized_parent = replace(cluster_sol, metadata=updated_meta)
+            _commit_ray_updated_children({art_c.node_id for art_c in unpacked_art_children})
             if cache_solution:
                 solutions[node.node_id] = resynthesized_parent
             return resynthesized_parent

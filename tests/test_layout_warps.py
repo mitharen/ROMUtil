@@ -1546,3 +1546,103 @@ class TestLongCycleTeleportPortalAndBccSevering:
         }
         hubs = _find_divergent_one_way_hubs(umap, {1: 0, 10: 1, 20: 0})
         assert hubs == frozenset({1})
+
+
+class TestMultiAxisLongGirthPortalSevering:
+    """Tests for multi-axis moderate-imbalance long-girth one-way portal severing."""
+
+    @staticmethod
+    def _build_cycle_with_one_way_shortcut(
+        step_sequence: list[Direction],
+        shortcut_dir: Direction,
+    ) -> tuple[LayoutGraph, int, int]:
+        """Build a bidirectional Euclidean backbone plus one-way shortcut and hub spurs."""
+        n_nodes = len(step_sequence) + 1
+        rooms = {v: _make_room(v) for v in range(1, n_nodes + 1)}
+        # Degree-1 spurs prevent shortcut endpoints from looking like collinear deg-2 rungs.
+        rooms[900] = _make_room(900)
+        rooms[901] = _make_room(901)
+        inv = {
+            Direction.north: Direction.south,
+            Direction.south: Direction.north,
+            Direction.east: Direction.west,
+            Direction.west: Direction.east,
+            Direction.up: Direction.down,
+            Direction.down: Direction.up,
+        }
+        edges: list[LayoutEdge] = []
+        for idx, d in enumerate(step_sequence, start=1):
+            edges.append(LayoutEdge(idx, idx + 1, int(d)))
+            edges.append(LayoutEdge(idx + 1, idx, int(inv[d])))
+        # Spurs orthogonal to shortcut
+        edges.extend(
+            [
+                LayoutEdge(1, 900, int(Direction.north)),
+                LayoutEdge(900, 1, int(Direction.south)),
+                LayoutEdge(n_nodes, 901, int(Direction.north)),
+                LayoutEdge(901, n_nodes, int(Direction.south)),
+                LayoutEdge(1, n_nodes, int(shortcut_dir)),
+            ]
+        )
+        return LayoutGraph(rooms=rooms, edges=tuple(edges)), 1, n_nodes
+
+    def test_severs_girth_ge_20_with_two_moderate_axes(self) -> None:
+        # Backbone 1->23: X (+7, -2), Y (+7, -2), Z (+2, -2); shortcut 1->23 is up (+1 Z).
+        # Full cycle X:(7,2) diff=5 ratio=3.5, Y:(7,2) diff=5 ratio=3.5, Z:(3,2) diff=1.
+        steps = (
+            [Direction.east] * 7
+            + [Direction.west] * 2
+            + [Direction.north] * 7
+            + [Direction.south] * 2
+            + [Direction.up] * 2
+            + [Direction.down] * 2
+        )
+        assert len(steps) == 22
+        lg, src, dst = self._build_cycle_with_one_way_shortcut(steps, Direction.up)
+        res = WarpSeverer().simplify(lg, LayoutOptions())
+        assert (src, dst) in {(e.src, e.dst) for e in res.severed_chords}
+
+    def test_preserves_short_girth_below_20(self) -> None:
+        # Backbone len = 18 < 20; X:(6,2) diff=4 ratio=3.0, Y:(6,2) diff=4 ratio=3.0.
+        steps = (
+            [Direction.east] * 6
+            + [Direction.west] * 2
+            + [Direction.north] * 6
+            + [Direction.south] * 2
+            + [Direction.up] * 1
+            + [Direction.down] * 1
+        )
+        assert len(steps) == 18
+        lg, src, dst = self._build_cycle_with_one_way_shortcut(steps, Direction.up)
+        res = WarpSeverer().simplify(lg, LayoutOptions())
+        assert (src, dst) not in {(e.src, e.dst) for e in res.severed_chords}
+
+    def test_preserves_single_moderate_axis_even_with_long_girth(self) -> None:
+        # Only X is moderate (7,2); Y is (6,4) ratio=1.5; Z is (3,2).
+        steps = (
+            [Direction.east] * 7
+            + [Direction.west] * 2
+            + [Direction.north] * 6
+            + [Direction.south] * 4
+            + [Direction.up] * 2
+            + [Direction.down] * 2
+        )
+        assert len(steps) == 23
+        lg, src, dst = self._build_cycle_with_one_way_shortcut(steps, Direction.up)
+        res = WarpSeverer().simplify(lg, LayoutOptions())
+        assert (src, dst) not in {(e.src, e.dst) for e in res.severed_chords}
+
+    def test_preserves_moderate_axes_when_diff_below_4(self) -> None:
+        # X:(5,2) and Y:(5,2) have ratio=2.5 but diff=3 < 4.
+        steps = (
+            [Direction.east] * 5
+            + [Direction.west] * 2
+            + [Direction.north] * 5
+            + [Direction.south] * 2
+            + [Direction.up] * 3
+            + [Direction.down] * 3
+        )
+        assert len(steps) == 20
+        lg, src, dst = self._build_cycle_with_one_way_shortcut(steps, Direction.up)
+        res = WarpSeverer().simplify(lg, LayoutOptions())
+        assert (src, dst) not in {(e.src, e.dst) for e in res.severed_chords}

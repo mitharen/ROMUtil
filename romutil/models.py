@@ -176,6 +176,35 @@ def get_terrain_label(terrain: TerrainType | str, sector: int | None = None) -> 
     return TERRAIN_LABELS.get(t_enum, "Unknown")
 
 
+SURFACE_TERRAINS: frozenset[TerrainType] = frozenset(
+    {
+        TerrainType.CITY,
+        TerrainType.FIELD,
+        TerrainType.FOREST,
+        TerrainType.HILLS,
+        TerrainType.MOUNTAIN,
+        TerrainType.WATER_SWIM,
+        TerrainType.WATER_NOSWIM,
+        TerrainType.DESERT,
+        TerrainType.SWAMP,
+        TerrainType.ICE,
+    }
+)
+
+
+def is_surface_terrain(terrain: TerrainType | str | None) -> bool:
+    """Return True if terrain represents open ground-surface topology."""
+    if terrain is None:
+        return False
+    if isinstance(terrain, TerrainType):
+        return terrain in SURFACE_TERRAINS
+    try:
+        t_enum = TerrainType(str(terrain).strip().lower())
+    except ValueError:
+        return False
+    return t_enum in SURFACE_TERRAINS
+
+
 _INDOOR_TERRAINS: tuple[TerrainType, ...] = (
     TerrainType.INSIDE,
     TerrainType.UNDERGROUND,
@@ -767,7 +796,9 @@ __all__ = [
     "AreaHeader",
     "DEFAULT_TERRAIN_SCALES",
     "ROOM_INDOORS_FLAG",
+    "SURFACE_TERRAINS",
     "has_indoors_flag",
+    "is_surface_terrain",
     "normalize_room_terrain",
     "DIALECT_SECTOR_TABLES",
     "Direction",

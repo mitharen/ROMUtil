@@ -556,3 +556,65 @@ class TestTerrainScalesAndFootprints:
         assert unit_112 == 2
         assert scales_112 == {1: 1, 2: 1, 3: 2}
         assert extents_112 == {1: (1, 0), 2: (1, 0), 3: (2, 1)}
+
+
+class TestSurfaceTerrainTaxonomy:
+    """Tests for SURFACE_TERRAINS, is_surface_terrain, and surface_separation option."""
+
+    def test_surface_terrains_partition_all_enum_members(self):
+        from romutil.models import SURFACE_TERRAINS, TerrainType, is_surface_terrain
+
+        expected_surface = {
+            TerrainType.CITY,
+            TerrainType.FIELD,
+            TerrainType.FOREST,
+            TerrainType.HILLS,
+            TerrainType.MOUNTAIN,
+            TerrainType.WATER_SWIM,
+            TerrainType.WATER_NOSWIM,
+            TerrainType.DESERT,
+            TerrainType.SWAMP,
+            TerrainType.ICE,
+        }
+        assert SURFACE_TERRAINS == expected_surface
+        for terrain in TerrainType:
+            assert is_surface_terrain(terrain) is (terrain in expected_surface)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("city", True),
+            ("  FIELD  ", True),
+            ("Water_NoSwim", True),
+            ("inside", False),
+            ("underground", False),
+            ("air", False),
+            ("lava", False),
+            ("unknown_terrain", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_is_surface_terrain_strings_and_none(self, value, expected):
+        from romutil.models import is_surface_terrain
+
+        assert is_surface_terrain(value) is expected
+
+    def test_room_indoors_flag_normalizes_to_non_surface(self):
+        from romutil.models import (
+            ROOM_INDOORS_FLAG,
+            TerrainType,
+            is_surface_terrain,
+            normalize_room_terrain,
+        )
+
+        # Sector 1 (CITY) with ROOM_INDOORS flag normalizes to INSIDE (non-surface)
+        normalized = normalize_room_terrain(sector=1, room_flags=ROOM_INDOORS_FLAG)
+        assert normalized == TerrainType.INSIDE
+        assert is_surface_terrain(normalized) is False
+
+    def test_layout_options_surface_separation_default_and_override(self):
+        from romutil.types import LayoutOptions
+
+        assert LayoutOptions().surface_separation is True
+        assert LayoutOptions(surface_separation=False).surface_separation is False

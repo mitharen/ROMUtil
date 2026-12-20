@@ -804,3 +804,141 @@ class TestTransverseSlackCorridorBoxes:
 
         solved = solve_and_extract(form2, "cbc", LayoutOptions(timeout_seconds=10))
         assert [v for v in detect_cluster_collisions(form2, solved) if v.category == "corridor_room"] == []
+
+
+class TestSurfaceCutGrower:
+    """Tests for 2D ground-surface cut growth and zero-shear DAG gating."""
+
+    def test_mink_surface_child_child_and_zero_shear_gating(self) -> None:
+        c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10, 11}))
+        c2 = SolveTreeNode(node_id="c2", node_type="leaf", rooms=frozenset({20, 21}))
+        parent = SolveTreeNode(
+            node_id="root", node_type="container", rooms=frozenset({1}), children=(c1, c2)
+        )
+        # Concave L-shapes projected onto z=0
+        s1 = NodeSolution(
+            node_id="c1",
+            local_coordinates={10: Coord3D(0, 0, 0), 11: Coord3D(1, 0, 0)},
+            sub_boxes=(BoundingBox3D(0, 1, 0, 0, 0, 0),),
+        )
+        s2 = NodeSolution(
+            node_id="c2",
+            local_coordinates={20: Coord3D(0, 0, 0), 21: Coord3D(0, 1, 0)},
+            sub_boxes=(BoundingBox3D(0, 0, 0, 1, 0, 0),),
+        )
+        inv = inventory_cluster(
+            parent,
+            {"c1": s1, "c2": s2},
+            _make_graph([1, 10, 11, 20, 21], []),
+            options=LayoutOptions(surface_separation=False),
+        )
+        inv = dataclasses.replace(
+            inv,
+            surface_rooms=frozenset({1, 10, 11, 20, 21}),
+            child_surface_boxes={
+                "c1": (BoundingBox3D(0, 1, 0, 0, 0, 0),),
+                "c2": (BoundingBox3D(0, 0, 0, 1, 0, 0),),
+            },
+        )
+        form = ClusterFormulation(inventory=inv)
+        grower = ExactCollisionCutGrower(
+            inv, form.clearance_builder.spatial_dag, zero_shear_dag=form.clearance_builder.zero_shear_dag
+        )
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0)},
+            raw_child_offsets={"c1": (0, 0, 0), "c2": (0, 0, -1)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        cut = grower.try_grow_cut("surface_child_child", ("c1", 0), ("c2", 0), ext)
+        assert cut is not None
+        assert cut.kind == "mink_surface_child_child"
+        assert cut.obstacle_box.min_z == 0 and cut.obstacle_box.max_z == 0
+        assert set(cut.valid_dirs).issubset({"r", "l", "a", "b"})
+        assert "u" not in cut.valid_dirs and "d" not in cut.valid_dirs
+
+        # Zero-shear vertical bridge edge between c1 and c2 gates cut to None
+        inv_locked = dataclasses.replace(
+            inv,
+            active_edges=(
+                ActiveEdge(
+                    edge_id="vert_c1_c2",
+                    src=("c1", 10),
+                    dst=("c2", 20),
+                    direction=(0, 0, -1),
+                    min_length=1,
+                    associated_rooms=frozenset({10, 20}),
+                    associated_children=frozenset({"c1", "c2"}),
+                    allow_transverse_slack=True,
+                ),
+            ),
+        )
+        form_locked = ClusterFormulation(inventory=inv_locked)
+        grower_locked = ExactCollisionCutGrower(
+            inv_locked,
+            form_locked.clearance_builder.spatial_dag,
+            zero_shear_dag=form_locked.clearance_builder.zero_shear_dag,
+        )
+        assert grower_locked.try_grow_cut("surface_child_child", ("c1", 0), ("c2", 0), ext) is None
+
+    def test_grown_surface_room_child_and_corridor_child(self) -> None:
+        c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10, 11}))
+        parent = SolveTreeNode(
+            node_id="root", node_type="container", rooms=frozenset({1, 2, 3}), children=(c1,)
+        )
+        s1 = NodeSolution(
+            node_id="c1",
+            local_coordinates={10: Coord3D(0, 0, 0), 11: Coord3D(2, 0, 0)},
+            sub_boxes=(BoundingBox3D(0, 2, 0, 0, 0, 0),),
+        )
+        inv = inventory_cluster(
+            parent,
+            {"c1": s1},
+            _make_graph([1, 2, 3, 10, 11], []),
+            options=LayoutOptions(surface_separation=False),
+        )
+        ae_corr = ActiveEdge(
+            edge_id="corr_2_3",
+            src=2,
+            dst=3,
+            direction=(1, 0, 0),
+            min_length=4,
+            associated_rooms=frozenset({2, 3}),
+            associated_children=frozenset(),
+            is_compacted=True,
+            is_surface_corridor=True,
+        )
+        inv = dataclasses.replace(
+            inv,
+            active_edges=(ae_corr,),
+            surface_rooms=frozenset({1, 2, 3, 10, 11}),
+            child_surface_boxes={"c1": (BoundingBox3D(0, 2, 0, 0, 0, 0),)},
+        )
+        form = ClusterFormulation(inventory=inv)
+        grower = ExactCollisionCutGrower(
+            inv, form.clearance_builder.spatial_dag, zero_shear_dag=form.clearance_builder.zero_shear_dag
+        )
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (1, 0, 1), 2: (-1, 0, 2), 3: (3, 0, 2)},
+            raw_child_offsets={"c1": (0, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        rc_cut = grower.try_grow_cut("surface_room_child", 1, ("c1", 0), ext)
+        assert rc_cut is not None
+        assert rc_cut.kind == "grown_surface_room_child"
+        assert rc_cut.obstacle_box == BoundingBox3D(0, 2, 0, 0, 0, 0)
+        assert set(rc_cut.valid_dirs).issubset({"r", "l", "a", "b"})
+
+        cc_cut = grower.try_grow_cut("surface_corridor_child", 0, ("c1", 0), ext)
+        assert cc_cut is not None
+        assert cc_cut.kind == "grown_surface_corridor_child"
+        assert cc_cut.obstacle_box == BoundingBox3D(0, 2, 0, 0, 0, 0)
+        assert set(cc_cut.valid_dirs).issubset({"r", "l", "a", "b"})
+
+        # Non-surface corridor returns None
+        inv_ns = dataclasses.replace(
+            inv, active_edges=(dataclasses.replace(ae_corr, is_surface_corridor=False),)
+        )
+        grower_ns = ExactCollisionCutGrower(
+            inv_ns, form.clearance_builder.spatial_dag, zero_shear_dag=form.clearance_builder.zero_shear_dag
+        )
+        assert grower_ns.try_grow_cut("surface_corridor_child", 0, ("c1", 0), ext) is None

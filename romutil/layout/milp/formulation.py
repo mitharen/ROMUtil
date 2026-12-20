@@ -495,6 +495,27 @@ class ClusterFormulation:
             self.model.cz[cid] + sb.max_z,
         )
 
+    def get_child_surface_box(self, key: tuple[str, int] | Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """Return 2D-projected surface keep-out box on canonical z=0 for a child surface sub-box."""
+        if isinstance(key, tuple):
+            cid, k = key
+        else:
+            cid, k = key.child_id, key.box_index
+        raw_sb = self.inventory.child_surface_boxes[cid][k]
+        sb = (
+            raw_sb
+            if isinstance(raw_sb, BoundingBox3D)
+            else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
+        )
+        return (
+            self.model.cx[cid] + sb.min_x,
+            self.model.cx[cid] + sb.max_x,
+            self.model.cy[cid] + sb.min_y,
+            self.model.cy[cid] + sb.max_y,
+            0,
+            0,
+        )
+
     def _get_corridor_box(
         self,
         ae: ActiveEdge,

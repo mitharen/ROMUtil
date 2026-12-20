@@ -470,9 +470,12 @@ class ExactCollisionCutGrower:
         self,
         inventory: ClusterInventory,
         spatial_dag: ClusterPositionalDAG,
+        *,
+        zero_shear_dag: ClusterPositionalDAG | None = None,
     ) -> None:
         self.inventory = inventory
         self.spatial_dag = spatial_dag
+        self.zero_shear_dag = zero_shear_dag if zero_shear_dag is not None else spatial_dag
         self._child_cells: dict[str, set[tuple[int, int, int]]] = {}
         self._child_cells_by_z: dict[str, dict[int, set[tuple[int, int]]]] = {}
         for cid, sbs in inventory.child_sub_boxes.items():
@@ -482,6 +485,19 @@ class ExactCollisionCutGrower:
             for x, y, z in cells:
                 by_z[z].add((x, y))
             self._child_cells_by_z[cid] = by_z
+
+        self._child_surface_cells_2d: dict[str, set[tuple[int, int]]] = {}
+        raw_surface_boxes = getattr(inventory, "child_surface_boxes", {})
+        if isinstance(raw_surface_boxes, Mapping):
+            for cid, sbs in raw_surface_boxes.items():
+                cells_2d: set[tuple[int, int]] = set()
+                for raw_sb in sbs:
+                    box = _as_bbox3d(raw_sb)
+                    for x in range(box.min_x, box.max_x + 1):
+                        for y in range(box.min_y, box.max_y + 1):
+                            cells_2d.add((x, y))
+                if cells_2d:
+                    self._child_surface_cells_2d[cid] = cells_2d
 
         self._planar_comp_sizes = compute_planar_component_sizes(inventory)
         self._hole_filled_cache: dict[tuple[str, int, int], set[tuple[int, int]]] = {}
@@ -550,6 +566,12 @@ class ExactCollisionCutGrower:
             return self._grow_corridor_child_cut(item_a, item_b, extraction)
         if category == "room_child":
             return self._grow_room_child_cut(item_a, item_b, extraction)
+        if category == "surface_child_child":
+            return self._grow_surface_child_child_cut(item_a, item_b, extraction)
+        if category == "surface_room_child":
+            return self._grow_surface_room_child_cut(item_a, item_b, extraction)
+        if category == "surface_corridor_child":
+            return self._grow_surface_corridor_child_cut(item_a, item_b, extraction)
         return None
 
     def _grow_child_child_cut(
@@ -841,6 +863,235 @@ class ExactCollisionCutGrower:
             target_child_id=cid,
             obstacle_box=box,
             valid_dirs=tuple(valid_dirs),
+        )
+
+    def _grow_surface_child_child_cut(
+        self,
+        item_a: Any,
+        item_b: Any,
+        extraction: SolvedClusterExtraction,
+    ) -> GrownClearanceCut | None:
+        ref_a = _unwrap_child_ref(item_a)
+        ref_b = _unwrap_child_ref(item_b)
+        if ref_a is None or ref_b is None:
+            return None
+        c1, c2 = ref_a[0], ref_b[0]
+        if c1 == c2:
+            return None
+        if c1 > c2:
+            c1, c2 = c2, c1
+
+        o1_2d = self._child_surface_cells_2d.get(c1)
+        o2_2d = self._child_surface_cells_2d.get(c2)
+        if (
+            not o1_2d
+            or not o2_2d
+            or c1 not in extraction.raw_child_offsets
+            or c2 not in extraction.raw_child_offsets
+        ):
+            return None
+
+        p1 = extraction.raw_child_offsets[c1]
+        p2 = extraction.raw_child_offsets[c2]
+        dx_cur, dy_cur = p1[0] - p2[0], p1[1] - p2[1]
+
+        mink_2d = _minkowski_diff_2d(o2_2d, o1_2d)
+        if mink_2d is None or (dx_cur, dy_cur) not in mink_2d:
+            return None
+        rx0, rx1, ry0, ry1 = max_rect_2d_containing(mink_2d, dx_cur, dy_cur)
+        box = BoundingBox3D(rx0, rx1, ry0, ry1, 0, 0)
+
+        zero_dirs = filter_box_directions(
+            self.zero_shear_dag,
+            _point_node_bounds(c1),
+            _child_offset_bounds(c2, box),
+            _PLANAR_DIRS,
+        )
+        if not zero_dirs:
+            return None
+
+        return GrownClearanceCut(
+            kind="mink_surface_child_child",
+            norm_key=("mink_surface_child_child", c1, c2, box),
+            entity_a=c1,
+            target_child_id=c2,
+            obstacle_box=box,
+            valid_dirs=tuple(zero_dirs),
+        )
+
+    def _grow_surface_room_child_cut(
+        self,
+        item_a: Any,
+        item_b: Any,
+        extraction: SolvedClusterExtraction,
+    ) -> GrownClearanceCut | None:
+        u = _unwrap_room_vnum(item_a)
+        child_ref = _unwrap_child_ref(item_b)
+        if u is None or child_ref is None:
+            return None
+        cid = child_ref[0]
+        if (
+            cid in self._incident_room_children.get(u, set())
+            or cid not in extraction.raw_child_offsets
+            or (u not in extraction.raw_parent_coords and u not in extraction.raw_port_coords)
+        ):
+            return None
+
+        oc_2d = self._child_surface_cells_2d.get(cid)
+        if not oc_2d:
+            return None
+
+        u_coord = (
+            extraction.raw_parent_coords[u]
+            if u in extraction.raw_parent_coords
+            else extraction.raw_port_coords.get(u)
+        )
+        if u_coord is None:
+            return None
+        ux, uy, _uz = u_coord
+        cx, cy, _cz = extraction.raw_child_offsets[cid]
+        room_extents = getattr(self.inventory, "room_extents", {})
+        lo, hi = room_extents.get(u, (0, 0)) if isinstance(room_extents, Mapping) else (0, 0)
+
+        sx, sy = ux - cx, uy - cy
+        if (sx, sy) not in oc_2d:
+            found_seed: tuple[int, int] | None = None
+            for tx in range(ux - lo - cx, ux + hi - cx + 1):
+                for ty in range(uy - lo - cy, uy + hi - cy + 1):
+                    if (tx, ty) in oc_2d:
+                        found_seed = (tx, ty)
+                        break
+                if found_seed is not None:
+                    break
+            if found_seed is None:
+                return None
+            sx, sy = found_seed
+
+        rx0, rx1, ry0, ry1 = max_rect_2d_containing(oc_2d, sx, sy)
+        box = BoundingBox3D(rx0, rx1, ry0, ry1, 0, 0)
+
+        zero_dirs = filter_box_directions(
+            self.zero_shear_dag,
+            _room_spatial_bounds(u, self.inventory),
+            _child_offset_bounds(cid, box),
+            _PLANAR_DIRS,
+        )
+        if not zero_dirs:
+            return None
+
+        return GrownClearanceCut(
+            kind="grown_surface_room_child",
+            norm_key=("grown_surface_room_child", u, cid, box),
+            entity_a=item_a,
+            target_child_id=cid,
+            obstacle_box=box,
+            valid_dirs=tuple(zero_dirs),
+        )
+
+    def _grow_surface_corridor_child_cut(
+        self,
+        item_a: Any,
+        item_b: Any,
+        extraction: SolvedClusterExtraction,
+    ) -> GrownClearanceCut | None:
+        child_ref = _unwrap_child_ref(item_b)
+        if child_ref is None:
+            return None
+        cid, box_idx = child_ref
+        if cid not in extraction.raw_child_offsets:
+            return None
+        surf_boxes = getattr(self.inventory, "child_surface_boxes", {})
+        sbs = surf_boxes.get(cid, ()) if isinstance(surf_boxes, Mapping) else ()
+        if box_idx < 0 or box_idx >= len(sbs):
+            return None
+        sb = _as_bbox3d(sbs[box_idx])
+
+        edge_idx: int | None = None
+        if isinstance(item_a, int):
+            edge_idx = item_a
+        elif hasattr(item_a, "edge_index"):
+            edge_idx = int(item_a.edge_index)
+        if edge_idx is None or edge_idx < 0 or edge_idx >= len(self.inventory.active_edges):
+            return None
+
+        ae: ActiveEdge = self.inventory.active_edges[edge_idx]
+        if not getattr(ae, "is_surface_corridor", False):
+            return None
+        if cid in self._incident_edge_children.get(edge_idx, set()):
+            return None
+        src_vnum = ae.src[1] if isinstance(ae.src, tuple) else ae.src
+        dst_vnum = ae.dst[1] if isinstance(ae.dst, tuple) else ae.dst
+        owned_or_ports = self._child_owned_and_port_rooms.get(cid, set())
+        if src_vnum in owned_or_ports or dst_vnum in owned_or_ports:
+            return None
+        if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+            return None
+
+        oc_2d = self._child_surface_cells_2d.get(cid)
+        if not oc_2d:
+            return None
+
+        try:
+            p1 = extract_entity_coord(ae.src, extraction, self.inventory)
+            p2 = extract_entity_coord(ae.dst, extraction, self.inventory)
+        except KeyError:
+            return None
+
+        cx, cy, _cz = extraction.raw_child_offsets[cid]
+        src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
+        dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
+        t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
+        dx, dy, _dz = ae.direction
+        if getattr(ae, "is_compacted", False) and (
+            (dx != 0 and p1[1] != p2[1]) or (dy != 0 and p1[0] != p2[0])
+        ):
+            return None
+        if dx != 0:
+            if dx > 0:
+                c_x0 = p1[0] + src_hi + 1 - cx
+                c_x1 = p2[0] - dst_lo - 1 - cx
+            else:
+                c_x0 = p2[0] + dst_hi + 1 - cx
+                c_x1 = p1[0] - src_lo - 1 - cx
+            c_y0 = p1[1] - t_lo - cy
+            c_y1 = p1[1] + t_hi - cy
+        else:
+            if dy > 0:
+                c_y0 = p1[1] + src_hi + 1 - cy
+                c_y1 = p2[1] - dst_lo - 1 - cy
+            else:
+                c_y0 = p2[1] + dst_hi + 1 - cy
+                c_y1 = p1[1] - src_lo - 1 - cy
+            c_x0 = p1[0] - t_lo - cx
+            c_x1 = p1[0] + t_hi - cx
+
+        ov_x0, ov_x1 = max(sb.min_x, c_x0), min(sb.max_x, c_x1)
+        ov_y0, ov_y1 = max(sb.min_y, c_y0), min(sb.max_y, c_y1)
+        if ov_x0 > ov_x1 or ov_y0 > ov_y1:
+            return None
+        sx, sy = ov_x0, ov_y0
+        if (sx, sy) not in oc_2d:
+            return None
+
+        rx0, rx1, ry0, ry1 = max_rect_2d_containing(oc_2d, sx, sy)
+        box = BoundingBox3D(rx0, rx1, ry0, ry1, 0, 0)
+
+        zero_dirs = filter_box_directions(
+            self.zero_shear_dag,
+            _get_corridor_bounds(ae, self.inventory, full=False),
+            _child_offset_bounds(cid, box),
+            _PLANAR_DIRS,
+        )
+        if not zero_dirs:
+            return None
+
+        return GrownClearanceCut(
+            kind="grown_surface_corridor_child",
+            norm_key=("grown_surface_corridor_child", ("edge", edge_idx), cid, box),
+            entity_a=item_a,
+            target_child_id=cid,
+            obstacle_box=box,
+            valid_dirs=tuple(zero_dirs),
         )
 
 

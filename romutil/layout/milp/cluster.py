@@ -15,6 +15,7 @@ import pyomo.environ as pyo
 from romutil.layout.ir import LayoutGraph, NodeSolution, SolveTreeNode, TreeNodeType
 from romutil.layout.milp.clearance import (
     ClearanceViolation,
+    SURFACE_VIOLATION_CATEGORIES,
     _normalize_violation_pair,
     detect_cluster_collisions,
 )
@@ -44,6 +45,7 @@ class ClusterSolvePhase(str, Enum):
     """Execution phases of the cutting-plane clearance state machine."""
 
     PHYSICAL_CLEARANCE = "physical_clearance"
+    SURFACE_CLEARANCE = "surface_clearance"
     CROSSING_CLEARANCE = "crossing_clearance"
     CONVERGENCE = "convergence"
     DONE = "done"
@@ -259,13 +261,26 @@ def _extract_objective_value(formulation: Any) -> float | None:
     return _extract_scalar_pyomo_value(model.obj)
 
 
+def _has_active_surface_cuts(cb: Any) -> bool:
+    """Return True if clearance builder currently holds any rollbackable surface cut batches."""
+    if cb is None:
+        return False
+    batches = getattr(cb, "_surface_cut_batches", None)
+    if isinstance(batches, (list, tuple)):
+        return bool(batches)
+    return False
+
+
 def _select_verified_incumbent(
     best_clean_extraction: SolvedClusterExtraction | None,
     best_physical_extraction: SolvedClusterExtraction | None,
+    best_surface_extraction: SolvedClusterExtraction | None = None,
 ) -> SolvedClusterExtraction | None:
-    """Return the highest-quality verified incumbent, preferring clean over physical-only."""
+    """Return the highest-quality verified incumbent (clean > surface-clean > physical-only)."""
     if best_clean_extraction is not None:
         return best_clean_extraction
+    if best_surface_extraction is not None:
+        return best_surface_extraction
     return best_physical_extraction
 
 
@@ -289,16 +304,36 @@ def _select_better_incumbent(
 def _detect_and_partition_violations(
     formulation: ClusterFormulation,
     extraction: SolvedClusterExtraction,
-) -> tuple[list[ClearanceViolation], list[ClearanceViolation], list[ClearanceViolation]]:
-    """Detect violations and partition them into physical, all crossings, and mandatory crossings."""
+) -> tuple[
+    list[ClearanceViolation],
+    list[ClearanceViolation],
+    list[ClearanceViolation],
+    list[ClearanceViolation],
+]:
+    """Detect violations and partition into physical, actionable surface, crossings, and mandatory crossings."""
     violations = detect_cluster_collisions(
         formulation=formulation,
         extraction=extraction,
     )
-    physical = [v for v in violations if v.category != "corridor_crossing"]
+    physical = [
+        v
+        for v in violations
+        if v.category != "corridor_crossing" and v.category not in SURFACE_VIOLATION_CATEGORIES
+    ]
+    raw_surface = [v for v in violations if v.category in SURFACE_VIOLATION_CATEGORIES]
+    cb = getattr(formulation, "clearance_builder", None)
+    if (
+        raw_surface
+        and cb is not None
+        and hasattr(cb, "filter_actionable_surface_violations")
+        and callable(cb.filter_actionable_surface_violations)
+    ):
+        surface = cb.filter_actionable_surface_violations(raw_surface)
+    else:
+        surface = raw_surface
     crossings = [v for v in violations if v.category == "corridor_crossing"]
     compacted = _compacted_crossings(crossings, formulation.inventory.active_edges)
-    return physical, crossings, compacted
+    return physical, surface, crossings, compacted
 
 
 def _build_cbc_solver_options(ratio_gap: float, threads: int) -> dict[str, Any]:
@@ -374,7 +409,7 @@ def _evaluate_polish_candidate(
     cand: SolvedClusterExtraction,
 ) -> tuple[float | None, bool, int]:
     """Detect violations, extract stretch value, and inject clearance cuts for a polish candidate."""
-    phys, _cross, comp = _detect_and_partition_violations(formulation, cand)
+    phys, _surf, _cross, comp = _detect_and_partition_violations(formulation, cand)
     st = _extract_scalar_pyomo_value(formulation.model._stretch_polish_obj)
     if phys or comp:
         cuts = formulation.clearance_builder.inject_clearance_cuts(
@@ -743,8 +778,15 @@ def solve_cluster_with_cutting_planes(
     extraction: SolvedClusterExtraction | None = None
     best_physical_extraction: SolvedClusterExtraction | None = None
     best_physical_obj: float | None = None
+    best_surface_extraction: SolvedClusterExtraction | None = None
+    best_surface_obj: float | None = None
     best_clean_extraction: SolvedClusterExtraction | None = None
     best_clean_obj: float | None = None
+    surface_batch_limit: int | None = None
+    surface_cuts_attempted = False
+    surface_rollbacks = 0
+    max_surface_rollbacks = 12
+    surface_cuts_exhausted = False
     unit_crossing_cuts_injected = False
     physical_converged = False
     intermediate_timeouts = 0
@@ -755,8 +797,37 @@ def solve_cluster_with_cutting_planes(
     if has_slack:
         formulation.lock_transverse_slack()
 
+    def _confirm_surface_batch() -> None:
+        cb = getattr(formulation, "clearance_builder", None)
+        confirm = getattr(cb, "confirm_pending_surface_batch", None)
+        if callable(confirm):
+            confirm()
+
+    def _rollback_surface_on_conflict() -> bool:
+        nonlocal surface_batch_limit, physical_converged, surface_rollbacks, surface_cuts_exhausted
+        cb = getattr(formulation, "clearance_builder", None)
+        if cb is None or not _has_active_surface_cuts(cb):
+            return False
+        last_batch = cb._surface_cut_batches[-1]
+        last_len = (
+            len(last_batch.surface_norm_keys)
+            if hasattr(last_batch, "surface_norm_keys")
+            else len(last_batch[1])
+        )
+        surface_rollbacks += 1
+        if last_len > 1:
+            cb.rollback_last_surface_batch(mark_skipped=False)
+            surface_batch_limit = 1
+        else:
+            cb.rollback_last_surface_batch(mark_skipped=True)
+        if surface_rollbacks >= max_surface_rollbacks:
+            surface_cuts_exhausted = True
+        physical_converged = False
+        return True
+
     def _escalate_transverse_slack(*, proven_infeasible: bool = False) -> bool:
         nonlocal slack_stage, stage1_shear_cap_active
+        nonlocal surface_cuts_attempted, surface_batch_limit, surface_rollbacks, surface_cuts_exhausted
         if not has_slack or slack_stage >= 3:
             return False
         if slack_stage == 0:
@@ -798,6 +869,10 @@ def solve_cluster_with_cutting_planes(
                 cb = getattr(formulation, "clearance_builder", None)
                 if cb is not None and hasattr(cb, "reset_for_z_slack_unlock"):
                     cb.reset_for_z_slack_unlock()
+                    surface_cuts_attempted = False
+                    surface_batch_limit = None
+                    surface_rollbacks = 0
+                    surface_cuts_exhausted = False
                 slack_stage = 3
                 return True
             slack_stage = 3
@@ -810,7 +885,7 @@ def solve_cluster_with_cutting_planes(
             remaining_budget = total_cluster_budget - elapsed
             if remaining_budget <= 0:
                 verified_incumbent = _select_verified_incumbent(
-                    best_clean_extraction, best_physical_extraction
+                    best_clean_extraction, best_physical_extraction, best_surface_extraction
                 )
                 if verified_incumbent is not None:
                     extraction = verified_incumbent
@@ -855,6 +930,7 @@ def solve_cluster_with_cutting_planes(
                 use_warmstart = False
 
             finish_with_incumbent = False
+            surface_rolled_back = False
             pass_escalated = False
             retry_solver_opts = solver_opts
             while True:
@@ -875,9 +951,17 @@ def solve_cluster_with_cutting_planes(
                     break
                 except LayoutInfeasibleError as exc:
                     verified_incumbent = _select_verified_incumbent(
-                        best_clean_extraction, best_physical_extraction
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
                     )
                     if unit_crossing_cuts_injected and verified_incumbent is not None:
+                        extraction = verified_incumbent
+                        finish_with_incumbent = True
+                        phase = ClusterSolvePhase.DONE
+                        break
+                    if _rollback_surface_on_conflict():
+                        surface_rolled_back = True
+                        break
+                    if surface_cuts_attempted and verified_incumbent is not None:
                         extraction = verified_incumbent
                         finish_with_incumbent = True
                         phase = ClusterSolvePhase.DONE
@@ -894,10 +978,15 @@ def solve_cluster_with_cutting_planes(
                         )
                     raise
                 except LayoutSolverError:
+                    cb = getattr(formulation, "clearance_builder", None)
                     verified_incumbent = _select_verified_incumbent(
-                        best_clean_extraction, best_physical_extraction
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
                     )
-                    if unit_crossing_cuts_injected and verified_incumbent is not None:
+                    if (
+                        unit_crossing_cuts_injected
+                        or _has_active_surface_cuts(cb)
+                        or surface_cuts_attempted
+                    ) and verified_incumbent is not None:
                         rem = total_cluster_budget - (time.monotonic() - t_start)
                         if rem <= 2.0 or pass_timeout >= 20 or pass_timeout >= int(round(rem)):
                             extraction = verified_incumbent
@@ -924,6 +1013,11 @@ def solve_cluster_with_cutting_planes(
                             continue
                     next_timeout = min(max(1, int(round(rem))), max(pass_timeout * 2, 30))
                     if pass_timeout >= int(round(rem)) or next_timeout <= pass_timeout:
+                        if surface_cuts_attempted and verified_incumbent is not None:
+                            extraction = verified_incumbent
+                            finish_with_incumbent = True
+                            phase = ClusterSolvePhase.DONE
+                            break
                         if _escalate_transverse_slack(proven_infeasible=False):
                             pass_timeout = min(pass_timeout, max(1, int(round(rem))))
                             continue
@@ -939,12 +1033,16 @@ def solve_cluster_with_cutting_planes(
 
             if finish_with_incumbent:
                 break
+            if surface_rolled_back:
+                continue
+            assert extraction is not None
 
             if (
                 iteration > 0
                 and pass_escalated
                 and not has_explicit_inter_timeout
                 and not unit_crossing_cuts_injected
+                and phase != ClusterSolvePhase.SURFACE_CLEARANCE
             ):
                 intermediate_timeout = max(
                     intermediate_timeout, min(30.0, max(intermediate_timeout * 1.5, 15.0))
@@ -953,7 +1051,7 @@ def solve_cluster_with_cutting_planes(
             if iteration > 0 and extraction.solver_status == SolverStatus.TIMEOUT:
                 intermediate_timeouts += 1
 
-            physical_collisions, corridor_crossings, compacted_crossings = (
+            physical_collisions, surface_overlaps, corridor_crossings, compacted_crossings = (
                 _detect_and_partition_violations(formulation, extraction)
             )
             has_compacted_crossing = bool(compacted_crossings)
@@ -961,6 +1059,7 @@ def solve_cluster_with_cutting_planes(
             # Fast single-pass exit when iteration 0 is already optimal and violation-free.
             if (
                 not physical_collisions
+                and not surface_overlaps
                 and not corridor_crossings
                 and iteration == 0
                 and extraction.solver_status == SolverStatus.OPTIMAL
@@ -976,7 +1075,7 @@ def solve_cluster_with_cutting_planes(
 
             cur_obj = _extract_objective_value(formulation)
 
-            if not physical_collisions and not corridor_crossings:
+            if not physical_collisions and not surface_overlaps and not corridor_crossings:
                 best_clean_extraction, best_clean_obj = _select_better_incumbent(
                     best_clean_extraction,
                     best_clean_obj,
@@ -986,8 +1085,21 @@ def solve_cluster_with_cutting_planes(
             if (
                 not physical_collisions
                 and not has_compacted_crossing
+                and not surface_overlaps
                 and (best_clean_extraction is None or not corridor_crossings)
             ):
+                best_surface_extraction, best_surface_obj = _select_better_incumbent(
+                    best_surface_extraction,
+                    best_surface_obj,
+                    extraction,
+                    cur_obj,
+                )
+            if (
+                not physical_collisions
+                and not has_compacted_crossing
+                and (best_clean_extraction is None or not corridor_crossings)
+            ):
+                _confirm_surface_batch()
                 best_physical_extraction, best_physical_obj = _select_better_incumbent(
                     best_physical_extraction,
                     best_physical_obj,
@@ -1015,9 +1127,15 @@ def solve_cluster_with_cutting_planes(
                 )
                 if phys_unsat:
                     verified_incumbent = _select_verified_incumbent(
-                        best_clean_extraction, best_physical_extraction
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
                     )
                     if unit_crossing_cuts_injected and verified_incumbent is not None:
+                        extraction = verified_incumbent
+                        phase = ClusterSolvePhase.DONE
+                        break
+                    if _rollback_surface_on_conflict():
+                        continue
+                    if surface_cuts_attempted and verified_incumbent is not None:
                         extraction = verified_incumbent
                         phase = ClusterSolvePhase.DONE
                         break
@@ -1048,6 +1166,10 @@ def solve_cluster_with_cutting_planes(
                                 formulation.activate_conditioned_shear_objective()
                             if cb is not None and hasattr(cb, "reset_for_z_slack_unlock"):
                                 cb.reset_for_z_slack_unlock()
+                                surface_cuts_attempted = False
+                                surface_batch_limit = None
+                                surface_rollbacks = 0
+                                surface_cuts_exhausted = False
                             slack_stage = 3
                             continue
                     _raise_collision_error(
@@ -1058,9 +1180,15 @@ def solve_cluster_with_cutting_planes(
                     )
                 if new_cuts == 0:
                     verified_incumbent = _select_verified_incumbent(
-                        best_clean_extraction, best_physical_extraction
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
                     )
                     if unit_crossing_cuts_injected and verified_incumbent is not None:
+                        extraction = verified_incumbent
+                        phase = ClusterSolvePhase.DONE
+                        break
+                    if _rollback_surface_on_conflict():
+                        continue
+                    if surface_cuts_attempted and verified_incumbent is not None:
                         extraction = verified_incumbent
                         phase = ClusterSolvePhase.DONE
                         break
@@ -1077,130 +1205,208 @@ def solve_cluster_with_cutting_planes(
                     )
                 continue
 
+            if compacted_crossings:
+                phase = ClusterSolvePhase.CROSSING_CLEARANCE
+                max_crossing_cuts = (
+                    getattr(options, "max_cuts_per_pass", 20) if options else 20
+                )
+                new_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                    compacted_crossings, max_cuts_per_pass=max_crossing_cuts
+                )
+                if new_cuts > 0:
+                    physical_converged = False
+                    continue
+                verified_incumbent = _select_verified_incumbent(
+                    best_clean_extraction, best_physical_extraction, best_surface_extraction
+                )
+                if verified_incumbent is not None:
+                    extraction = verified_incumbent
+                    phase = ClusterSolvePhase.DONE
+                    break
+
+            if surface_overlaps:
+                remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                if not surface_cuts_exhausted and remaining_budget >= 2.0:
+                    phase = ClusterSolvePhase.SURFACE_CLEARANCE
+                    max_surface_cuts = (
+                        surface_batch_limit
+                        if surface_batch_limit is not None
+                        else (getattr(options, "max_cuts_per_pass", 20) if options else 20)
+                    )
+                    new_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                        surface_overlaps,
+                        max_cuts_per_pass=max_surface_cuts,
+                        extraction=extraction,
+                    )
+                    if new_cuts > 0:
+                        surface_cuts_attempted = True
+                        physical_converged = False
+                        continue
+
             if corridor_crossings:
                 phase = ClusterSolvePhase.CROSSING_CLEARANCE
                 max_crossing_cuts = (
                     getattr(options, "max_cuts_per_pass", 20) if options else 20
                 )
-                if compacted_crossings:
-                    new_cuts = formulation.clearance_builder.inject_clearance_cuts(
-                        compacted_crossings, max_cuts_per_pass=max_crossing_cuts
+                needs_pre_unit_convergence = (
+                    not physical_converged
+                    and not unit_crossing_cuts_injected
+                    and (
+                        effective_inter_rgap > ratio_gap
+                        or extraction.solver_status == SolverStatus.TIMEOUT
+                        or pass_max_sol is not None
                     )
-                    if new_cuts > 0:
-                        physical_converged = False
-                        continue
-                    verified_incumbent = _select_verified_incumbent(
-                        best_clean_extraction, best_physical_extraction
-                    )
-                    if verified_incumbent is not None:
-                        extraction = verified_incumbent
-                        phase = ClusterSolvePhase.DONE
-                        break
-                else:
-                    needs_pre_unit_convergence = (
-                        not physical_converged
-                        and not unit_crossing_cuts_injected
-                        and (
-                            effective_inter_rgap > ratio_gap
-                            or extraction.solver_status == SolverStatus.TIMEOUT
-                            or pass_max_sol is not None
-                        )
-                    )
-                    if needs_pre_unit_convergence and remaining_budget >= 1.0:
-                        remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
-                        if remaining_budget >= 1.0:
-                            try:
-                                conv_budget = _compute_convergence_budget(
-                                    remaining_budget=remaining_budget,
-                                    base_timeout=base_timeout,
-                                    n_entities=n_entities,
-                                    formulation=formulation,
-                                    extraction=extraction,
-                                    has_slack=has_slack,
-                                    slack_stage=slack_stage,
+                )
+                if needs_pre_unit_convergence and remaining_budget >= 1.0:
+                    remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                    if remaining_budget >= 1.0:
+                        try:
+                            conv_budget = _compute_convergence_budget(
+                                remaining_budget=remaining_budget,
+                                base_timeout=base_timeout,
+                                n_entities=n_entities,
+                                formulation=formulation,
+                                extraction=extraction,
+                                has_slack=has_slack,
+                                slack_stage=slack_stage,
+                            )
+                            conv_extraction = _run_convergence_solve(
+                                formulation=formulation,
+                                options=options,
+                                solver_name=solver_name,
+                                ratio_gap=ratio_gap,
+                                remaining_budget=conv_budget,
+                                reference_extraction=extraction,
+                            )
+                            conv_physical, conv_surface, conv_crossings, conv_compacted = (
+                                _detect_and_partition_violations(formulation, conv_extraction)
+                            )
+                            if conv_physical or conv_compacted:
+                                new_conv_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                                    [*conv_physical, *conv_compacted],
+                                    extraction=conv_extraction if conv_physical else None,
                                 )
-                                conv_extraction = _run_convergence_solve(
-                                    formulation=formulation,
-                                    options=options,
-                                    solver_name=solver_name,
-                                    ratio_gap=ratio_gap,
-                                    remaining_budget=conv_budget,
-                                    reference_extraction=extraction,
-                                )
-                                conv_physical, conv_crossings, conv_compacted = (
-                                    _detect_and_partition_violations(formulation, conv_extraction)
-                                )
-                                if conv_physical or conv_compacted:
-                                    new_conv_cuts = formulation.clearance_builder.inject_clearance_cuts(
-                                        [*conv_physical, *conv_compacted],
-                                        extraction=conv_extraction if conv_physical else None,
+                                remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                                if new_conv_cuts > 0 and remaining_budget >= 1.0:
+                                    physical_converged = False
+                                    extraction = conv_extraction
+                                    phase = (
+                                        ClusterSolvePhase.PHYSICAL_CLEARANCE
+                                        if conv_physical
+                                        else ClusterSolvePhase.CROSSING_CLEARANCE
                                     )
-                                    remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
-                                    if new_conv_cuts > 0 and remaining_budget >= 1.0:
+                                    continue
+                                verified_incumbent = _select_verified_incumbent(
+                                    best_clean_extraction, best_physical_extraction, best_surface_extraction
+                                )
+                                extraction = (
+                                    verified_incumbent
+                                    if verified_incumbent is not None
+                                    else conv_extraction
+                                )
+                                phase = ClusterSolvePhase.DONE
+                                break
+                            elif conv_surface:
+                                _confirm_surface_batch()
+                                conv_obj = _extract_objective_value(formulation)
+                                if best_physical_extraction is None:
+                                    best_physical_extraction, best_physical_obj = (
+                                        _select_better_incumbent(
+                                            best_physical_extraction,
+                                            best_physical_obj,
+                                            conv_extraction,
+                                            conv_obj,
+                                        )
+                                    )
+                                remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                                if not surface_cuts_exhausted and remaining_budget >= 2.0:
+                                    max_surface_cuts = (
+                                        surface_batch_limit
+                                        if surface_batch_limit is not None
+                                        else (getattr(options, "max_cuts_per_pass", 20) if options else 20)
+                                    )
+                                    new_surf_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                                        conv_surface,
+                                        max_cuts_per_pass=max_surface_cuts,
+                                        extraction=conv_extraction,
+                                    )
+                                    if new_surf_cuts > 0:
+                                        surface_cuts_attempted = True
                                         physical_converged = False
                                         extraction = conv_extraction
-                                        phase = (
-                                            ClusterSolvePhase.PHYSICAL_CLEARANCE
-                                            if conv_physical
-                                            else ClusterSolvePhase.CROSSING_CLEARANCE
-                                        )
+                                        phase = ClusterSolvePhase.SURFACE_CLEARANCE
                                         continue
-                                    verified_incumbent = _select_verified_incumbent(
-                                        best_clean_extraction, best_physical_extraction
+                                physical_converged = True
+                                if best_clean_extraction is None or not conv_crossings:
+                                    best_physical_extraction, best_physical_obj = (
+                                        _select_better_incumbent(
+                                            best_physical_extraction,
+                                            best_physical_obj,
+                                            conv_extraction,
+                                            conv_obj,
+                                        )
                                     )
-                                    extraction = (
-                                        verified_incumbent
-                                        if verified_incumbent is not None
-                                        else conv_extraction
-                                    )
+                                extraction = conv_extraction
+                                if not conv_crossings:
                                     phase = ClusterSolvePhase.DONE
                                     break
-                                else:
-                                    physical_converged = True
-                                    conv_obj = _extract_objective_value(formulation)
-                                    if best_clean_extraction is None or not conv_crossings:
-                                        best_physical_extraction, best_physical_obj = (
-                                            _select_better_incumbent(
-                                                best_physical_extraction,
-                                                best_physical_obj,
-                                                conv_extraction,
-                                                conv_obj,
-                                            )
-                                        )
-                                    if not conv_crossings:
-                                        best_clean_extraction, best_clean_obj = (
-                                            _select_better_incumbent(
-                                                best_clean_extraction,
-                                                best_clean_obj,
-                                                conv_extraction,
-                                                conv_obj,
-                                            )
-                                        )
-                                        extraction = best_clean_extraction
-                                        phase = ClusterSolvePhase.DONE
-                                        break
-                                    extraction = conv_extraction
-                                    corridor_crossings = conv_crossings
-                                    remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
-                            except LayoutSolverError:
-                                physical_converged = True
+                                corridor_crossings = conv_crossings
                                 remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                            else:
+                                _confirm_surface_batch()
+                                physical_converged = True
+                                conv_obj = _extract_objective_value(formulation)
+                                if best_clean_extraction is None or not conv_crossings:
+                                    best_surface_extraction, best_surface_obj = (
+                                        _select_better_incumbent(
+                                            best_surface_extraction,
+                                            best_surface_obj,
+                                            conv_extraction,
+                                            conv_obj,
+                                        )
+                                    )
+                                    best_physical_extraction, best_physical_obj = (
+                                        _select_better_incumbent(
+                                            best_physical_extraction,
+                                            best_physical_obj,
+                                            conv_extraction,
+                                            conv_obj,
+                                        )
+                                    )
+                                if not conv_crossings:
+                                    best_clean_extraction, best_clean_obj = (
+                                        _select_better_incumbent(
+                                            best_clean_extraction,
+                                            best_clean_obj,
+                                            conv_extraction,
+                                            conv_obj,
+                                        )
+                                    )
+                                    extraction = best_clean_extraction
+                                    phase = ClusterSolvePhase.DONE
+                                    break
+                                extraction = conv_extraction
+                                corridor_crossings = conv_crossings
+                                remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                        except LayoutSolverError:
+                            physical_converged = True
+                            remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
 
-                    if remaining_budget >= unit_crossing_budget_floor:
-                        new_cuts = formulation.clearance_builder.inject_clearance_cuts(
-                            corridor_crossings, max_cuts_per_pass=max_crossing_cuts
-                        )
-                        if new_cuts > 0:
-                            unit_crossing_cuts_injected = True
-                            continue
+                if remaining_budget >= unit_crossing_budget_floor:
+                    new_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                        corridor_crossings, max_cuts_per_pass=max_crossing_cuts
+                    )
+                    if new_cuts > 0:
+                        unit_crossing_cuts_injected = True
+                        continue
 
-                    if physical_converged:
-                        verified_incumbent = _select_verified_incumbent(
-                            best_clean_extraction, best_physical_extraction
-                        )
-                        extraction = verified_incumbent if verified_incumbent is not None else extraction
-                        phase = ClusterSolvePhase.DONE
-                        break
+                if physical_converged:
+                    verified_incumbent = _select_verified_incumbent(
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
+                    )
+                    extraction = verified_incumbent if verified_incumbent is not None else extraction
+                    phase = ClusterSolvePhase.DONE
+                    break
 
             phase = ClusterSolvePhase.CONVERGENCE
             elapsed = time.monotonic() - t_start
@@ -1224,7 +1430,7 @@ def solve_cluster_with_cutting_planes(
                         remaining_budget=conv_budget,
                         reference_extraction=extraction,
                     )
-                    final_physical, final_crossings, final_compacted = (
+                    final_physical, final_surface, final_crossings, final_compacted = (
                         _detect_and_partition_violations(formulation, final_extraction)
                     )
                     if final_physical:
@@ -1236,8 +1442,18 @@ def solve_cluster_with_cutting_planes(
                         )
                         remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
                         if new_cuts == 0 or remaining_budget < 1.0:
+                            if new_cuts == 0 and remaining_budget >= 1.0 and _rollback_surface_on_conflict():
+                                continue
                             if best_clean_extraction is not None:
                                 extraction = best_clean_extraction
+                                phase = ClusterSolvePhase.DONE
+                                break
+                            if best_surface_extraction is not None:
+                                extraction = best_surface_extraction
+                                phase = ClusterSolvePhase.DONE
+                                break
+                            if surface_cuts_attempted and best_physical_extraction is not None:
+                                extraction = best_physical_extraction
                                 phase = ClusterSolvePhase.DONE
                                 break
                             _raise_collision_error(
@@ -1248,21 +1464,76 @@ def solve_cluster_with_cutting_planes(
                             )
                         physical_converged = False
                         continue
-                    elif final_crossings:
+                    elif final_compacted:
                         phase = ClusterSolvePhase.CROSSING_CLEARANCE
                         extraction = final_extraction
                         max_crossing_cuts = (
                             getattr(options, "max_cuts_per_pass", 20) if options else 20
                         )
                         remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
-                        if final_compacted:
-                            new_cuts = formulation.clearance_builder.inject_clearance_cuts(
-                                final_compacted, max_cuts_per_pass=max_crossing_cuts
+                        new_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                            final_compacted, max_cuts_per_pass=max_crossing_cuts
+                        )
+                        if new_cuts > 0:
+                            physical_converged = False
+                            continue
+                        if best_clean_extraction is not None:
+                            extraction = best_clean_extraction
+                        elif best_surface_extraction is not None:
+                            extraction = best_surface_extraction
+                        elif best_physical_extraction is not None:
+                            extraction = best_physical_extraction
+                        phase = ClusterSolvePhase.DONE
+                        break
+                    elif final_surface:
+                        _confirm_surface_batch()
+                        if best_physical_extraction is None:
+                            final_obj = _extract_objective_value(formulation)
+                            best_physical_extraction, best_physical_obj = (
+                                _select_better_incumbent(
+                                    best_physical_extraction,
+                                    best_physical_obj,
+                                    final_extraction,
+                                    final_obj,
+                                )
                             )
-                            if new_cuts > 0:
+                        remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                        if not surface_cuts_exhausted and remaining_budget >= 2.0:
+                            max_surface_cuts = (
+                                surface_batch_limit
+                                if surface_batch_limit is not None
+                                else (getattr(options, "max_cuts_per_pass", 20) if options else 20)
+                            )
+                            new_surf_cuts = formulation.clearance_builder.inject_clearance_cuts(
+                                final_surface,
+                                max_cuts_per_pass=max_surface_cuts,
+                                extraction=final_extraction,
+                            )
+                            if new_surf_cuts > 0:
+                                surface_cuts_attempted = True
+                                phase = ClusterSolvePhase.SURFACE_CLEARANCE
+                                extraction = final_extraction
                                 physical_converged = False
                                 continue
-                        elif remaining_budget >= unit_crossing_budget_floor:
+                        verified_incumbent = _select_verified_incumbent(
+                            best_clean_extraction, best_physical_extraction, best_surface_extraction
+                        )
+                        extraction = (
+                            verified_incumbent
+                            if verified_incumbent is not None
+                            else final_extraction
+                        )
+                        phase = ClusterSolvePhase.DONE
+                        break
+                    elif final_crossings:
+                        _confirm_surface_batch()
+                        phase = ClusterSolvePhase.CROSSING_CLEARANCE
+                        extraction = final_extraction
+                        max_crossing_cuts = (
+                            getattr(options, "max_cuts_per_pass", 20) if options else 20
+                        )
+                        remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
+                        if remaining_budget >= unit_crossing_budget_floor:
                             new_cuts = formulation.clearance_builder.inject_clearance_cuts(
                                 final_crossings, max_cuts_per_pass=max_crossing_cuts
                             )
@@ -1271,8 +1542,6 @@ def solve_cluster_with_cutting_planes(
                                 continue
                         if best_clean_extraction is not None:
                             extraction = best_clean_extraction
-                        elif final_compacted and best_physical_extraction is not None:
-                            extraction = best_physical_extraction
                         phase = ClusterSolvePhase.DONE
                         break
                     else:
@@ -1300,17 +1569,21 @@ def solve_cluster_with_cutting_planes(
                     # If final optimization pass fails but current extraction is verified clean, accept incumbent.
                     if best_clean_extraction is not None:
                         extraction = best_clean_extraction
+                    elif best_surface_extraction is not None:
+                        extraction = best_surface_extraction
                     phase = ClusterSolvePhase.DONE
                     break
             else:
                 if best_clean_extraction is not None:
                     extraction = best_clean_extraction
+                elif best_surface_extraction is not None:
+                    extraction = best_surface_extraction
                 phase = ClusterSolvePhase.DONE
                 break
 
         if phase != ClusterSolvePhase.DONE or extraction is None:
             verified_incumbent = _select_verified_incumbent(
-                best_clean_extraction, best_physical_extraction
+                best_clean_extraction, best_physical_extraction, best_surface_extraction
             )
             if verified_incumbent is not None:
                 extraction = verified_incumbent

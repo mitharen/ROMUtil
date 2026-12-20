@@ -8417,3 +8417,482 @@ class TestUniform3DStage3ClusterEscalation:
             solve_cluster_with_cutting_planes(
                 form_rigid, root, options=LayoutOptions(timeout_seconds=10.0)
             )
+
+
+class TestSurfaceSeparationEndToEnd:
+    """End-to-end MILP cluster and packing tests for dual-layer surface-vs-surface XY clearance."""
+
+    def test_surface_rooms_at_distinct_z_separate_in_xy_without_changing_z(self) -> None:
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.models import Direction, Exit, Room, TerrainType
+        from romutil.types import WorldGraph
+
+        # Path: 1 (city, z=0) -> east 2 (inside) -> east 3 (inside) -> down 4 (inside) -> west 5 (inside) -> west 6 (city, z=-1).
+        # Without surface separation, 6 lands at (0, 0, -1) directly beneath 1 (0, 0, 0).
+        rooms = {
+            1: Room(vnum=1, name="Plaza", description="", terrain=TerrainType.CITY, exits=(Exit(int(Direction.east), 2),)),
+            2: Room(vnum=2, name="HallA", description="", terrain=TerrainType.INSIDE, exits=(Exit(int(Direction.west), 1), Exit(int(Direction.east), 3))),
+            3: Room(vnum=3, name="TopStair", description="", terrain=TerrainType.INSIDE, exits=(Exit(int(Direction.west), 2), Exit(int(Direction.down), 4))),
+            4: Room(vnum=4, name="BotStair", description="", terrain=TerrainType.INSIDE, exits=(Exit(int(Direction.up), 3), Exit(int(Direction.west), 5))),
+            5: Room(vnum=5, name="HallB", description="", terrain=TerrainType.INSIDE, exits=(Exit(int(Direction.east), 4), Exit(int(Direction.west), 6))),
+            6: Room(vnum=6, name="Valley", description="", terrain=TerrainType.FIELD, exits=(Exit(int(Direction.east), 5),)),
+        }
+        wg = WorldGraph(rooms=rooms, exits=tuple(ex for r in rooms.values() for ex in r.exits))
+
+        layout_on = HierarchicalLayoutSolver.production().solve(
+            wg, LayoutOptions(timeout_seconds=10, surface_separation=True)
+        )
+        c_on = layout_on.coordinates
+        assert c_on[6].z < c_on[1].z
+        assert (c_on[6].x, c_on[6].y) != (c_on[1].x, c_on[1].y)
+
+        layout_off = HierarchicalLayoutSolver.production().solve(
+            wg, LayoutOptions(timeout_seconds=10, surface_separation=False)
+        )
+        c_off = layout_off.coordinates
+        assert c_off[6].z < c_off[1].z
+        assert (c_off[6].x, c_off[6].y) == (c_off[1].x, c_off[1].y)
+
+    def test_inside_beneath_and_air_above_surface_stay_vertically_aligned(self) -> None:
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.models import Direction, Exit, Room, TerrainType
+        from romutil.types import WorldGraph
+
+        # 1 (city) -> down -> 2 (underground) -> west -> 3 (inside)
+        # 1 (city) -> up -> 4 (air) -> east -> 5 (air)
+        # Plus a parallel arm that brings inside (3) and air (5) directly under/over surface room 6 (field)
+        rooms = {
+            1: Room(
+                vnum=1, name="Square", description="", terrain=TerrainType.CITY,
+                exits=(
+                    Exit(int(Direction.east), 6),
+                    Exit(int(Direction.down), 2),
+                    Exit(int(Direction.up), 4),
+                ),
+            ),
+            2: Room(vnum=2, name="Cellar", description="", terrain=TerrainType.UNDERGROUND, exits=(Exit(int(Direction.up), 1), Exit(int(Direction.east), 3))),
+            3: Room(vnum=3, name="Crypt", description="", terrain=TerrainType.INSIDE, exits=(Exit(int(Direction.west), 2),)),
+            4: Room(vnum=4, name="LowAir", description="", terrain=TerrainType.AIR, exits=(Exit(int(Direction.down), 1), Exit(int(Direction.east), 5))),
+            5: Room(vnum=5, name="HighAir", description="", terrain=TerrainType.AIR, exits=(Exit(int(Direction.west), 4),)),
+            6: Room(vnum=6, name="Meadow", description="", terrain=TerrainType.FIELD, exits=(Exit(int(Direction.west), 1),)),
+        }
+        wg = WorldGraph(rooms=rooms, exits=tuple(ex for r in rooms.values() for ex in r.exits))
+        layout = HierarchicalLayoutSolver.production().solve(
+            wg, LayoutOptions(timeout_seconds=10, surface_separation=True)
+        )
+        c = layout.coordinates
+        assert (c[3].x, c[3].y) == (c[6].x, c[6].y) and c[3].z < c[6].z
+        assert (c[5].x, c[5].y) == (c[6].x, c[6].y) and c[5].z > c[6].z
+        assert (c[2].x, c[2].y) == (c[1].x, c[1].y)
+        assert (c[4].x, c[4].y) == (c[1].x, c[1].y)
+
+    def test_vertical_cliff_and_river_bridge_stay_aligned_with_zero_shear(self) -> None:
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.models import Direction, Exit, Room, TerrainType
+        from romutil.types import WorldGraph
+
+        rooms = {
+            1: Room(vnum=1, name="CliffTop", description="", terrain=TerrainType.FIELD, exits=(Exit(int(Direction.down), 2),)),
+            2: Room(vnum=2, name="CliffBase", description="", terrain=TerrainType.FIELD, exits=(Exit(int(Direction.up), 1), Exit(int(Direction.east), 3))),
+            3: Room(vnum=3, name="CliffPath", description="", terrain=TerrainType.FIELD, exits=(Exit(int(Direction.west), 2),)),
+            4: Room(vnum=4, name="Bridge", description="", terrain=TerrainType.CITY, exits=(Exit(int(Direction.down), 5), Exit(int(Direction.west), 6))),
+            5: Room(vnum=5, name="River", description="", terrain=TerrainType.WATER_NOSWIM, exits=(Exit(int(Direction.up), 4),)),
+            6: Room(vnum=6, name="WestBank", description="", terrain=TerrainType.CITY, exits=(Exit(int(Direction.east), 4),)),
+        }
+        wg = WorldGraph(rooms=rooms, exits=tuple(ex for r in rooms.values() for ex in r.exits))
+        layout = HierarchicalLayoutSolver.production().solve(
+            wg, LayoutOptions(timeout_seconds=10, surface_separation=True)
+        )
+        c = layout.coordinates
+        assert (c[1].x, c[1].y) == (c[2].x, c[2].y) and c[1].z > c[2].z
+        assert (c[4].x, c[4].y) == (c[5].x, c[5].y) and c[4].z > c[5].z
+
+    def test_infeasible_surface_batch_rolls_back_and_narrows_to_single_pair(self) -> None:
+        import dataclasses
+        from unittest.mock import patch
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+        from romutil.layout.milp.solver import LayoutInfeasibleError, SolvedClusterExtraction
+        from romutil.models import Direction, Room, TerrainType
+        from romutil.types import SolverStatus
+
+        rooms = {
+            v: Room(vnum=v, name=f"S{v}", description="", terrain=TerrainType.CITY)
+            for v in (1, 2, 3, 4)
+        }
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=int(Direction.up), weight=1),
+                LayoutEdge(src=3, dst=4, direction=int(Direction.east), weight=1),
+            ),
+        )
+        node = SolveTreeNode(node_id="surf_rb", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2, 3, 4}))
+        inv = inventory_cluster(node, {}, graph, options=LayoutOptions(surface_separation=True))
+        inv = dataclasses.replace(inv, active_edges=())
+        form = formulate_cluster_model(inv)
+        ext_overlap = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 1), 3: (2, 0, 0), 4: (2, 0, 1)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        ext_clean = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 1), 3: (2, 0, 0), 4: (3, 0, 1)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        state = {"saw_batch": False, "failed_single": False}
+
+        def fake_solve(formulation, *args, **kwargs):
+            cb = formulation.clearance_builder
+            if not cb.has_active_surface_cuts():
+                return ext_overlap
+            batch = cb._surface_cut_batches[-1]
+            if len(batch.surface_norm_keys) > 1:
+                state["saw_batch"] = True
+                raise LayoutInfeasibleError("synthetic surface deadlock (batch)")
+            if not state["failed_single"]:
+                state["failed_single"] = True
+                raise LayoutInfeasibleError("synthetic surface deadlock (single)")
+            return ext_clean
+
+        with patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=fake_solve):
+            res = solve_cluster_with_cutting_planes(form, node, options=LayoutOptions(timeout_seconds=10))
+        assert res.solver_status == SolverStatus.OPTIMAL
+        assert state["saw_batch"] is True
+        assert state["failed_single"] is True
+        assert len(form.clearance_builder.skipped_surface_pairs) == 1
+        assert form.clearance_builder.has_active_surface_cuts() is True
+
+    def test_pack_world_root_components_prefers_surface_disjoint_xy_and_falls_back(self) -> None:
+        from romutil.layout.milp.normalization import (
+            _select_anchored_offset,
+            _select_axis_constrained_offset,
+            pack_world_root_components,
+        )
+        from romutil.models import Direction, Room, TerrainType
+
+        rooms = {
+            1: Room(vnum=1, name="CityA", description="", terrain=TerrainType.CITY),
+            2: Room(vnum=2, name="FieldB", description="", terrain=TerrainType.FIELD),
+        }
+        # Cross-component link places 2 directly beneath 1 at (0, 0, -1).
+        # With surface_separation=True, packer avoids (0, 0) in XY and picks adjacent XY cell!
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(LayoutEdge(src=1, dst=2, direction=int(Direction.down), weight=1, cut=True),),
+        )
+        c1 = SolveTreeNode(node_id="comp_1", node_type=TreeNodeType.BLOCK, rooms=frozenset({1}))
+        c2 = SolveTreeNode(node_id="comp_2", node_type=TreeNodeType.BLOCK, rooms=frozenset({2}))
+        root = SolveTreeNode(
+            node_id="world_root",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset(),
+            children=(c1, c2),
+            metadata={"cross_component_severed_edges": ((1, 2, int(Direction.down)),)},
+        )
+        sol1 = NodeSolution(node_id="comp_1", local_coordinates={1: Coord3D(0, 0, 0)})
+        sol2 = NodeSolution(node_id="comp_2", local_coordinates={2: Coord3D(0, 0, 0)})
+
+        packed_on = pack_world_root_components(
+            root, {"comp_1": sol1, "comp_2": sol2}, graph=graph, options=LayoutOptions(surface_separation=True)
+        )
+        off_on = packed_on.metadata["child_offsets"]["comp_2"]
+        assert (off_on.x, off_on.y) != (0, 0)
+
+        packed_off = pack_world_root_components(
+            root, {"comp_1": sol1, "comp_2": sol2}, graph=graph, options=LayoutOptions(surface_separation=False)
+        )
+        off_off = packed_off.metadata["child_offsets"]["comp_2"]
+        assert (off_off.x, off_off.y) == (0, 0) and off_off.z == -1
+
+        # Fallback: when every candidate overlaps occupied_surface_xy, return first 3D-free offset.
+        huge_xy = {(x, y) for x in range(-40, 41) for y in range(-40, 41)}
+        fb_anchored = _select_anchored_offset(
+            active_links=[(1, Coord3D(0, 0, 0), 2, Coord3D(0, 0, 0), (0, 0, -1))],
+            c_local_cells={(0, 0, 0)},
+            occupied_cells={(0, 0, 0)},
+            extents={},
+            default_ext=(0, 0),
+            step_u=1,
+            c_local_surface_xy={(0, 0)},
+            occupied_surface_xy=huge_xy,
+        )
+        assert fb_anchored is not None and fb_anchored.z == -1
+
+        fb_axis = _select_axis_constrained_offset(
+            active_axis=[(2, 0, 0)],
+            c_local_cells={(0, 0, 0)},
+            occupied_cells={(0, 0, 0)},
+            default_ox=3,
+            step_u=1,
+            c_local_surface_xy={(0, 0)},
+            occupied_surface_xy=huge_xy,
+        )
+        assert fb_axis == Coord3D(3, 0, 0)
+
+    def test_surface_pre_unit_convergence_inject_and_continue(self) -> None:
+        import dataclasses
+        from unittest.mock import patch
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+        from romutil.layout.milp.solver import SolvedClusterExtraction
+        from romutil.models import Room, TerrainType
+        from romutil.types import SolverStatus
+
+        rooms = {v: Room(vnum=v, name=f"R{v}", description="", terrain=TerrainType.CITY) for v in (1, 2, 3, 4)}
+        graph = LayoutGraph(rooms=rooms, edges=())
+        node = SolveTreeNode(node_id="surf_pre_conv", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2, 3, 4}))
+        inv = dataclasses.replace(
+            inventory_cluster(node, {}, graph, options=LayoutOptions(surface_separation=True)),
+            active_edges=(),
+        )
+        form = formulate_cluster_model(inv)
+        ext_timeout_cross = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 0), 3: (2, 0, 0), 4: (3, 0, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.TIMEOUT,
+        )
+        ext_conv_surf = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 1), 3: (2, 0, 0), 4: (3, 0, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        ext_clean = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 1), 3: (2, 0, 0), 4: (3, 0, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        crossing = ClearanceViolation(category="corridor_crossing", item_a=0, item_b=1)
+        surf_v = ClearanceViolation(category="surface_room", item_a=1, item_b=2)
+
+        # Case 1: conv_surface injects a new surface cut and re-enters SURFACE_CLEARANCE.
+        seq_viols = [[crossing], [surf_v, crossing], []]
+        idx = {"i": 0}
+
+        def fake_detect(*_args, **_kwargs):
+            v = seq_viols[min(idx["i"], len(seq_viols) - 1)]
+            idx["i"] += 1
+            return v
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=[ext_timeout_cross, ext_clean]),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", return_value=ext_conv_surf),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=fake_detect),
+        ):
+            res = solve_cluster_with_cutting_planes(
+                form, node, options=LayoutOptions(timeout_seconds=10, intermediate_ratio_gap=0.2, ratio_gap=0.05)
+            )
+        assert res.solver_status == SolverStatus.OPTIMAL
+        assert form.clearance_builder.has_active_surface_cuts() is True
+
+        # Case 2: conv_surface yields 0 new cuts and falls through with conv_crossings and then DONE.
+        seq2 = [[crossing], [surf_v, crossing], [surf_v]]
+        idx2 = {"i": 0}
+
+        def fake_detect2(*_args, **_kwargs):
+            v = seq2[min(idx2["i"], len(seq2) - 1)]
+            idx2["i"] += 1
+            return v
+
+        form3 = formulate_cluster_model(inv)
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_timeout_cross),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", return_value=ext_conv_surf),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=fake_detect2),
+            patch.object(form3.clearance_builder, "inject_clearance_cuts", return_value=0),
+        ):
+            res2 = solve_cluster_with_cutting_planes(
+                form3, node, options=LayoutOptions(timeout_seconds=10, intermediate_ratio_gap=0.2, ratio_gap=0.05)
+            )
+        assert res2 == ext_timeout_cross
+
+        # Case 3: conv_surface with no conv_crossings exits DONE immediately when inject returns 0.
+        form4 = formulate_cluster_model(inv)
+        seq3 = [[crossing], [surf_v]]
+        idx3 = {"i": 0}
+
+        def fake_detect3(*_args, **_kwargs):
+            v = seq3[min(idx3["i"], len(seq3) - 1)]
+            idx3["i"] += 1
+            return v
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_timeout_cross),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", return_value=ext_conv_surf),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=fake_detect3),
+            patch.object(form4.clearance_builder, "inject_clearance_cuts", return_value=0),
+        ):
+            res3 = solve_cluster_with_cutting_planes(
+                form4, node, options=LayoutOptions(timeout_seconds=10, intermediate_ratio_gap=0.2, ratio_gap=0.05)
+            )
+        assert res3 == ext_conv_surf
+
+    def test_surface_final_convergence_branches(self) -> None:
+        import dataclasses
+        from unittest.mock import patch
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+        from romutil.layout.milp.solver import SolvedClusterExtraction
+        from romutil.models import Room, TerrainType
+        from romutil.types import SolverStatus
+
+        rooms = {v: Room(vnum=v, name=f"R{v}", description="", terrain=TerrainType.CITY) for v in (1, 2, 3, 4)}
+        graph = LayoutGraph(rooms=rooms, edges=())
+        node = SolveTreeNode(node_id="surf_fin_conv", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2, 3, 4}))
+        inv = dataclasses.replace(
+            inventory_cluster(node, {}, graph, options=LayoutOptions(surface_separation=True)),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="corr_3_4",
+                    src=3,
+                    dst=4,
+                    direction=(1, 0, 0),
+                    min_length=4,
+                    associated_rooms=frozenset({3, 4}),
+                    associated_children=frozenset(),
+                    is_compacted=True,
+                ),
+            ),
+        )
+        ext_feas = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 1), 3: (0, 2, 0), 4: (4, 2, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.FEASIBLE,
+        )
+        ext_surf = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 1), 3: (0, 2, 0), 4: (4, 2, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        surf_v = ClearanceViolation(category="surface_room", item_a=1, item_b=2)
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+        comp_cross = ClearanceViolation(category="corridor_crossing", item_a=0, item_b=0)
+
+        # 1. final_surface injects cut -> re-enters loop -> finishes clean on next pass.
+        form1 = formulate_cluster_model(inv)
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_feas),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", side_effect=[ext_surf, ext_feas]),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=[[], [surf_v], [], []]),
+        ):
+            assert solve_cluster_with_cutting_planes(form1, node, options=LayoutOptions(timeout_seconds=10)) == ext_feas
+        assert form1.clearance_builder.has_active_surface_cuts() is True
+
+        # 2. final_surface with 0 new cuts falls back to verified incumbent.
+        form2 = formulate_cluster_model(inv)
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_feas),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", return_value=ext_surf),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=[[], [surf_v]]),
+            patch.object(form2.clearance_builder, "inject_clearance_cuts", return_value=0),
+        ):
+            assert solve_cluster_with_cutting_planes(form2, node, options=LayoutOptions(timeout_seconds=10)) == ext_feas
+
+        # 3. final_compacted with 0 new cuts and no incumbent returns final_extraction.
+        form3 = formulate_cluster_model(inv)
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_feas),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", return_value=ext_surf),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=[[comp_cross], [comp_cross]]),
+            patch.object(form3.clearance_builder, "inject_clearance_cuts", return_value=0),
+        ):
+            res3 = solve_cluster_with_cutting_planes(form3, node, options=LayoutOptions(timeout_seconds=10))
+        assert res3 == ext_surf
+
+        # 4. final_physical with 0 new cuts after surface cut attempt accepts best_surface_extraction / best_physical_extraction.
+        form4 = formulate_cluster_model(inv)
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_feas),
+            patch("romutil.layout.milp.cluster._run_convergence_solve", side_effect=[ext_surf, ext_surf]),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=[[], [surf_v], [], [phys_v]]),
+            patch.object(form4.clearance_builder, "inject_clearance_cuts", side_effect=[1, 0]),
+        ):
+            form4.clearance_builder.confirm_pending_surface_batch()
+            res4 = solve_cluster_with_cutting_planes(form4, node, options=LayoutOptions(timeout_seconds=10))
+        assert res4 == ext_feas
+
+    def test_surface_exhaustion_and_attempted_fallbacks(self) -> None:
+        import dataclasses
+        from unittest.mock import patch
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+        from romutil.layout.milp.solver import LayoutInfeasibleError, SolvedClusterExtraction
+        from romutil.models import Room, TerrainType
+        from romutil.types import LayoutSolverError, SolverStatus
+
+        rooms = {v: Room(vnum=v, name=f"R{v}", description="", terrain=TerrainType.CITY) for v in (1, 2)}
+        graph = LayoutGraph(rooms=rooms, edges=())
+        node = SolveTreeNode(node_id="surf_fb", node_type=TreeNodeType.BLOCK, rooms=frozenset({1, 2}))
+        inv = dataclasses.replace(
+            inventory_cluster(node, {}, graph, options=LayoutOptions(surface_separation=True)),
+            active_edges=(),
+        )
+        ext_surf = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 1)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.FEASIBLE,
+        )
+        surf_v = ClearanceViolation(category="surface_room", item_a=1, item_b=2)
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+
+        # LayoutInfeasibleError after surface batch rolled back falls back to best_physical_extraction.
+        form1 = formulate_cluster_model(inv)
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[ext_surf, LayoutInfeasibleError("deadlock 1"), LayoutInfeasibleError("deadlock 2")],
+            ),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", return_value=[surf_v]),
+        ):
+            res1 = solve_cluster_with_cutting_planes(form1, node, options=LayoutOptions(timeout_seconds=10))
+        assert res1 == ext_surf
+
+        # LayoutSolverError after surface cut attempted falls back to best_physical_extraction.
+        form2 = formulate_cluster_model(inv)
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[ext_surf, LayoutSolverError("timeout")],
+            ),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", return_value=[surf_v]),
+        ):
+            res2 = solve_cluster_with_cutting_planes(form2, node, options=LayoutOptions(timeout_seconds=2))
+        assert res2 == ext_surf
+
+        # new_cuts == 0 in PHYSICAL_CLEARANCE after surface cut rolled back accepts best_physical_extraction.
+        form3 = formulate_cluster_model(inv)
+        seq3 = [[surf_v], [phys_v]]
+        i3 = {"i": 0}
+
+        def fake_detect3(*_args, **_kwargs):
+            v = seq3[min(i3["i"], len(seq3) - 1)]
+            i3["i"] += 1
+            return v
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=[ext_surf, ext_surf, LayoutInfeasibleError("stop")]),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=fake_detect3),
+            patch.object(form3.clearance_builder, "inject_clearance_cuts", side_effect=[1, 0]),
+        ):
+            res3 = solve_cluster_with_cutting_planes(form3, node, options=LayoutOptions(timeout_seconds=10))
+        assert res3 == ext_surf
+
+        # phys_unsat in PHYSICAL_CLEARANCE after surface cut rolled back accepts best_physical_extraction.
+        form4 = formulate_cluster_model(inv)
+        i4 = {"i": 0}
+
+        def fake_detect4(*_args, **_kwargs):
+            v = seq3[min(i4["i"], len(seq3) - 1)]
+            i4["i"] += 1
+            return v
+
+        def fake_inject4(viols, *args, **kwargs):
+            if viols and viols[0].category == "parent_room":
+                form4.clearance_builder.unsatisfiable_collisions.append(phys_v)
+                return 0
+            return 1
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_surf),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=fake_detect4),
+            patch.object(form4.clearance_builder, "inject_clearance_cuts", side_effect=fake_inject4),
+        ):
+            res4 = solve_cluster_with_cutting_planes(form4, node, options=LayoutOptions(timeout_seconds=10))
+        assert res4 == ext_surf

@@ -15,7 +15,7 @@ from romutil.layout.ir import (
     SimplifiedGraph,
     get_edge_displacement,
 )
-from romutil.models import Direction, compute_room_footprints
+from romutil.models import Direction, compute_room_footprints, is_surface_terrain
 from romutil.types import Coord3D, LayoutOptions
 
 
@@ -634,6 +634,10 @@ class HallwayCompactor:
                 step_lengths=step_lengths,
                 transverse_extent=transverse_extent,
                 intermediate_scales=tuple(room_scales.get(v, 1) for v in intermediate),
+                intermediate_surface=tuple(
+                    is_surface_terrain(getattr(graph.rooms[v], "terrain", None))
+                    for v in intermediate
+                ),
             )
             corridors.append(corridor)
             macro_edges.append(

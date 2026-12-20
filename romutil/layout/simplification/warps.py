@@ -913,11 +913,16 @@ def _sever_imbalanced_one_way_portals(
                 continue
 
             imbalanced_axes: list[int] = []
+            moderate_axes: list[int] = []
             for ax in (0, 1, 2):
                 lo = min(pos_w[ax], neg_w[ax])
                 hi = max(pos_w[ax], neg_w[ax])
                 if (hi - lo) >= 3 and hi >= 4 * lo:
                     imbalanced_axes.append(ax)
+                if (hi - lo) >= 4 and hi >= 2.5 * lo:
+                    moderate_axes.append(ax)
+            if not imbalanced_axes and girth >= 20 and len(moderate_axes) >= 2:
+                imbalanced_axes = moderate_axes
             if not imbalanced_axes:
                 continue
 

@@ -35,6 +35,13 @@ DIR_BEHIND: str = "b"
 DIR_UP: str = "u"
 DIR_DOWN: str = "d"
 
+PLANAR_DIRECTIONS: tuple[str, ...] = (
+    DIR_RIGHT,
+    DIR_LEFT,
+    DIR_AHEAD,
+    DIR_BEHIND,
+)
+
 ALL_DIRECTIONS: tuple[str, ...] = (
     DIR_RIGHT,
     DIR_LEFT,
@@ -97,6 +104,30 @@ def _get_child_sub_box_bounds(
     if cid not in child_sub_boxes or k_box < 0 or k_box >= len(child_sub_boxes[cid]):
         return None
     raw_sb = child_sub_boxes[cid][k_box]
+    sb = (
+        raw_sb
+        if isinstance(raw_sb, BoundingBox3D)
+        else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
+    )
+    return (
+        SpatialBoundExpr(min_node=cid, min_const=int(sb.min_x), max_node=cid, max_const=int(sb.max_x)),
+        SpatialBoundExpr(min_node=cid, min_const=int(sb.min_y), max_node=cid, max_const=int(sb.max_y)),
+        SpatialBoundExpr(min_node=cid, min_const=int(sb.min_z), max_node=cid, max_const=int(sb.max_z)),
+    )
+
+
+def _get_child_surface_box_bounds(
+    cid: str,
+    k_box: int,
+    inventory: ClusterInventory | None,
+) -> EntitySpatialBounds | None:
+    """Retrieve affine bounding expressions for a child surface keep-out sub-box (cid, k_box)."""
+    if inventory is None:
+        return None
+    child_surface_boxes = getattr(inventory, "child_surface_boxes", {})
+    if cid not in child_surface_boxes or k_box < 0 or k_box >= len(child_surface_boxes[cid]):
+        return None
+    raw_sb = child_surface_boxes[cid][k_box]
     sb = (
         raw_sb
         if isinstance(raw_sb, BoundingBox3D)
@@ -200,33 +231,48 @@ def get_entity_spatial_bounds(
     Returns:
         3-tuple of SpatialBoundExpr for X, Y, Z axes, or None if the item cannot be resolved.
     """
-    if category == "parent_room":
+    if category in ("parent_room", "surface_room"):
         vnum = item.vnum if hasattr(item, "vnum") else item
         if not isinstance(vnum, int):
             return None
         return _room_spatial_bounds(vnum, inventory)
 
-    if category == "child_child":
+    if category in ("child_child", "surface_child_child"):
+        box_getter = (
+            _get_child_surface_box_bounds
+            if category == "surface_child_child"
+            else _get_child_sub_box_bounds
+        )
         if hasattr(item, "child_id") and hasattr(item, "box_index"):
-            return _get_child_sub_box_bounds(item.child_id, item.box_index, inventory)
+            return box_getter(item.child_id, item.box_index, inventory)
         if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], int)):
             return None
-        return _get_child_sub_box_bounds(item[0], item[1], inventory)
+        return box_getter(item[0], item[1], inventory)
 
-    if category == "room_child":
+    if category in ("room_child", "surface_room_child"):
         if is_item_a:
             vnum = item.vnum if hasattr(item, "vnum") else item
             if not isinstance(vnum, int):
                 return None
             return _room_spatial_bounds(vnum, inventory)
         else:
+            box_getter = (
+                _get_child_surface_box_bounds
+                if category == "surface_room_child"
+                else _get_child_sub_box_bounds
+            )
             if hasattr(item, "child_id") and hasattr(item, "box_index"):
-                return _get_child_sub_box_bounds(item.child_id, item.box_index, inventory)
+                return box_getter(item.child_id, item.box_index, inventory)
             if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], int)):
                 return None
-            return _get_child_sub_box_bounds(item[0], item[1], inventory)
+            return box_getter(item[0], item[1], inventory)
 
-    if category in ("corridor_room", "corridor_child"):
+    if category in (
+        "corridor_room",
+        "corridor_child",
+        "surface_corridor_room",
+        "surface_corridor_child",
+    ):
         if is_item_a:
             if inventory is None:
                 return None
@@ -243,17 +289,22 @@ def get_entity_spatial_bounds(
                 return _get_corridor_bounds(active_edges[item], inventory, full=False)
             return None
         else:
-            if category == "corridor_room":
+            if category in ("corridor_room", "surface_corridor_room"):
                 vnum = item.vnum if hasattr(item, "vnum") else item
                 if not isinstance(vnum, int):
                     return None
                 return _room_spatial_bounds(vnum, inventory)
             else:
+                box_getter = (
+                    _get_child_surface_box_bounds
+                    if category == "surface_corridor_child"
+                    else _get_child_sub_box_bounds
+                )
                 if hasattr(item, "child_id") and hasattr(item, "box_index"):
-                    return _get_child_sub_box_bounds(item.child_id, item.box_index, inventory)
+                    return box_getter(item.child_id, item.box_index, inventory)
                 if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], int)):
                     return None
-                return _get_child_sub_box_bounds(item[0], item[1], inventory)
+                return box_getter(item[0], item[1], inventory)
 
     if category == "corridor_crossing":
         if inventory is None:
@@ -332,6 +383,7 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
         item_b: Any,
         category: str,
         inventory: ClusterInventory | None,
+        candidate_dirs: Sequence[str] = ALL_DIRECTIONS,
     ) -> tuple[list[str], dict[str, str]]:
         """Filter candidate Big-M separation directions against the positional constraint DAG.
 
@@ -340,22 +392,22 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
             item_b: Second entity reference in the clearance collision.
             category: Collision category (e.g., 'parent_room', 'child_child', 'corridor_room').
             inventory: ClusterInventory containing classified nodes, edges, and sub-boxes.
+            candidate_dirs: Candidate separation direction codes to test (defaults to all 6).
 
         Returns:
             Tuple of (valid_directions, pruned_reasons) where valid_directions contains the allowed
-            direction characters ('r', 'l', 'a', 'b', 'u', 'd') and pruned_reasons maps eliminated
-            directions to diagnostic explanations.
+            direction characters and pruned_reasons maps eliminated directions to diagnostics.
         """
         bounds_a = get_entity_spatial_bounds(item_a, category, inventory, is_item_a=True)
         bounds_b = get_entity_spatial_bounds(item_b, category, inventory, is_item_a=False)
 
         if bounds_a is None or bounds_b is None:
-            return list(ALL_DIRECTIONS), {}
+            return list(candidate_dirs), {}
 
         valid_dirs: list[str] = []
         pruned_reasons: dict[str, str] = {}
 
-        for d_name in ALL_DIRECTIONS:
+        for d_name in candidate_dirs:
             axis, sense = DIRECTION_AXIS_MAP[d_name]
             is_valid, reason = self.check_candidate_direction(
                 axis, sense, bounds_a[axis], bounds_b[axis]
@@ -373,11 +425,14 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
         formulation: ClusterFormulation,
         *,
         allow_z_slack: bool = False,
+        ignore_transverse_slack: bool = False,
     ) -> ClusterPositionalDAG:
         """Instantiate and seed a ClusterPositionalDAG from a ClusterFormulation instance.
 
         Extracts directional minimum distance bounds from active edges and exact coordinate
-        equalities from child-child alignments.
+        equalities from child-child alignments. When ``ignore_transverse_slack`` is True,
+        zero-offset equalities are retained even on ``allow_transverse_slack`` edges (while
+        still skipping ``warp_ramp_axes``) to represent the zero-shear topological layout.
         """
         dag = cls()
         inventory = getattr(formulation, "inventory", None)
@@ -426,7 +481,8 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
                         dag.add_edge(axis, dst_node, src_node, w)
                     elif axis not in warp_axes:
                         if (
-                            (axis != AXIS_Z or allow_z_slack)
+                            not ignore_transverse_slack
+                            and (axis != AXIS_Z or allow_z_slack)
                             and allow_transverse
                             and any(
                                 other_d != 0
