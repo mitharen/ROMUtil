@@ -791,10 +791,18 @@ class TestSurfaceClearanceAndRollback:
                     "surface_room",
                     "surface_corridor_child",
                     "surface_corridor_room",
+                    "surface_corridor_crossing",
                 }
             )
             | BUILDING_OVERHANG_CATEGORIES
         )
+        assert VIOLATION_TIER_PRIORITY["surface_corridor_crossing"] == 11
+        assert VIOLATION_TIER_PRIORITY["building_child_surface_child"] == 12
+        assert VIOLATION_TIER_PRIORITY["building_room_surface_child"] == 13
+        assert VIOLATION_TIER_PRIORITY["building_child_surface_room"] == 14
+        assert VIOLATION_TIER_PRIORITY["building_room_surface_room"] == 15
+        assert VIOLATION_TIER_PRIORITY["building_child_surface_corridor"] == 16
+        assert VIOLATION_TIER_PRIORITY["building_room_surface_corridor"] == 17
         c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
         c2 = SolveTreeNode(node_id="c2", node_type="leaf", rooms=frozenset({20}))
         parent = SolveTreeNode(
@@ -1282,3 +1290,338 @@ class TestBuildingOverhangClearance:
         )
         assert valid_d == ["d"]
         assert cb_d.filter_actionable_surface_violations([viol_d]) == [viol_d]
+
+    def test_surface_corridor_crossing_detection_and_cut_injection(self) -> None:
+        from romutil.layout.milp.clearance import (
+            _normalize_violation_pair,
+            _surface_skip_key,
+        )
+        from romutil.layout.milp.solver import solve_and_extract
+
+        assert _surface_skip_key("surface_corridor_crossing", 5, 2) == (
+            "surface_corridor_crossing",
+            2,
+            5,
+        )
+        v_rev = ClearanceViolation(category="surface_corridor_crossing", item_a=5, item_b=2)
+        assert _normalize_violation_pair(v_rev) == (
+            "surface_corridor_crossing",
+            ("surface_corridor_crossing", 2, 5),
+            (2, 5),
+        )
+
+        # Edges: 0=(1->2 east, surf), 1=(3->4 north, surf), 2=(5->6 east, surf),
+        # 3=(1->7 north, surf incident to 0), 4=(8->9 north, non-surf), 5=(sp_10_11 north, surf)
+        edges = (
+            ActiveEdge(
+                edge_id="e_ew_surf",
+                src=1,
+                dst=2,
+                direction=(1, 0, 0),
+                min_length=4,
+                associated_rooms=frozenset({1, 2}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="e_ns_surf",
+                src=3,
+                dst=4,
+                direction=(0, 1, 0),
+                min_length=4,
+                associated_rooms=frozenset({3, 4}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="e_ew_collinear",
+                src=5,
+                dst=6,
+                direction=(1, 0, 0),
+                min_length=4,
+                associated_rooms=frozenset({5, 6}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="e_inc",
+                src=1,
+                dst=7,
+                direction=(0, 1, 0),
+                min_length=2,
+                associated_rooms=frozenset({1, 7}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="e_nonsurf",
+                src=8,
+                dst=9,
+                direction=(0, 1, 0),
+                min_length=4,
+                associated_rooms=frozenset({8, 9}),
+                associated_children=frozenset(),
+                is_surface_corridor=False,
+            ),
+            ActiveEdge(
+                edge_id="sp_10_11",
+                src=10,
+                dst=11,
+                direction=(0, 1, 0),
+                min_length=4,
+                associated_rooms=frozenset({10, 11}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="e_short_unit",
+                src=12,
+                dst=13,
+                direction=(0, 1, 0),
+                min_length=1,
+                associated_rooms=frozenset({12, 13}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="e_vert_surf",
+                src=14,
+                dst=15,
+                direction=(0, 0, 1),
+                min_length=1,
+                associated_rooms=frozenset({14, 15}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+        )
+        inv = ClusterInventory(
+            node=SolveTreeNode(
+                node_id="root", node_type="container", rooms=frozenset(range(1, 16))
+            ),
+            rooms=tuple(range(1, 16)),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=edges,
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15}),
+        )
+        form = ClusterFormulation(inventory=inv)
+        # 0: (-2,0,0)->(2,0,0) interior x in [-1,1], y=0, z=0
+        # 1: (0,-2,1)->(0,2,1) interior x=0, y in [-1,1], z=1 -> crosses 0 at (0,0)
+        # 2: (-1,0,2)->(3,0,2) interior x in [0,2], y=0, z=2 -> collinear overlap with 0 at x=[0,1] and crosses 1 at (0,0)
+        # 3: (1,0,0)->(1,2,0) incident to 0
+        # 4: (0,-2,1)->(0,2,1) non-surface
+        # 5: (0,-2,1)->(0,2,1) sp_ prefixed
+        # 6: (0,0,1)->(0,1,1) empty interior (length 1)
+        # 7: (0,0,0)->(0,0,2) vertical
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={
+                1: (-2, 0, 0),
+                2: (2, 0, 0),
+                3: (0, -2, 1),
+                4: (0, 2, 1),
+                5: (-1, 0, 2),
+                6: (3, 0, 2),
+                7: (1, 2, 0),
+                8: (0, -2, 1),
+                9: (0, 2, 1),
+                10: (0, -2, 1),
+                11: (0, 2, 1),
+                12: (0, 0, 1),
+                13: (0, 1, 1),
+                14: (0, 0, 0),
+                15: (0, 0, 2),
+            },
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols = [
+            v for v in detect_cluster_collisions(form, ext) if v.category == "surface_corridor_crossing"
+        ]
+        pairs = {(min(v.item_a, v.item_b), max(v.item_a, v.item_b)) for v in viols}
+        assert pairs == {(0, 1), (0, 2), (1, 2)}
+
+        # Endpoint-only overlap (bridge-adjacent edges) and same-Z crossing are NOT reported
+        ext_bridge_adj = SolvedClusterExtraction(
+            raw_parent_coords={
+                **ext.raw_parent_coords,
+                3: (2, -2, 1),  # crosses endpoint x=2 of edge 0, not interior [-1, 1]
+                4: (2, 2, 1),
+                5: (10, 10, 2),
+                6: (14, 10, 2),
+            },
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert not [
+            v
+            for v in detect_cluster_collisions(form, ext_bridge_adj)
+            if v.category == "surface_corridor_crossing"
+        ]
+
+        ext_same_z = SolvedClusterExtraction(
+            raw_parent_coords={
+                **ext.raw_parent_coords,
+                3: (0, -2, 0),
+                4: (0, 2, 0),
+                5: (10, 10, 2),
+                6: (14, 10, 2),
+            },
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert not [
+            v
+            for v in detect_cluster_collisions(form, ext_same_z)
+            if v.category == "surface_corridor_crossing"
+        ]
+
+        # MILP cut injection resolves an actual distinct-Z crossing between two unit surface corridors
+        inv_solve = ClusterInventory(
+            node=SolveTreeNode(node_id="ps", node_type="container", rooms=frozenset({1, 2, 3, 4})),
+            rooms=(1, 2, 3, 4),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="ew",
+                    src=1,
+                    dst=2,
+                    direction=(1, 0, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    is_surface_corridor=True,
+                ),
+                ActiveEdge(
+                    edge_id="ns",
+                    src=3,
+                    dst=4,
+                    direction=(0, 1, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({3, 4}),
+                    associated_children=frozenset(),
+                    is_surface_corridor=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1, 2, 3, 4}),
+        )
+        form_s = ClusterFormulation(inventory=inv_solve)
+        ext_s = SolvedClusterExtraction(
+            raw_parent_coords={1: (-1, 0, 0), 2: (1, 0, 0), 3: (0, -1, 1), 4: (0, 1, 1)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_s = [
+            v for v in detect_cluster_collisions(form_s, ext_s) if v.category == "surface_corridor_crossing"
+        ]
+        assert len(viols_s) == 1
+        assert form_s.clearance_builder.inject_clearance_cuts(viols_s, extraction=ext_s) == 1
+        ext_after = solve_and_extract(form_s, solver_name="cbc", options=LayoutOptions(timeout_seconds=10))
+        assert not [
+            v
+            for v in detect_cluster_collisions(form_s, ext_after)
+            if v.category == "surface_corridor_crossing"
+        ]
+
+    @pytest.mark.parametrize("surface_separation", [True, False])
+    def test_uncompacted_unit_surface_corridor_barrier_toggle(
+        self, surface_separation: bool
+    ) -> None:
+        """An uncompacted horizontal surface road blocks elevated surface crossings only when enabled."""
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+
+        node = SolveTreeNode(
+            node_id="unit_road_barrier",
+            node_type="container",
+            rooms=frozenset({1, 2, 3, 4, 5, 6}),
+        )
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1, 2, 3, 4, 5, 6),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                # Ground-level uncompacted road stretched over (0, 0, 0) -> (4, 0, 0)
+                ActiveEdge(
+                    edge_id="road_ew",
+                    src=1,
+                    dst=2,
+                    direction=(1, 0, 0),
+                    min_length=4,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    is_compacted=False,
+                    is_surface_corridor=True,
+                ),
+                # Non-surface vertical/planar anchor positioning elevated corridor at x=2, y=[-1..1], z=1
+                ActiveEdge(
+                    edge_id="r1_up",
+                    src=1,
+                    dst=5,
+                    direction=(0, 0, 1),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 5}),
+                    associated_children=frozenset(),
+                ),
+                ActiveEdge(
+                    edge_id="r5_south",
+                    src=5,
+                    dst=6,
+                    direction=(0, -1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({5, 6}),
+                    associated_children=frozenset(),
+                ),
+                ActiveEdge(
+                    edge_id="r6_east",
+                    src=6,
+                    dst=3,
+                    direction=(1, 0, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({6, 3}),
+                    associated_children=frozenset(),
+                ),
+                # Elevated uncompacted horizontal surface wing crossing road_ew when unconstrained
+                ActiveEdge(
+                    edge_id="wing_ns",
+                    src=3,
+                    dst=4,
+                    direction=(0, 1, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({3, 4}),
+                    associated_children=frozenset(),
+                    is_compacted=False,
+                    is_surface_corridor=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1, 2, 3, 4}) if surface_separation else frozenset(),
+        )
+        form = ClusterFormulation(inventory=inv)
+        opts = LayoutOptions(timeout_seconds=10, surface_separation=surface_separation)
+        ext = solve_cluster_with_cutting_planes(formulation=form, node=node, options=opts)
+        p1, p2, p3, p4 = (ext.raw_parent_coords[k] for k in (1, 2, 3, 4))
+        assert p1[1] == p2[1] and p1[2] != p3[2]
+        assert p3[0] == p4[0]
+        crosses_interior = p1[0] < p3[0] < p2[0] and p3[1] < p1[1] < p4[1]
+        if surface_separation:
+            assert not crosses_interior
+        else:
+            assert crosses_interior

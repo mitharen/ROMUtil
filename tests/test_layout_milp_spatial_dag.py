@@ -796,3 +796,53 @@ class TestSurfaceBoxesAndZeroShearDAG:
             ("c1", 0), ("c2", 0), "building_child_surface_child", inv, candidate_dirs=PLANAR_AND_DOWN_DIRECTIONS
         )
         assert dirs_free == list(PLANAR_AND_DOWN_DIRECTIONS)
+
+    def test_surface_corridor_crossing_uses_strict_interior_bounds(self) -> None:
+        """Verify surface_corridor_crossing resolves strict interior (full=False) bounds."""
+        from romutil.layout.milp.clearance import CorridorClearanceBox
+        from romutil.layout.milp.spatial_dag import get_entity_spatial_bounds
+
+        inv = ClusterInventory(
+            node=SolveTreeNode(node_id="p", node_type="container", rooms=frozenset({1, 2})),
+            rooms=(1, 2),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="surf_ew",
+                    src=1,
+                    dst=2,
+                    direction=(1, 0, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    is_surface_corridor=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1, 2}),
+        )
+
+        # Strict interior offsets X by +1 / -1, unlike full=True corridor_crossing (0 / 0)
+        b_int = get_entity_spatial_bounds(0, "surface_corridor_crossing", inv, is_item_a=True)
+        b_box = get_entity_spatial_bounds(
+            CorridorClearanceBox(edge_index=0, edge_id="surf_ew"),
+            "surface_corridor_crossing",
+            inv,
+            is_item_a=False,
+        )
+        b_full = get_entity_spatial_bounds(0, "corridor_crossing", inv, is_item_a=True)
+        assert b_int is not None and b_int == b_box
+        assert b_int[0].min_const == 1 and b_int[0].max_const == -1
+        assert b_full is not None and b_full[0].min_const == 0 and b_full[0].max_const == 0
+
+        # Invalid/missing guards
+        assert get_entity_spatial_bounds(0, "surface_corridor_crossing", None) is None
+        assert get_entity_spatial_bounds(-1, "surface_corridor_crossing", inv) is None
+        assert get_entity_spatial_bounds(5, "surface_corridor_crossing", inv) is None
+        assert get_entity_spatial_bounds("bad", "surface_corridor_crossing", inv) is None

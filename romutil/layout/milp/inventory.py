@@ -686,24 +686,49 @@ def _derive_filtered_child_boxes(
     project_z0: bool,
     boundary_ports: frozenset[int] | None = None,
     room_extents: Mapping[int, tuple[int, int]] | None = None,
+    include_surface_corridors: bool = False,
 ) -> tuple[BoundingBox3D, ...]:
     """Derive orthogonal keep-out boxes for interior child rooms matching allowed_rooms."""
-    if not allowed_rooms:
+    surf_corrs = (
+        child_solution.metadata.get("surface_corridor_coordinates")
+        if include_surface_corridors and child_solution.metadata
+        else None
+    )
+    if not allowed_rooms and not surf_corrs:
         return ()
     if boundary_ports is None:
         boundary_ports = frozenset(get_child_boundary_ports(child))
     extents = room_extents or {}
 
-    all_coords = child_solution.metadata.get("all_room_coordinates")
+    all_coords = (
+        child_solution.metadata.get("all_room_coordinates") if child_solution.metadata else None
+    )
     source_coords = all_coords if all_coords else child_solution.local_coordinates
 
     cells: set[Coord3D] = set()
-    for u, coord in source_coords.items():
-        if isinstance(u, int) and u in allowed_rooms and u not in boundary_ports:
+    if allowed_rooms:
+        for u, coord in source_coords.items():
+            if isinstance(u, int) and u in allowed_rooms and u not in boundary_ports:
+                target_z = 0 if project_z0 else coord.z
+                cells.update(
+                    _expand_room_cells(Coord3D(coord.x, coord.y, target_z), extents.get(u, (0, 0)))
+                )
+
+    if surf_corrs:
+        port_coords_map = getattr(child_solution, "port_coordinates", {}) or {}
+        port_xy: set[tuple[int, int]] = set()
+        for p in boundary_ports:
+            p_coord = source_coords.get(p)
+            if p_coord is None:
+                p_coord = port_coords_map.get(p)
+            if p_coord is not None:
+                for c in _expand_room_cells(p_coord, extents.get(p, (0, 0))):
+                    port_xy.add((c.x, c.y))
+        for coord in surf_corrs.values():
+            if (coord.x, coord.y) in port_xy:
+                continue
             target_z = 0 if project_z0 else coord.z
-            cells.update(
-                _expand_room_cells(Coord3D(coord.x, coord.y, target_z), extents.get(u, (0, 0)))
-            )
+            cells.add(Coord3D(coord.x, coord.y, target_z))
 
     if not cells:
         return ()
@@ -731,6 +756,7 @@ def derive_child_surface_boxes(
         project_z0=True,
         boundary_ports=boundary_ports,
         room_extents=room_extents,
+        include_surface_corridors=True,
     )
 
 
@@ -750,6 +776,7 @@ def derive_child_surface_3d_boxes(
         project_z0=False,
         boundary_ports=boundary_ports,
         room_extents=room_extents,
+        include_surface_corridors=True,
     )
 
 
@@ -2097,13 +2124,29 @@ def _finalize_active_edges(
         is_compacted = bool(le is not None and le.metadata and le.metadata.get("is_compacted"))
         corridor = le.metadata.get("corridor") if (le is not None and le.metadata) else None
         t_ext = corridor.transverse_extent if corridor is not None else (0, 0)
-        is_surf_corr = bool(
-            is_compacted
-            and corridor is not None
-            and any(v in surface_rooms for v in corridor.intermediate_vnums)
-        )
-
         dx, dy, dz = ae.direction
+        is_non_traversable = bool(
+            le is not None and le.metadata and le.metadata.get("traversable") is False
+        )
+        is_horiz_cardinal = dz == 0 and sum(1 for c in ae.direction if c != 0) == 1
+        is_surf_corr = bool(
+            is_horiz_cardinal
+            and not ae.edge_id.startswith("wr_")
+            and not is_non_traversable
+            and (
+                (
+                    is_compacted
+                    and corridor is not None
+                    and any(v in surface_rooms for v in corridor.intermediate_vnums)
+                )
+                or (
+                    isinstance(src_vnum, int)
+                    and isinstance(dst_vnum, int)
+                    and src_vnum in surface_rooms
+                    and dst_vnum in surface_rooms
+                )
+            )
+        )
         indep = bool(
             le is not None
             and le.displacement is not None

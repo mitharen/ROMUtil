@@ -325,21 +325,21 @@ def get_entity_spatial_bounds(
             )
             return _extract_child_box_bounds(item, inventory, attr_name)
 
-    if category == "corridor_crossing":
+    if category in ("corridor_crossing", "surface_corridor_crossing"):
         if inventory is None:
             return None
+        active_edges = getattr(inventory, "active_edges", ())
         if hasattr(item, "edge_index"):
             idx = item.edge_index
-            active_edges = getattr(inventory, "active_edges", ())
-            if idx < 0 or idx >= len(active_edges):
-                return None
-            return _get_corridor_bounds(active_edges[idx], inventory, full=True)
         elif isinstance(item, int):
-            active_edges = getattr(inventory, "active_edges", ())
-            if item < 0 or item >= len(active_edges):
-                return None
-            return _get_corridor_bounds(active_edges[item], inventory, full=True)
-        return None
+            idx = item
+        else:
+            return None
+        if idx < 0 or idx >= len(active_edges):
+            return None
+        return _get_corridor_bounds(
+            active_edges[idx], inventory, full=(category == "corridor_crossing")
+        )
 
     return None
 
