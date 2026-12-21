@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 from dataclasses import dataclass, field
 from typing import Any, Collection, Mapping, Sequence
 import weakref
@@ -27,7 +28,7 @@ from romutil.layout.positional_dag import (
     NodeRef,
     PositionalConstraintDAG,
 )
-from romutil.models import compute_room_footprints, is_surface_terrain, scale_to_extent
+from romutil.models import TerrainType, compute_room_footprints, is_surface_terrain, scale_to_extent
 from romutil.relationships import AxisConstraint
 from romutil.types import Coord3D, LayoutOptions
 
@@ -298,6 +299,9 @@ class ClusterInventory:
     axis_constraints: tuple[ClusterAxisConstraint, ...] = ()
     surface_rooms: frozenset[int] = frozenset()
     child_surface_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = field(default_factory=dict)
+    ground_inside_rooms: frozenset[int] = frozenset()
+    child_building_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = field(default_factory=dict)
+    child_surface_3d_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = field(default_factory=dict)
 
 
 def get_child_boundary_ports(child: SolveTreeNode) -> set[int]:
@@ -615,6 +619,97 @@ def _collect_surface_rooms(graph: LayoutGraph) -> frozenset[int]:
     return frozenset(surface)
 
 
+def _collect_ground_inside_rooms(
+    graph: LayoutGraph,
+    surface_rooms: frozenset[int],
+) -> frozenset[int]:
+    """Collect ground-level INSIDE rooms reachable horizontally (dz == 0) from surface rooms."""
+    if not surface_rooms:
+        return frozenset()
+    h_adj: dict[int, set[int]] = collections.defaultdict(set)
+    planar_corridors: list[LayoutEdge] = []
+    for edge in graph.edges:
+        if edge.cut:
+            continue
+        try:
+            _dx, _dy, dz = get_edge_displacement(edge)
+        except ValueError:
+            continue
+        if dz != 0:
+            continue
+        h_adj[edge.src].add(edge.dst)
+        h_adj[edge.dst].add(edge.src)
+        corr = edge.metadata.get("corridor") if edge.metadata else None
+        if corr is not None and corr.intermediate_vnums:
+            planar_corridors.append(edge)
+
+    seeds = {
+        vnum
+        for vnum in surface_rooms
+        if vnum in graph.rooms and vnum not in graph.virtual_rooms
+    }
+    ground_inside: set[int] = set()
+    visited = set(seeds)
+    queue = collections.deque(seeds)
+    while queue:
+        u = queue.popleft()
+        for nb in h_adj.get(u, ()):
+            if nb in visited or nb not in graph.rooms or nb in graph.virtual_rooms:
+                continue
+            if getattr(graph.rooms[nb], "terrain", None) == TerrainType.INSIDE:
+                visited.add(nb)
+                ground_inside.add(nb)
+                queue.append(nb)
+
+    for edge in planar_corridors:
+        if edge.src not in visited or edge.dst not in visited:
+            continue
+        corr = edge.metadata["corridor"]
+        inter_surf = getattr(corr, "intermediate_surface", ())
+        if len(inter_surf) == len(corr.intermediate_vnums):
+            for vnum, is_surf in zip(corr.intermediate_vnums, inter_surf):
+                if not is_surf and vnum not in surface_rooms:
+                    ground_inside.add(vnum)
+        elif edge.src in ground_inside and edge.dst in ground_inside:
+            for vnum in corr.intermediate_vnums:
+                if vnum not in surface_rooms:
+                    ground_inside.add(vnum)
+
+    return frozenset(ground_inside)
+
+
+def _derive_filtered_child_boxes(
+    child: SolveTreeNode,
+    child_solution: NodeSolution,
+    *,
+    allowed_rooms: frozenset[int],
+    project_z0: bool,
+    boundary_ports: frozenset[int] | None = None,
+    room_extents: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[BoundingBox3D, ...]:
+    """Derive orthogonal keep-out boxes for interior child rooms matching allowed_rooms."""
+    if not allowed_rooms:
+        return ()
+    if boundary_ports is None:
+        boundary_ports = frozenset(get_child_boundary_ports(child))
+    extents = room_extents or {}
+
+    all_coords = child_solution.metadata.get("all_room_coordinates")
+    source_coords = all_coords if all_coords else child_solution.local_coordinates
+
+    cells: set[Coord3D] = set()
+    for u, coord in source_coords.items():
+        if isinstance(u, int) and u in allowed_rooms and u not in boundary_ports:
+            target_z = 0 if project_z0 else coord.z
+            cells.update(
+                _expand_room_cells(Coord3D(coord.x, coord.y, target_z), extents.get(u, (0, 0)))
+            )
+
+    if not cells:
+        return ()
+    return decompose_into_orthogonal_sub_boxes(cells)
+
+
 def derive_child_surface_boxes(
     child: SolveTreeNode,
     child_solution: NodeSolution,
@@ -629,25 +724,52 @@ def derive_child_surface_boxes(
     vertically above or below a boundary port retains its XY keep-out footprint for
     unrelated surface entities.
     """
-    if not surface_rooms:
-        return ()
-    if boundary_ports is None:
-        boundary_ports = frozenset(get_child_boundary_ports(child))
-    extents = room_extents or {}
+    return _derive_filtered_child_boxes(
+        child=child,
+        child_solution=child_solution,
+        allowed_rooms=surface_rooms,
+        project_z0=True,
+        boundary_ports=boundary_ports,
+        room_extents=room_extents,
+    )
 
-    all_coords = child_solution.metadata.get("all_room_coordinates")
-    source_coords = all_coords if all_coords else child_solution.local_coordinates
 
-    surface_cells: set[Coord3D] = set()
-    for u, coord in source_coords.items():
-        if isinstance(u, int) and u in surface_rooms and u not in boundary_ports:
-            surface_cells.update(
-                _expand_room_cells(Coord3D(coord.x, coord.y, 0), extents.get(u, (0, 0)))
-            )
+def derive_child_surface_3d_boxes(
+    child: SolveTreeNode,
+    child_solution: NodeSolution,
+    *,
+    surface_rooms: frozenset[int],
+    boundary_ports: frozenset[int] | None = None,
+    room_extents: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[BoundingBox3D, ...]:
+    """Derive true-Z orthogonal keep-out boxes for interior surface rooms of a child."""
+    return _derive_filtered_child_boxes(
+        child=child,
+        child_solution=child_solution,
+        allowed_rooms=surface_rooms,
+        project_z0=False,
+        boundary_ports=boundary_ports,
+        room_extents=room_extents,
+    )
 
-    if not surface_cells:
-        return ()
-    return decompose_into_orthogonal_sub_boxes(surface_cells)
+
+def derive_child_building_boxes(
+    child: SolveTreeNode,
+    child_solution: NodeSolution,
+    *,
+    ground_inside_rooms: frozenset[int],
+    boundary_ports: frozenset[int] | None = None,
+    room_extents: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[BoundingBox3D, ...]:
+    """Derive true-Z orthogonal keep-out boxes for interior ground-level INSIDE rooms of a child."""
+    return _derive_filtered_child_boxes(
+        child=child,
+        child_solution=child_solution,
+        allowed_rooms=ground_inside_rooms,
+        project_z0=False,
+        boundary_ports=boundary_ports,
+        room_extents=room_extents,
+    )
 
 
 class SplitPairHandler:
@@ -2448,11 +2570,18 @@ def inventory_cluster(
     )
     aligned_children.update(bridge_res.aligned_children)
 
-    # 4. Keep-out sub-boxes (physical 3D and ground-surface 2D) for children
+    # 4. Keep-out sub-boxes (physical 3D, ground-surface 2D/3D, and ground-level INSIDE buildings) for children
     use_surface_sep = options is None or bool(getattr(options, "surface_separation", True))
     surface_rooms = _collect_surface_rooms(graph) if use_surface_sep else frozenset()
+    ground_inside_rooms = (
+        _collect_ground_inside_rooms(graph, surface_rooms)
+        if (use_surface_sep and surface_rooms)
+        else frozenset()
+    )
     child_sub_boxes: dict[str, tuple[BoundingBox3D, ...]] = {}
     child_surface_boxes: dict[str, tuple[BoundingBox3D, ...]] = {}
+    child_surface_3d_boxes: dict[str, tuple[BoundingBox3D, ...]] = {}
+    child_building_boxes: dict[str, tuple[BoundingBox3D, ...]] = {}
     for child in children:
         if child.node_id in child_solutions:
             child_ports = set(get_child_boundary_ports(child))
@@ -2465,25 +2594,47 @@ def inventory_cluster(
                 (child_ports | set(child_solutions[child.node_id].local_coordinates.keys()))
                 & (set(rooms) | set(boundary_ports))
             )
+            frozen_ports = frozenset(child_ports)
+            c_sol = child_solutions[child.node_id]
             child_sub_boxes[child.node_id] = derive_child_sub_boxes(
                 child=child,
-                child_solution=child_solutions[child.node_id],
-                boundary_ports=frozenset(child_ports),
+                child_solution=c_sol,
+                boundary_ports=frozen_ports,
                 room_extents=room_extents,
             )
             if use_surface_sep and surface_rooms:
                 child_surface_boxes[child.node_id] = derive_child_surface_boxes(
                     child=child,
-                    child_solution=child_solutions[child.node_id],
+                    child_solution=c_sol,
                     surface_rooms=surface_rooms,
-                    boundary_ports=frozenset(child_ports),
+                    boundary_ports=frozen_ports,
+                    room_extents=room_extents,
+                )
+                child_surface_3d_boxes[child.node_id] = derive_child_surface_3d_boxes(
+                    child=child,
+                    child_solution=c_sol,
+                    surface_rooms=surface_rooms,
+                    boundary_ports=frozen_ports,
                     room_extents=room_extents,
                 )
             else:
                 child_surface_boxes[child.node_id] = ()
+                child_surface_3d_boxes[child.node_id] = ()
+            if use_surface_sep and ground_inside_rooms:
+                child_building_boxes[child.node_id] = derive_child_building_boxes(
+                    child=child,
+                    child_solution=c_sol,
+                    ground_inside_rooms=ground_inside_rooms,
+                    boundary_ports=frozen_ports,
+                    room_extents=room_extents,
+                )
+            else:
+                child_building_boxes[child.node_id] = ()
         else:
             child_sub_boxes[child.node_id] = ()
             child_surface_boxes[child.node_id] = ()
+            child_surface_3d_boxes[child.node_id] = ()
+            child_building_boxes[child.node_id] = ()
 
     # 5. Direct internal and boundary interface edges
     direct_edges = _build_internal_room_edges(
@@ -2541,6 +2692,9 @@ def inventory_cluster(
         axis_constraints=axis_constraints,
         surface_rooms=surface_rooms,
         child_surface_boxes=child_surface_boxes,
+        ground_inside_rooms=ground_inside_rooms,
+        child_building_boxes=child_building_boxes,
+        child_surface_3d_boxes=child_surface_3d_boxes,
     )
 
 
@@ -2557,7 +2711,9 @@ __all__ = [
     "SoftAttractionEdge",
     "SplitPairHandler",
     "SplitPairResult",
+    "derive_child_building_boxes",
     "derive_child_sub_boxes",
+    "derive_child_surface_3d_boxes",
     "derive_child_surface_boxes",
     "get_all_child_coordinates",
     "get_child_boundary_ports",

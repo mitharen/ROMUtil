@@ -2036,3 +2036,80 @@ class TestMidgaardRegionRelationshipsCatalog:
         }
         dylan_surface_xy = {(c[v].x, c[v].y) for v in dylan_surface}
         assert not (mg_surface_xy & dylan_surface_xy)
+
+    def test_mahntor_keep_clear_of_wyvern_trails_and_buildings(self) -> None:
+        """Mahn-Tor Keep stays clear of Wyvern's outdoor trails automatically and all rooms with the hint."""
+        from collections import defaultdict
+        from romutil.layout.milp.inventory import _collect_ground_inside_rooms, _collect_surface_rooms
+        from romutil.models import is_surface_terrain
+
+        subset_files = ("thalos.are", "mahntor.are", "wyvern.are", "canyon.are")
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in subset_files
+        ]
+        wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="mahntor_wyvern"))
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        subset_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
+        assert any(
+            r.kind is RelationshipKind.AXIS_CONSTRAINT
+            and r.src == 2397
+            and r.dst == 1712
+            and r.relation is AxisRelation.NORTH_OF
+            for r in subset_rels
+        )
+        rels_without_hint = tuple(
+            r for r in subset_rels if not (r.src == 2397 and r.dst == 1712)
+        )
+
+        # Part A: Without the #2397 north_of #1712 hint, surface and building-over-surface clearance
+        # prevent any Mahn-Tor surface or Keep ground-level INSIDE room from overhanging Wyvern trails.
+        sol_a = HierarchicalLayoutSolver().solve(
+            wg,
+            LayoutOptions(timeout_seconds=15, relationships=rels_without_hint, surface_separation=True),
+        )
+        assert_zero_coordinate_collisions(sol_a)
+        ca = sol_a.coordinates
+        lg_a = LayoutGraph.from_world_graph(wg, rels_without_hint)
+        surf_a = _collect_surface_rooms(lg_a)
+        gi_a = _collect_ground_inside_rooms(lg_a, surf_a)
+
+        surf_xy_a: dict[tuple[int, int], set[str]] = defaultdict(set)
+        for v, r in wg.rooms.items():
+            if v in surf_a:
+                surf_xy_a[(ca[v].x, ca[v].y)].add(r.area_file)
+        assert not [xy for xy, areas in surf_xy_a.items() if len(areas) > 1]
+
+        wv_trail_cells = {
+            (ca[v].x, ca[v].y): ca[v].z
+            for v, r in wg.rooms.items()
+            if r.area_file == "wyvern.are" and v in surf_a
+        }
+        # Include the straight horizontal #5267 -> #1701 -> #1702 road segment
+        for u, v in ((5267, 1701), (1701, 1702)):
+            if ca[u].y == ca[v].y:
+                for x in range(min(ca[u].x, ca[v].x), max(ca[u].x, ca[v].x) + 1):
+                    wv_trail_cells.setdefault((x, ca[u].y), ca[u].z)
+        for v, r in wg.rooms.items():
+            if r.area_file == "mahntor.are" and v in gi_a:
+                xy = (ca[v].x, ca[v].y)
+                if xy in wv_trail_cells:
+                    assert ca[v].z <= wv_trail_cells[xy]
+
+        # Part B: With the #2397 north_of #1712 hint, Mahn-Tor and Wyvern share ZERO XY cells of any terrain.
+        sol_b = HierarchicalLayoutSolver().solve(
+            wg,
+            LayoutOptions(timeout_seconds=15, relationships=subset_rels, surface_separation=True),
+        )
+        assert_zero_coordinate_collisions(sol_b)
+        cb = sol_b.coordinates
+        assert cb[2397].y > cb[1712].y
+        mt_xy_b = {(cb[v].x, cb[v].y) for v, r in wg.rooms.items() if r.area_file == "mahntor.are"}
+        wv_xy_b = {(cb[v].x, cb[v].y) for v, r in wg.rooms.items() if r.area_file == "wyvern.are"}
+        assert not (mt_xy_b & wv_xy_b)
+        surf_xy_b: dict[tuple[int, int], set[str]] = defaultdict(set)
+        for v, r in wg.rooms.items():
+            if is_surface_terrain(r.terrain):
+                surf_xy_b[(cb[v].x, cb[v].y)].add(r.area_file)
+        assert not [xy for xy, areas in surf_xy_b.items() if len(areas) > 1]

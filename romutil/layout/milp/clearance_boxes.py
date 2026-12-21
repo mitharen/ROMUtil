@@ -286,18 +286,89 @@ def _cells_2d_to_x_runs(pts_2d: set[tuple[int, int]]) -> list[tuple[int, int, in
     return runs
 
 
-def _minkowski_diff_2d(
+def _merge_x_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Sort and merge overlapping or adjacent inclusive 1D integer intervals."""
+    if not intervals:
+        return []
+    intervals.sort()
+    merged: list[tuple[int, int]] = [intervals[0]]
+    for lo, hi in intervals[1:]:
+        prev_lo, prev_hi = merged[-1]
+        if lo <= prev_hi + 1:
+            if hi > prev_hi:
+                merged[-1] = (prev_lo, hi)
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def max_rect_2d_from_intervals(
+    merged_by_y: Mapping[int, Sequence[tuple[int, int]]],
+    sx: int,
+    sy: int,
+) -> tuple[int, int, int, int] | None:
+    """Return the maximum-area solid rectangle in merged X-interval rows containing (sx, sy)."""
+
+    def _containing_interval(y: int) -> tuple[int, int] | None:
+        for lo, hi in merged_by_y.get(y, ()):
+            if lo > sx:
+                break
+            if lo <= sx <= hi:
+                return (lo, hi)
+        return None
+
+    seed_iv = _containing_interval(sy)
+    if seed_iv is None:
+        return None
+
+    left: dict[int, int] = {sy: seed_iv[0]}
+    right: dict[int, int] = {sy: seed_iv[1]}
+
+    y_lo = sy
+    while (iv := _containing_interval(y_lo - 1)) is not None:
+        y_lo -= 1
+        left[y_lo], right[y_lo] = iv
+
+    y_hi = sy
+    while (iv := _containing_interval(y_hi + 1)) is not None:
+        y_hi += 1
+        left[y_hi], right[y_hi] = iv
+
+    min_x = min(left.values())
+    max_x = max(right.values())
+    best_score: tuple[int, int, int, int, int] = (-1, 0, 0, 0, 0)
+    best_rect = (sx, sx, sy, sy)
+    for y0 in range(y_lo, sy + 1):
+        cur_l = min_x
+        cur_r = max_x
+        for y in range(y0, sy + 1):
+            cur_l = max(cur_l, left[y])
+            cur_r = min(cur_r, right[y])
+        for y1 in range(sy, y_hi + 1):
+            cur_l = max(cur_l, left[y1])
+            cur_r = min(cur_r, right[y1])
+            area = (cur_r - cur_l + 1) * (y1 - y0 + 1)
+            score = (area, -cur_l, -y0, cur_r, y1)
+            if score > best_score:
+                best_score = score
+                best_rect = (cur_l, cur_r, y0, y1)
+
+    return best_rect
+
+
+def _minkowski_diff_2d_intervals(
     s2: set[tuple[int, int]],
     s1: set[tuple[int, int]],
     *,
-    max_run_pairs: int = 50_000,
-    max_output_cells: int = 100_000,
-) -> set[tuple[int, int]] | None:
-    """Compute the 2D Minkowski difference ``{(x2 - x1, y2 - y1)}`` via X-run interval merging."""
-    if not s1 or not s2:
-        return set()
-    r1 = _cells_2d_to_x_runs(s1)
-    r2 = _cells_2d_to_x_runs(s2)
+    max_run_pairs: int = 500_000,
+    r2_cached: Sequence[tuple[int, int, int]] | None = None,
+    r1_cached: Sequence[tuple[int, int, int]] | None = None,
+) -> dict[int, list[tuple[int, int]]] | None:
+    """Compute the 2D Minkowski difference ``{(x2 - x1, y2 - y1)}`` as merged X-intervals by dy."""
+    r1 = r1_cached if r1_cached is not None else _cells_2d_to_x_runs(s1)
+    r2 = r2_cached if r2_cached is not None else _cells_2d_to_x_runs(s2)
+    if not r1 or not r2:
+        return {}
     if len(r1) * len(r2) > max_run_pairs:
         return None
 
@@ -306,22 +377,7 @@ def _minkowski_diff_2d(
         for y1, x1_lo, x1_hi in r1:
             intervals_by_dy[y2 - y1].append((x2_lo - x1_hi, x2_hi - x1_lo))
 
-    out: set[tuple[int, int]] = set()
-    for dy, intervals in intervals_by_dy.items():
-        intervals.sort()
-        merged: list[tuple[int, int]] = [intervals[0]]
-        for lo, hi in intervals[1:]:
-            prev_lo, prev_hi = merged[-1]
-            if lo <= prev_hi + 1:
-                if hi > prev_hi:
-                    merged[-1] = (prev_lo, hi)
-            else:
-                merged.append((lo, hi))
-        for lo, hi in merged:
-            if len(out) + (hi - lo + 1) > max_output_cells:
-                return None
-            out.update((dx, dy) for dx in range(lo, hi + 1))
-    return out
+    return {dy: _merge_x_intervals(ivs) for dy, ivs in intervals_by_dy.items()}
 
 
 def compute_planar_component_sizes(inventory: ClusterInventory) -> dict[int | str, int]:
@@ -499,6 +555,35 @@ class ExactCollisionCutGrower:
                 if cells_2d:
                     self._child_surface_cells_2d[cid] = cells_2d
 
+        self._child_building_cells_by_z: dict[str, dict[int, set[tuple[int, int]]]] = {}
+        raw_building_boxes = getattr(inventory, "child_building_boxes", {})
+        if isinstance(raw_building_boxes, Mapping):
+            for cid, sbs in raw_building_boxes.items():
+                cells = sub_boxes_to_cells(sbs)
+                if cells:
+                    by_z_b: dict[int, set[tuple[int, int]]] = collections.defaultdict(set)
+                    for x, y, z in cells:
+                        by_z_b[z].add((x, y))
+                    self._child_building_cells_by_z[cid] = by_z_b
+
+        self._child_surface_3d_cells_by_z: dict[str, dict[int, set[tuple[int, int]]]] = {}
+        raw_surface_3d_boxes = getattr(inventory, "child_surface_3d_boxes", {})
+        if isinstance(raw_surface_3d_boxes, Mapping):
+            for cid, sbs in raw_surface_3d_boxes.items():
+                cells = sub_boxes_to_cells(sbs)
+                if cells:
+                    by_z_s: dict[int, set[tuple[int, int]]] = collections.defaultdict(set)
+                    for x, y, z in cells:
+                        by_z_s[z].add((x, y))
+                    self._child_surface_3d_cells_by_z[cid] = by_z_s
+
+        self._child_surface_x_runs: dict[str, list[tuple[int, int, int]]] = {}
+        self._mink_child_cache: dict[tuple[str, str, int], dict[int, list[tuple[int, int]]] | None] = {}
+        self._mink_surface_cache: dict[tuple[str, str], dict[int, list[tuple[int, int]]] | None] = {}
+        self._mink_building_surface_cache: dict[
+            tuple[str, str, int], dict[int, list[tuple[int, int]]] | None
+        ] = {}
+
         self._planar_comp_sizes = compute_planar_component_sizes(inventory)
         self._hole_filled_cache: dict[tuple[str, int, int], set[tuple[int, int]]] = {}
 
@@ -572,6 +657,8 @@ class ExactCollisionCutGrower:
             return self._grow_surface_room_child_cut(item_a, item_b, extraction)
         if category == "surface_corridor_child":
             return self._grow_surface_corridor_child_cut(item_a, item_b, extraction)
+        if category == "building_child_surface_child":
+            return self._grow_building_child_surface_child_cut(item_a, item_b, extraction)
         return None
 
     def _grow_child_child_cut(
@@ -606,25 +693,40 @@ class ExactCollisionCutGrower:
         dz_locked = get_locked_z_diff(self.spatial_dag, c1, 0, c2, 0)
 
         if dz_locked is not None:
-            o1_by_z = self._child_cells_by_z.get(c1, {})
-            o2_by_z = self._child_cells_by_z.get(c2, {})
-            p_size1 = self._planar_comp_sizes.get(c1, 1)
-            p_size2 = self._planar_comp_sizes.get(c2, 1)
-            mink_2d: set[tuple[int, int]] = set()
-            for z1 in o1_by_z:
-                z2 = z1 + dz_locked
-                if z2 not in o2_by_z:
-                    continue
-                s1 = self._get_hole_filled_slice(c1, z1, max(0, p_size2 - 1))
-                s2 = self._get_hole_filled_slice(c2, z2, max(0, p_size1 - 1))
-                slice_mink = _minkowski_diff_2d(s2, s1)
-                if slice_mink is None:
-                    return None
-                mink_2d |= slice_mink
-            if (dx_cur, dy_cur) not in mink_2d:
+            cache_key = (c1, c2, dz_locked)
+            if cache_key in self._mink_child_cache:
+                mink_rows = self._mink_child_cache[cache_key]
+            else:
+                o1_by_z = self._child_cells_by_z.get(c1, {})
+                o2_by_z = self._child_cells_by_z.get(c2, {})
+                p_size1 = self._planar_comp_sizes.get(c1, 1)
+                p_size2 = self._planar_comp_sizes.get(c2, 1)
+                combined_by_dy: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
+                aborted = False
+                for z1 in o1_by_z:
+                    z2 = z1 + dz_locked
+                    if z2 not in o2_by_z:
+                        continue
+                    s1 = self._get_hole_filled_slice(c1, z1, max(0, p_size2 - 1))
+                    s2 = self._get_hole_filled_slice(c2, z2, max(0, p_size1 - 1))
+                    slice_mink = _minkowski_diff_2d_intervals(s2, s1)
+                    if slice_mink is None:
+                        aborted = True
+                        break
+                    for dy, ivs in slice_mink.items():
+                        combined_by_dy[dy].extend(ivs)
+                mink_rows = (
+                    None
+                    if aborted
+                    else {dy: _merge_x_intervals(ivs) for dy, ivs in combined_by_dy.items()}
+                )
+                self._mink_child_cache[cache_key] = mink_rows
+            if mink_rows is None:
                 return None
-            rx0, rx1, ry0, ry1 = max_rect_2d_containing(mink_2d, dx_cur, dy_cur)
-            box = BoundingBox3D(rx0, rx1, ry0, ry1, dz_locked, dz_locked)
+            rect = max_rect_2d_from_intervals(mink_rows, dx_cur, dy_cur)
+            if rect is None:
+                return None
+            box = BoundingBox3D(rect[0], rect[1], rect[2], rect[3], dz_locked, dz_locked)
             candidate_dirs: Sequence[str] = _PLANAR_DIRS
         else:
             if len(o1) * len(o2) > 25_000:
@@ -895,11 +997,26 @@ class ExactCollisionCutGrower:
         p2 = extraction.raw_child_offsets[c2]
         dx_cur, dy_cur = p1[0] - p2[0], p1[1] - p2[1]
 
-        mink_2d = _minkowski_diff_2d(o2_2d, o1_2d)
-        if mink_2d is None or (dx_cur, dy_cur) not in mink_2d:
+        cache_key = (c1, c2)
+        if cache_key in self._mink_surface_cache:
+            mink_rows = self._mink_surface_cache[cache_key]
+        else:
+            r1 = self._child_surface_x_runs.get(c1)
+            if r1 is None:
+                r1 = _cells_2d_to_x_runs(o1_2d)
+                self._child_surface_x_runs[c1] = r1
+            r2 = self._child_surface_x_runs.get(c2)
+            if r2 is None:
+                r2 = _cells_2d_to_x_runs(o2_2d)
+                self._child_surface_x_runs[c2] = r2
+            mink_rows = _minkowski_diff_2d_intervals(o2_2d, o1_2d, r2_cached=r2, r1_cached=r1)
+            self._mink_surface_cache[cache_key] = mink_rows
+        if mink_rows is None:
             return None
-        rx0, rx1, ry0, ry1 = max_rect_2d_containing(mink_2d, dx_cur, dy_cur)
-        box = BoundingBox3D(rx0, rx1, ry0, ry1, 0, 0)
+        rect = max_rect_2d_from_intervals(mink_rows, dx_cur, dy_cur)
+        if rect is None:
+            return None
+        box = BoundingBox3D(rect[0], rect[1], rect[2], rect[3], 0, 0)
 
         zero_dirs = filter_box_directions(
             self.zero_shear_dag,
@@ -915,6 +1032,90 @@ class ExactCollisionCutGrower:
             norm_key=("mink_surface_child_child", c1, c2, box),
             entity_a=c1,
             target_child_id=c2,
+            obstacle_box=box,
+            valid_dirs=tuple(zero_dirs),
+        )
+
+    def _grow_building_child_surface_child_cut(
+        self,
+        item_a: Any,
+        item_b: Any,
+        extraction: SolvedClusterExtraction,
+    ) -> GrownClearanceCut | None:
+        ref_a = _unwrap_child_ref(item_a)
+        ref_b = _unwrap_child_ref(item_b)
+        if ref_a is None or ref_b is None:
+            return None
+        c_bldg, c_surf = ref_a[0], ref_b[0]
+        if c_bldg == c_surf:
+            return None
+
+        b_by_z = self._child_building_cells_by_z.get(c_bldg)
+        s_by_z = self._child_surface_3d_cells_by_z.get(c_surf)
+        if (
+            not b_by_z
+            or not s_by_z
+            or c_bldg not in extraction.raw_child_offsets
+            or c_surf not in extraction.raw_child_offsets
+        ):
+            return None
+
+        dz_locked = get_locked_z_diff(self.spatial_dag, c_bldg, 0, c_surf, 0)
+        if dz_locked is None:
+            return None
+
+        cache_key = (c_bldg, c_surf, dz_locked)
+        if cache_key in self._mink_building_surface_cache:
+            mink_rows = self._mink_building_surface_cache[cache_key]
+        else:
+            s_z_levels = sorted(s_by_z)
+            s_idx = 0
+            s_below_2d: set[tuple[int, int]] = set()
+            combined_by_dy: dict[int, list[tuple[int, int]]] = collections.defaultdict(list)
+            aborted = False
+            for b_z in sorted(b_by_z):
+                while s_idx < len(s_z_levels) and s_z_levels[s_idx] < b_z + dz_locked:
+                    s_below_2d |= s_by_z[s_z_levels[s_idx]]
+                    s_idx += 1
+                if not s_below_2d:
+                    continue
+                slice_mink = _minkowski_diff_2d_intervals(s_below_2d, b_by_z[b_z])
+                if slice_mink is None:
+                    aborted = True
+                    break
+                for dy, ivs in slice_mink.items():
+                    combined_by_dy[dy].extend(ivs)
+            mink_rows = (
+                None
+                if aborted
+                else {dy: _merge_x_intervals(ivs) for dy, ivs in combined_by_dy.items()}
+            )
+            self._mink_building_surface_cache[cache_key] = mink_rows
+        if mink_rows is None:
+            return None
+
+        p_b = extraction.raw_child_offsets[c_bldg]
+        p_s = extraction.raw_child_offsets[c_surf]
+        dx_cur, dy_cur = p_b[0] - p_s[0], p_b[1] - p_s[1]
+        rect = max_rect_2d_from_intervals(mink_rows, dx_cur, dy_cur)
+        if rect is None:
+            return None
+        box = BoundingBox3D(rect[0], rect[1], rect[2], rect[3], 0, 0)
+
+        zero_dirs = filter_box_directions(
+            self.zero_shear_dag,
+            _point_node_bounds(c_bldg),
+            _child_offset_bounds(c_surf, box),
+            _PLANAR_DIRS,
+        )
+        if not zero_dirs:
+            return None
+
+        return GrownClearanceCut(
+            kind="mink_building_child_surface_child",
+            norm_key=("mink_building_child_surface_child", c_bldg, c_surf, box),
+            entity_a=c_bldg,
+            target_child_id=c_surf,
             obstacle_box=box,
             valid_dirs=tuple(zero_dirs),
         )
@@ -1107,5 +1308,6 @@ __all__ = [
     "get_locked_z_diff",
     "max_box_3d_containing",
     "max_rect_2d_containing",
+    "max_rect_2d_from_intervals",
     "sub_boxes_to_cells",
 ]

@@ -24,7 +24,7 @@ from romutil.layout.milp.clearance import (
     ClearanceViolation,
     VIOLATION_TIER_PRIORITY,
 )
-from romutil.layout.milp.inventory import ActiveEdge
+from romutil.layout.milp.inventory import ActiveEdge, ClusterInventory
 from romutil.layout.milp.solver import SolvedClusterExtraction
 from romutil.models import Direction, Room
 from romutil.types import (
@@ -778,16 +778,22 @@ class TestSurfaceClearanceAndRollback:
     """Unit tests for Layer-2 surface detection, zero-shear skipping, and transactional rollback."""
 
     def test_detects_all_five_surface_categories_across_distinct_z(self) -> None:
-        from romutil.layout.milp.clearance import SURFACE_VIOLATION_CATEGORIES
+        from romutil.layout.milp.clearance import (
+            BUILDING_OVERHANG_CATEGORIES,
+            SURFACE_VIOLATION_CATEGORIES,
+        )
 
-        assert SURFACE_VIOLATION_CATEGORIES == frozenset(
-            {
-                "surface_child_child",
-                "surface_room_child",
-                "surface_room",
-                "surface_corridor_child",
-                "surface_corridor_room",
-            }
+        assert SURFACE_VIOLATION_CATEGORIES == (
+            frozenset(
+                {
+                    "surface_child_child",
+                    "surface_room_child",
+                    "surface_room",
+                    "surface_corridor_child",
+                    "surface_corridor_room",
+                }
+            )
+            | BUILDING_OVERHANG_CATEGORIES
         )
         c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
         c2 = SolveTreeNode(node_id="c2", node_type="leaf", rooms=frozenset({20}))
@@ -955,3 +961,324 @@ class TestSurfaceClearanceAndRollback:
         assert cb.inject_clearance_cuts([phys_v], extraction=ext) == 1
         cb.rollback_last_surface_batch(mark_skipped=False)
         assert ("parent_room", 1, 2) in cb.separated_pairs
+
+
+class TestBuildingOverhangClearance:
+    """Verify ground-level INSIDE classification and asymmetric building-over-surface Layer-2 clearance."""
+
+    def test_collect_ground_inside_rooms_and_3d_child_boxes(self) -> None:
+        from romutil.layout.ir import CorridorSegment, LayoutEdge, LayoutGraph
+        from romutil.layout.milp.inventory import (
+            _collect_ground_inside_rooms,
+            _collect_surface_rooms,
+            derive_child_building_boxes,
+            derive_child_surface_3d_boxes,
+        )
+        from romutil.models import Direction, Room, TerrainType
+
+        def _r(v: int, t: TerrainType) -> Room:
+            return Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=t, exits=())
+
+        rooms = {
+            1: _r(1, TerrainType.FIELD),      # surface seed
+            2: _r(2, TerrainType.INSIDE),     # horizontal from 1 -> ground_inside
+            3: _r(3, TerrainType.INSIDE),     # horizontal from 2 via corridor -> ground_inside
+            4: _r(4, TerrainType.INSIDE),     # intermediate INSIDE in corridor 2->3 -> ground_inside
+            5: _r(5, TerrainType.INSIDE),     # reached only via UP from 2 -> excluded
+            6: _r(6, TerrainType.INSIDE),     # reached only via DOWN from 1 -> excluded
+            7: _r(7, TerrainType.FIELD),      # surface
+            8: _r(8, TerrainType.INSIDE),     # intermediate INSIDE in mixed surface corridor 1->7 -> ground_inside
+        }
+        corr_23 = CorridorSegment(
+            start_vnum=2,
+            end_vnum=3,
+            direction=int(Direction.east),
+            intermediate_vnums=(4,),
+            step_lengths=(1, 1),
+            intermediate_surface=(),
+        )
+        corr_17 = CorridorSegment(
+            start_vnum=1,
+            end_vnum=7,
+            direction=int(Direction.north),
+            intermediate_vnums=(8,),
+            step_lengths=(1, 1),
+            intermediate_surface=(False,),
+        )
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=int(Direction.east)),
+                LayoutEdge(src=2, dst=3, direction=int(Direction.east), metadata={"corridor": corr_23}),
+                LayoutEdge(src=2, dst=5, direction=int(Direction.up)),
+                LayoutEdge(src=1, dst=6, direction=int(Direction.down)),
+                LayoutEdge(src=1, dst=7, direction=int(Direction.north), metadata={"corridor": corr_17}),
+            ),
+        )
+        surf = _collect_surface_rooms(graph)
+        assert surf == frozenset({1, 7})
+        gi = _collect_ground_inside_rooms(graph, surf)
+        assert gi == frozenset({2, 3, 4, 8})
+        assert 5 not in gi and 6 not in gi
+        assert _collect_ground_inside_rooms(graph, frozenset()) == frozenset()
+
+        child = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({2, 3, 7}))
+        sol = NodeSolution(
+            node_id="c1",
+            local_coordinates={2: Coord3D(0, 0, 2), 3: Coord3D(1, 0, 2), 7: Coord3D(0, 0, 1)},
+        )
+        # Boundary port 7 excluded by room ID, keeping building box at true z=2
+        b_boxes = derive_child_building_boxes(
+            child, sol, ground_inside_rooms=gi, boundary_ports=frozenset({7})
+        )
+        assert b_boxes == (BoundingBox3D(0, 1, 0, 0, 2, 2),)
+        assert derive_child_surface_3d_boxes(
+            child, sol, surface_rooms=surf, boundary_ports=frozenset({2})
+        ) == (BoundingBox3D(0, 0, 0, 0, 1, 1),)
+        assert derive_child_building_boxes(child, sol, ground_inside_rooms=frozenset()) == ()
+
+    def test_detect_all_six_building_overhang_categories_strictly_above_only(self) -> None:
+        from romutil.layout.milp.clearance import (
+            BUILDING_OVERHANG_CATEGORIES,
+            _surface_skip_key,
+            detect_cluster_collisions,
+        )
+
+        # Asymmetric skip keys preserve (building, surface) order
+        assert _surface_skip_key("building_child_surface_child", ("b", 0), ("a", 0)) == (
+            "building_child_surface_child", "b", "a"
+        )
+        assert _surface_skip_key("building_room_surface_child", 5, ("c", 1)) == (
+            "building_room_surface_child", 5, "c"
+        )
+        assert _surface_skip_key("building_child_surface_room", ("c", 1), 5) == (
+            "building_child_surface_room", "c", 5
+        )
+        assert _surface_skip_key("building_room_surface_room", 9, 2) == (
+            "building_room_surface_room", 9, 2
+        )
+        assert _surface_skip_key("building_child_surface_corridor", ("c", 0), 3) == (
+            "building_child_surface_corridor", "c", 3
+        )
+        assert _surface_skip_key("building_room_surface_corridor", 7, 3) == (
+            "building_room_surface_corridor", 7, 3
+        )
+
+        c_bldg = SolveTreeNode(node_id="c_bldg", node_type="leaf", rooms=frozenset({10}))
+        c_surf = SolveTreeNode(node_id="c_surf", node_type="leaf", rooms=frozenset({20}))
+        parent = SolveTreeNode(
+            node_id="root", node_type="container", rooms=frozenset({1, 2, 3, 4}), children=(c_bldg, c_surf)
+        )
+        sol_b = NodeSolution(node_id="c_bldg", local_coordinates={10: Coord3D(0, 0, 0)})
+        sol_s = NodeSolution(node_id="c_surf", local_coordinates={20: Coord3D(0, 0, 0)})
+        inv = ClusterInventory(
+            node=parent,
+            rooms=(1, 2, 3, 4),
+            children=(c_bldg, c_surf),
+            child_solutions={"c_bldg": sol_b, "c_surf": sol_s},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="surf_corr",
+                    src=3,
+                    dst=4,
+                    direction=(1, 0, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({3, 4}),
+                    associated_children=frozenset(),
+                    is_surface_corridor=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({2, 3, 4, 20}),
+            ground_inside_rooms=frozenset({1, 10}),
+            child_building_boxes={"c_bldg": (BoundingBox3D(0, 0, 0, 0, 0, 0),)},
+            child_surface_3d_boxes={"c_surf": (BoundingBox3D(0, 0, 0, 0, 0, 0),)},
+        )
+
+        form = ClusterFormulation(inventory=inv)
+
+        # Elevated building (z=2) above surface room/child/corridor (z=0) triggers all 6 categories
+        ext_above = SolvedClusterExtraction(
+            raw_parent_coords={1: (1, 0, 2), 2: (1, 0, 0), 3: (0, 0, 0), 4: (2, 0, 0)},
+            raw_child_offsets={"c_bldg": (1, 0, 2), "c_surf": (1, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_above = detect_cluster_collisions(form, ext_above)
+        cats_above = {v.category for v in viols_above if v.category in BUILDING_OVERHANG_CATEGORIES}
+        assert cats_above == BUILDING_OVERHANG_CATEGORIES
+
+        # Underground building (z=-2) BELOW surface (z=0) triggers ZERO overhang violations
+        ext_below = SolvedClusterExtraction(
+            raw_parent_coords={1: (1, 0, -2), 2: (1, 0, 0), 3: (0, 0, 0), 4: (2, 0, 0)},
+            raw_child_offsets={"c_bldg": (1, 0, -2), "c_surf": (1, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_below = detect_cluster_collisions(form, ext_below)
+        assert not [v for v in viols_below if v.category in BUILDING_OVERHANG_CATEGORIES]
+
+        # Same Z (z=0) triggers no Layer-2 overhang violations (handled by Layer 1)
+        ext_same = SolvedClusterExtraction(
+            raw_parent_coords={1: (1, 0, 0), 2: (1, 0, 0), 3: (0, 0, 0), 4: (2, 0, 0)},
+            raw_child_offsets={"c_bldg": (1, 0, 0), "c_surf": (1, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_same = detect_cluster_collisions(form, ext_same)
+        assert not [v for v in viols_same if v.category in BUILDING_OVERHANG_CATEGORIES]
+
+    def test_end_to_end_elevated_building_pushed_while_underground_stays_under(self) -> None:
+        from romutil.layout.ir import LayoutEdge, LayoutGraph
+        from romutil.layout.milp.cluster import solve_cluster
+        from romutil.models import Direction, Room, TerrainType
+
+        def _r(v: int, t: TerrainType) -> Room:
+            return Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=t, exits=())
+
+        # Case A: elevated building child (z=+2) overhangs surface child (z=0) -> pushed clear in XY
+        c_bldg = SolveTreeNode(
+            node_id="c_bldg", node_type="leaf", rooms=frozenset({10, 11})
+        )
+        c_surf = SolveTreeNode(
+            node_id="c_surf", node_type="leaf", rooms=frozenset({20})
+        )
+        parent = SolveTreeNode(
+            node_id="p", node_type="container", rooms=frozenset({1}), children=(c_bldg, c_surf)
+        )
+        graph_a = LayoutGraph(
+            rooms={
+                1: _r(1, TerrainType.FIELD),
+                10: _r(10, TerrainType.INSIDE),
+                11: _r(11, TerrainType.INSIDE),
+                20: _r(20, TerrainType.FOREST),
+            },
+            edges=(
+                LayoutEdge(src=1, dst=10, direction=int(Direction.up)),
+                LayoutEdge(src=10, dst=11, direction=int(Direction.north)),
+                LayoutEdge(src=1, dst=20, direction=int(Direction.north)),
+            ),
+        )
+        inv_a = inventory_cluster(
+            node=parent,
+            child_solutions={
+                "c_bldg": NodeSolution(
+                    node_id="c_bldg",
+                    local_coordinates={10: Coord3D(0, 0, 0), 11: Coord3D(0, 1, 0)},
+                ),
+                "c_surf": NodeSolution(node_id="c_surf", local_coordinates={20: Coord3D(0, 0, 0)}),
+            },
+            graph=graph_a,
+            options=LayoutOptions(surface_separation=True),
+        )
+        # Re-mark 11 as ground_inside so c_bldg has a building overhang above 20
+        inv_a = dataclasses.replace(
+            inv_a,
+            ground_inside_rooms=frozenset({10, 11}),
+            child_building_boxes={
+                "c_bldg": (BoundingBox3D(0, 0, 0, 1, 0, 0),),
+                "c_surf": (),
+            },
+        )
+        form_a = ClusterFormulation(inventory=inv_a)
+        cb_a = form_a.clearance_builder
+        viol_a = ClearanceViolation(
+            category="building_child_surface_child",
+            item_a=("c_bldg", 0),
+            item_b=("c_surf", 0),
+        )
+        # 1->10 is UP and 1->20 is NORTH, so 20 can be pushed further north to clear 11.
+        assert cb_a.inject_clearance_cuts([viol_a]) == 1
+
+        # Case B: underground building (z=-1) directly below surface stays unseparated
+        graph_b = LayoutGraph(
+            rooms={
+                1: _r(1, TerrainType.FIELD),
+                2: _r(2, TerrainType.INSIDE),
+            },
+            edges=(LayoutEdge(src=1, dst=2, direction=int(Direction.down)),),
+        )
+        p_b = SolveTreeNode(node_id="pb", node_type="container", rooms=frozenset({1, 2}))
+        sol_b = solve_cluster(
+            node=p_b,
+            child_solutions={},
+            graph=graph_b,
+            options=LayoutOptions(timeout_seconds=10, surface_separation=True),
+        )
+        assert sol_b.local_coordinates[2].x == sol_b.local_coordinates[1].x
+        assert sol_b.local_coordinates[2].y == sol_b.local_coordinates[1].y
+        assert sol_b.local_coordinates[2].z < sol_b.local_coordinates[1].z
+
+        # Case C: vertically locked building (1->10 UP) above surface skips cleanly via zero_shear_dag
+        inv_c = ClusterInventory(
+            node=SolveTreeNode(node_id="pc", node_type="container", rooms=frozenset({1, 10})),
+            rooms=(1, 10),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="vlock",
+                    src=1,
+                    dst=10,
+                    direction=(0, 0, 1),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 10}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            ground_inside_rooms=frozenset({10}),
+            surface_rooms=frozenset({1}),
+        )
+        form_c = ClusterFormulation(inventory=inv_c)
+        cb_c = form_c.clearance_builder
+        viol_c = ClearanceViolation(category="building_room_surface_room", item_a=10, item_b=1)
+        assert cb_c.filter_actionable_surface_violations([viol_c]) == []
+        assert cb_c.inject_clearance_cuts([viol_c]) == 0
+        assert cb_c.unsatisfiable_collisions == []
+
+        # Case D: horizontally-locked building with only 'd' valid is kept by filter_actionable_surface_violations
+        from romutil.layout.milp.spatial_dag import PLANAR_AND_DOWN_DIRECTIONS
+
+        inv_d = ClusterInventory(
+            node=SolveTreeNode(node_id="pd", node_type="container", rooms=frozenset({1, 10})),
+            rooms=(1, 10),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="hlock",
+                    src=1,
+                    dst=10,
+                    direction=(0, 0, -1),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 10}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            ground_inside_rooms=frozenset({10}),
+            surface_rooms=frozenset({1}),
+        )
+        form_d = ClusterFormulation(inventory=inv_d)
+        cb_d = form_d.clearance_builder
+        viol_d = ClearanceViolation(category="building_room_surface_room", item_a=10, item_b=1)
+        valid_d, _ = cb_d.zero_shear_dag.filter_candidate_directions(
+            10, 1, "building_room_surface_room", inv_d, candidate_dirs=PLANAR_AND_DOWN_DIRECTIONS
+        )
+        assert valid_d == ["d"]
+        assert cb_d.filter_actionable_surface_violations([viol_d]) == [viol_d]

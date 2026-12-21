@@ -42,6 +42,14 @@ PLANAR_DIRECTIONS: tuple[str, ...] = (
     DIR_BEHIND,
 )
 
+PLANAR_AND_DOWN_DIRECTIONS: tuple[str, ...] = (
+    DIR_RIGHT,
+    DIR_LEFT,
+    DIR_AHEAD,
+    DIR_BEHIND,
+    DIR_DOWN,
+)
+
 ALL_DIRECTIONS: tuple[str, ...] = (
     DIR_RIGHT,
     DIR_LEFT,
@@ -92,18 +100,19 @@ def resolve_endpoint_node_offset(
     return resolve_endpoint_node_offset_from_solutions(ref, child_solutions)
 
 
-def _get_child_sub_box_bounds(
+def _get_child_box_bounds(
     cid: str,
     k_box: int,
     inventory: ClusterInventory | None,
+    attr_name: str,
 ) -> EntitySpatialBounds | None:
-    """Retrieve affine bounding expressions for a child sub-box (cid, k_box)."""
+    """Retrieve affine bounding expressions for a child box map entry (cid, k_box)."""
     if inventory is None:
         return None
-    child_sub_boxes = getattr(inventory, "child_sub_boxes", {})
-    if cid not in child_sub_boxes or k_box < 0 or k_box >= len(child_sub_boxes[cid]):
+    box_map = getattr(inventory, attr_name, {})
+    if cid not in box_map or k_box < 0 or k_box >= len(box_map[cid]):
         return None
-    raw_sb = child_sub_boxes[cid][k_box]
+    raw_sb = box_map[cid][k_box]
     sb = (
         raw_sb
         if isinstance(raw_sb, BoundingBox3D)
@@ -116,28 +125,22 @@ def _get_child_sub_box_bounds(
     )
 
 
-def _get_child_surface_box_bounds(
-    cid: str,
-    k_box: int,
+def _extract_child_box_bounds(
+    item: Any,
     inventory: ClusterInventory | None,
+    attr_name: str,
 ) -> EntitySpatialBounds | None:
-    """Retrieve affine bounding expressions for a child surface keep-out sub-box (cid, k_box)."""
-    if inventory is None:
+    """Unwrap a child box reference and return its affine spatial bounds."""
+    if hasattr(item, "child_id") and hasattr(item, "box_index"):
+        return _get_child_box_bounds(item.child_id, item.box_index, inventory, attr_name)
+    if not (
+        isinstance(item, (tuple, list))
+        and len(item) == 2
+        and isinstance(item[0], str)
+        and isinstance(item[1], int)
+    ):
         return None
-    child_surface_boxes = getattr(inventory, "child_surface_boxes", {})
-    if cid not in child_surface_boxes or k_box < 0 or k_box >= len(child_surface_boxes[cid]):
-        return None
-    raw_sb = child_surface_boxes[cid][k_box]
-    sb = (
-        raw_sb
-        if isinstance(raw_sb, BoundingBox3D)
-        else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
-    )
-    return (
-        SpatialBoundExpr(min_node=cid, min_const=int(sb.min_x), max_node=cid, max_const=int(sb.max_x)),
-        SpatialBoundExpr(min_node=cid, min_const=int(sb.min_y), max_node=cid, max_const=int(sb.max_y)),
-        SpatialBoundExpr(min_node=cid, min_const=int(sb.min_z), max_node=cid, max_const=int(sb.max_z)),
-    )
+    return _get_child_box_bounds(item[0], item[1], inventory, attr_name)
 
 
 def _room_spatial_bounds(
@@ -231,41 +234,62 @@ def get_entity_spatial_bounds(
     Returns:
         3-tuple of SpatialBoundExpr for X, Y, Z axes, or None if the item cannot be resolved.
     """
-    if category in ("parent_room", "surface_room"):
+    if category in ("parent_room", "surface_room", "building_room_surface_room"):
         vnum = item.vnum if hasattr(item, "vnum") else item
         if not isinstance(vnum, int):
             return None
         return _room_spatial_bounds(vnum, inventory)
 
     if category in ("child_child", "surface_child_child"):
-        box_getter = (
-            _get_child_surface_box_bounds
-            if category == "surface_child_child"
-            else _get_child_sub_box_bounds
-        )
-        if hasattr(item, "child_id") and hasattr(item, "box_index"):
-            return box_getter(item.child_id, item.box_index, inventory)
-        if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], int)):
-            return None
-        return box_getter(item[0], item[1], inventory)
+        attr_name = "child_surface_boxes" if category == "surface_child_child" else "child_sub_boxes"
+        return _extract_child_box_bounds(item, inventory, attr_name)
 
-    if category in ("room_child", "surface_room_child"):
+    if category == "building_child_surface_child":
+        attr_name = "child_building_boxes" if is_item_a else "child_surface_3d_boxes"
+        return _extract_child_box_bounds(item, inventory, attr_name)
+
+    if category in ("room_child", "surface_room_child", "building_room_surface_child"):
         if is_item_a:
             vnum = item.vnum if hasattr(item, "vnum") else item
             if not isinstance(vnum, int):
                 return None
             return _room_spatial_bounds(vnum, inventory)
+        if category == "surface_room_child":
+            attr_name = "child_surface_boxes"
+        elif category == "building_room_surface_child":
+            attr_name = "child_surface_3d_boxes"
         else:
-            box_getter = (
-                _get_child_surface_box_bounds
-                if category == "surface_room_child"
-                else _get_child_sub_box_bounds
-            )
-            if hasattr(item, "child_id") and hasattr(item, "box_index"):
-                return box_getter(item.child_id, item.box_index, inventory)
-            if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], int)):
+            attr_name = "child_sub_boxes"
+        return _extract_child_box_bounds(item, inventory, attr_name)
+
+    if category == "building_child_surface_room":
+        if is_item_a:
+            return _extract_child_box_bounds(item, inventory, "child_building_boxes")
+        vnum = item.vnum if hasattr(item, "vnum") else item
+        if not isinstance(vnum, int):
+            return None
+        return _room_spatial_bounds(vnum, inventory)
+
+    if category in ("building_child_surface_corridor", "building_room_surface_corridor"):
+        if is_item_a:
+            if category == "building_child_surface_corridor":
+                return _extract_child_box_bounds(item, inventory, "child_building_boxes")
+            vnum = item.vnum if hasattr(item, "vnum") else item
+            if not isinstance(vnum, int):
                 return None
-            return box_getter(item[0], item[1], inventory)
+            return _room_spatial_bounds(vnum, inventory)
+        if inventory is None:
+            return None
+        active_edges = getattr(inventory, "active_edges", ())
+        if hasattr(item, "edge_index"):
+            idx = item.edge_index
+        elif isinstance(item, int):
+            idx = item
+        else:
+            return None
+        if idx < 0 or idx >= len(active_edges):
+            return None
+        return _get_corridor_bounds(active_edges[idx], inventory, full=False)
 
     if category in (
         "corridor_room",
@@ -294,17 +318,12 @@ def get_entity_spatial_bounds(
                 if not isinstance(vnum, int):
                     return None
                 return _room_spatial_bounds(vnum, inventory)
-            else:
-                box_getter = (
-                    _get_child_surface_box_bounds
-                    if category == "surface_corridor_child"
-                    else _get_child_sub_box_bounds
-                )
-                if hasattr(item, "child_id") and hasattr(item, "box_index"):
-                    return box_getter(item.child_id, item.box_index, inventory)
-                if not (isinstance(item, (tuple, list)) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], int)):
-                    return None
-                return box_getter(item[0], item[1], inventory)
+            attr_name = (
+                "child_surface_boxes"
+                if category == "surface_corridor_child"
+                else "child_sub_boxes"
+            )
+            return _extract_child_box_bounds(item, inventory, attr_name)
 
     if category == "corridor_crossing":
         if inventory is None:

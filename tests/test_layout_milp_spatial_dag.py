@@ -698,3 +698,101 @@ class TestSurfaceBoxesAndZeroShearDAG:
         assert b is not None
         assert b[0].max_const == 2 and b[1].max_const == 1 and b[2].min_const == 0
         assert get_entity_spatial_bounds(("c1", 5), "surface_child_child", inv_box, is_item_a=True) is None
+
+    def test_building_overhang_spatial_bounds_and_planar_and_down_filtering(self) -> None:
+        from romutil.layout.milp.spatial_dag import PLANAR_AND_DOWN_DIRECTIONS
+
+        c1_node = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
+        c2_node = SolveTreeNode(node_id="c2", node_type="leaf", rooms=frozenset({20}))
+        inv = ClusterInventory(
+            node=SolveTreeNode(
+                node_id="root", node_type="container", rooms=frozenset({1, 2, 3}), children=(c1_node, c2_node)
+            ),
+            rooms=(1, 2, 3),
+            children=(c1_node, c2_node),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="corr_surf",
+                    src=2,
+                    dst=3,
+                    direction=(1, 0, 0),
+                    min_length=2,
+                    associated_rooms=frozenset({2, 3}),
+                    associated_children=frozenset(),
+                    is_surface_corridor=True,
+                ),
+                ActiveEdge(
+                    edge_id="locked_z",
+                    src=2,
+                    dst=1,
+                    direction=(0, 0, 1),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                    allow_transverse_slack=False,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({2, 3, 20}),
+            ground_inside_rooms=frozenset({1, 10}),
+            child_building_boxes={"c1": (BoundingBox3D(0, 1, 0, 0, 2, 2),)},
+            child_surface_3d_boxes={"c2": (BoundingBox3D(0, 0, 0, 1, 0, 0),)},
+        )
+
+        # Verify all 6 categories resolve exact asymmetric bounds
+        b_cc_a = get_entity_spatial_bounds(("c1", 0), "building_child_surface_child", inv, is_item_a=True)
+        b_cc_b = get_entity_spatial_bounds(("c2", 0), "building_child_surface_child", inv, is_item_a=False)
+        assert b_cc_a is not None and b_cc_a[2].min_const == 2
+        assert b_cc_b is not None and b_cc_b[2].max_const == 0
+
+        b_rc_a = get_entity_spatial_bounds(1, "building_room_surface_child", inv, is_item_a=True)
+        b_rc_b = get_entity_spatial_bounds(("c2", 0), "building_room_surface_child", inv, is_item_a=False)
+        assert b_rc_a is not None and b_rc_a[0].min_node == 1
+        assert b_rc_b is not None and b_rc_b[1].max_const == 1
+
+        b_cr_a = get_entity_spatial_bounds(("c1", 0), "building_child_surface_room", inv, is_item_a=True)
+        b_cr_b = get_entity_spatial_bounds(2, "building_child_surface_room", inv, is_item_a=False)
+        assert b_cr_a is not None and b_cr_a[0].max_const == 1
+        assert b_cr_b is not None and b_cr_b[0].min_node == 2
+
+        b_rr_a = get_entity_spatial_bounds(1, "building_room_surface_room", inv, is_item_a=True)
+        b_rr_b = get_entity_spatial_bounds(2, "building_room_surface_room", inv, is_item_a=False)
+        assert b_rr_a is not None and b_rr_b is not None
+
+        b_ccorr_a = get_entity_spatial_bounds(("c1", 0), "building_child_surface_corridor", inv, is_item_a=True)
+        b_ccorr_b = get_entity_spatial_bounds(0, "building_child_surface_corridor", inv, is_item_a=False)
+        assert b_ccorr_a is not None and b_ccorr_b is not None and b_ccorr_b[0].min_const == 1
+
+        b_rcorr_a = get_entity_spatial_bounds(1, "building_room_surface_corridor", inv, is_item_a=True)
+        b_rcorr_b = get_entity_spatial_bounds(0, "building_room_surface_corridor", inv, is_item_a=False)
+        assert b_rcorr_a is not None and b_rcorr_b is not None
+
+        # Negative / invalid guards
+        assert get_entity_spatial_bounds("bad", "building_room_surface_room", inv, is_item_a=True) is None
+        assert get_entity_spatial_bounds("bad", "building_room_surface_child", inv, is_item_a=True) is None
+        assert get_entity_spatial_bounds("bad", "building_child_surface_room", inv, is_item_a=False) is None
+        assert get_entity_spatial_bounds("bad", "building_room_surface_corridor", inv, is_item_a=True) is None
+        assert get_entity_spatial_bounds("bad", "building_child_surface_corridor", inv, is_item_a=False) is None
+        assert get_entity_spatial_bounds(9, "building_room_surface_corridor", inv, is_item_a=False) is None
+        assert get_entity_spatial_bounds(0, "building_room_surface_corridor", None, is_item_a=False) is None
+        assert get_entity_spatial_bounds("bad", "building_child_surface_child", inv, is_item_a=True) is None
+        assert get_entity_spatial_bounds(("c1", 5), "building_child_surface_child", inv, is_item_a=True) is None
+
+        # Filtering: Z-locked edge 2->1 (z1 >= z2 + 1) prunes 'd' while keeping planar dirs open
+        form = ClusterFormulation(inventory=inv)
+        zero_dag = ClusterPositionalDAG.from_formulation(form, ignore_transverse_slack=True)
+        dirs_locked, reasons = zero_dag.filter_candidate_directions(
+            1, 2, "building_room_surface_room", inv, candidate_dirs=PLANAR_AND_DOWN_DIRECTIONS
+        )
+        assert "d" not in dirs_locked and "d" in reasons
+        # Unconstrained child building vs child surface keeps 'd' available
+        dirs_free, _ = zero_dag.filter_candidate_directions(
+            ("c1", 0), ("c2", 0), "building_child_surface_child", inv, candidate_dirs=PLANAR_AND_DOWN_DIRECTIONS
+        )
+        assert dirs_free == list(PLANAR_AND_DOWN_DIRECTIONS)

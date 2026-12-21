@@ -28,7 +28,7 @@ from romutil.layout.milp.clearance import (
 from romutil.layout.milp.clearance_boxes import (
     ExactCollisionCutGrower,
     _cells_2d_to_x_runs,
-    _minkowski_diff_2d,
+    _minkowski_diff_2d_intervals,
     compute_planar_component_sizes,
     dilate_2d_along_axis,
     fill_enclosed_2d_holes,
@@ -37,6 +37,7 @@ from romutil.layout.milp.clearance_boxes import (
     get_locked_z_diff,
     max_box_3d_containing,
     max_rect_2d_containing,
+    max_rect_2d_from_intervals,
     sub_boxes_to_cells,
 )
 from romutil.layout.milp.cluster import solve_cluster
@@ -159,30 +160,54 @@ class TestDiscreteGeometryPrimitives:
         assert max_box_3d_containing(pts_3d, 1, 1, 0) == BoundingBox3D(0, 2, 0, 1, 0, 1)
         assert max_box_3d_containing(pts_3d, 9, 9, 9) == BoundingBox3D(9, 9, 9, 9, 9, 9)
 
-    def test_cells_2d_to_x_runs_and_minkowski_diff_2d_equivalence_and_guards(self) -> None:
-        """Run-length 2D Minkowski difference matches naive cell pairs and enforces run/output guards."""
+    def test_cells_2d_to_x_runs_and_minkowski_intervals_equivalence_and_guards(self) -> None:
+        """Run-length 2D Minkowski intervals match naive cell pairs and enforce run guards."""
         assert _cells_2d_to_x_runs(set()) == []
-        assert _minkowski_diff_2d(set(), {(0, 0)}) == set()
-        assert _minkowski_diff_2d({(0, 0)}, set()) == set()
+        assert _minkowski_diff_2d_intervals(set(), {(0, 0)}) == {}
+        assert _minkowski_diff_2d_intervals({(0, 0)}, set()) == {}
 
         s1 = {(-1, 0), (0, 0), (1, 0), (3, 0), (0, 1), (3, 2), (4, 2)}
         s2 = {(2, -1), (3, -1), (5, -1), (2, 0), (3, 0), (4, 1)}
         assert _cells_2d_to_x_runs(s1) == [(0, -1, 1), (0, 3, 3), (1, 0, 0), (2, 3, 4)]
 
         expected = {(x2 - x1, y2 - y1) for (x2, y2) in s2 for (x1, y1) in s1}
-        assert _minkowski_diff_2d(s2, s1) == expected
+        intervals = _minkowski_diff_2d_intervals(s2, s1)
+        assert intervals is not None
+        expanded = {
+            (dx, dy)
+            for dy, ivs in intervals.items()
+            for lo, hi in ivs
+            for dx in range(lo, hi + 1)
+        }
+        assert expanded == expected
 
         # Guard: len(r1) * len(r2) > max_run_pairs returns None
-        assert _minkowski_diff_2d(s2, s1, max_run_pairs=5) is None
+        assert _minkowski_diff_2d_intervals(s2, s1, max_run_pairs=5) is None
 
-        # Guard: total output cells > max_output_cells returns None
-        bar_a = {(x, 0) for x in range(20)}
-        bar_b = {(x, 0) for x in range(20)}
-        assert _minkowski_diff_2d(bar_b, bar_a, max_output_cells=30) is None
+        # Precomputed cached runs match fresh computation
+        assert (
+            _minkowski_diff_2d_intervals(
+                set(),
+                set(),
+                r2_cached=_cells_2d_to_x_runs(s2),
+                r1_cached=_cells_2d_to_x_runs(s1),
+            )
+            == intervals
+        )
 
-        # Disjoint intervals on same dy row exceeding max_output_cells also returns None
-        two_bars = {(x, 0) for x in range(5)} | {(x, 0) for x in range(20, 25)}
-        assert _minkowski_diff_2d(two_bars, {(0, 0)}, max_output_cells=8) is None
+        # max_rect_2d_from_intervals matches max_rect_2d_containing (hit, miss, tie-break)
+        pts_2d = {(x, y) for x in range(5) for y in range(1, 3)} | {
+            (x, y) for x in range(2, 4) for y in range(5)
+        }
+        pts_rows = {
+            y: [(lo, hi) for ry, lo, hi in _cells_2d_to_x_runs(pts_2d) if ry == y]
+            for y in {p[1] for p in pts_2d}
+        }
+        assert max_rect_2d_from_intervals(pts_rows, 1, 1) == max_rect_2d_containing(pts_2d, 1, 1)
+        assert max_rect_2d_from_intervals(pts_rows, 2, 2) == max_rect_2d_containing(pts_2d, 2, 2)
+        assert max_rect_2d_from_intervals(pts_rows, 9, 9) is None
+        assert max_rect_2d_from_intervals({0: [(5, 8)]}, 1, 0) is None
+        assert max_rect_2d_from_intervals({0: [(0, 2)]}, 5, 0) is None
 
 
 class TestPlanarComponentAndZLockHelpers:
@@ -672,8 +697,9 @@ class TestExactCollisionCutGrower:
         assert cut.obstacle_box == BoundingBox3D(-15, 15, -15, 15, 0, 0)
         assert cut.valid_dirs == ("r", "l", "a", "b")
 
-        # 3. Planar-locked Z falls back to None if _minkowski_diff_2d exceeds limits and returns None
-        with patch("romutil.layout.milp.clearance_boxes._minkowski_diff_2d", return_value=None):
+        # 3. Planar-locked Z falls back to None if _minkowski_diff_2d_intervals exceeds limits and returns None
+        grower_locked._mink_child_cache.clear()
+        with patch("romutil.layout.milp.clearance_boxes._minkowski_diff_2d_intervals", return_value=None):
             assert grower_locked.try_grow_cut("child_child", ("c1", 0), ("c2", 0), ext) is None
 
 
@@ -942,3 +968,173 @@ class TestSurfaceCutGrower:
             inv_ns, form.clearance_builder.spatial_dag, zero_shear_dag=form.clearance_builder.zero_shear_dag
         )
         assert grower_ns.try_grow_cut("surface_corridor_child", 0, ("c1", 0), ext) is None
+
+    def test_mink_building_child_surface_child_growth_cache_and_rollback(self) -> None:
+        c_bldg = SolveTreeNode(node_id="c_bldg", node_type="leaf", rooms=frozenset({10, 11}))
+        c_surf = SolveTreeNode(node_id="c_surf", node_type="leaf", rooms=frozenset({20, 21}))
+        parent = SolveTreeNode(
+            node_id="root", node_type="container", rooms=frozenset({1}), children=(c_bldg, c_surf)
+        )
+        s_bldg = NodeSolution(
+            node_id="c_bldg",
+            local_coordinates={10: Coord3D(0, 0, 0), 11: Coord3D(1, 0, 1)},
+            sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0), BoundingBox3D(1, 1, 0, 0, 1, 1)),
+        )
+        s_surf = NodeSolution(
+            node_id="c_surf",
+            local_coordinates={20: Coord3D(0, 0, 0), 21: Coord3D(0, 1, 1)},
+            sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0), BoundingBox3D(0, 0, 1, 1, 1, 1)),
+        )
+        inv = inventory_cluster(
+            parent,
+            {"c_bldg": s_bldg, "c_surf": s_surf},
+            _make_graph([1, 10, 11, 20, 21], []),
+            options=LayoutOptions(surface_separation=False),
+        )
+        inv = dataclasses.replace(
+            inv,
+            surface_rooms=frozenset({20, 21}),
+            ground_inside_rooms=frozenset({10, 11}),
+            child_building_boxes={
+                "c_bldg": (BoundingBox3D(0, 0, 0, 0, 0, 0), BoundingBox3D(1, 1, 0, 0, 1, 1)),
+            },
+            child_surface_3d_boxes={
+                "c_surf": (BoundingBox3D(0, 0, 0, 0, 0, 0), BoundingBox3D(0, 0, 1, 1, 1, 1)),
+            },
+        )
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0)},
+            raw_child_offsets={"c_bldg": (0, 0, 1), "c_surf": (0, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+
+        # Negative: unlocked Z returns None so caller falls back to 3D cut with DIR_DOWN
+        form_unlocked = ClusterFormulation(inventory=inv)
+        grower_unlocked = ExactCollisionCutGrower(
+            inv,
+            form_unlocked.clearance_builder.spatial_dag,
+            zero_shear_dag=form_unlocked.clearance_builder.zero_shear_dag,
+        )
+        assert (
+            grower_unlocked.try_grow_cut("building_child_surface_child", ("c_bldg", 0), ("c_surf", 0), ext)
+            is None
+        )
+
+        # Positive: Z-locked dz = z_bldg - z_surf = +1
+        # b_z=0 (abs z=1) sees only s_z=0 (0,0) -> mink {(0,0)}
+        # b_z=1 (abs z=2) sees s_z=0 (0,0) and s_z=1 (0,1) -> mink {(-1,0), (-1,1)}
+        form_locked = ClusterFormulation(inventory=inv)
+        form_locked.clearance_builder.spatial_dag.add_equality(AXIS_Z, "c_surf", "c_bldg", 1)
+        form_locked.clearance_builder.zero_shear_dag.add_equality(AXIS_Z, "c_surf", "c_bldg", 1)
+        grower_locked = ExactCollisionCutGrower(
+            inv,
+            form_locked.clearance_builder.spatial_dag,
+            zero_shear_dag=form_locked.clearance_builder.zero_shear_dag,
+        )
+        cut = grower_locked.try_grow_cut("building_child_surface_child", ("c_bldg", 0), ("c_surf", 0), ext)
+        assert cut is not None
+        assert cut.kind == "mink_building_child_surface_child"
+        assert cut.entity_a == "c_bldg"
+        assert cut.target_child_id == "c_surf"
+        assert cut.obstacle_box == BoundingBox3D(-1, 0, 0, 0, 0, 0)
+        assert cut.valid_dirs == ("r", "l", "a", "b")
+
+        # Cache hit reuses precomputed interval map without calling _minkowski_diff_2d_intervals
+        with patch(
+            "romutil.layout.milp.clearance_boxes._minkowski_diff_2d_intervals",
+            side_effect=AssertionError("expected cache hit"),
+        ):
+            cached_cut = grower_locked.try_grow_cut(
+                "building_child_surface_child", ("c_bldg", 0), ("c_surf", 0), ext
+            )
+            assert cached_cut == cut
+
+        # Verify rollbackable injection via ClearanceConstraintBuilder
+        viol = ClearanceViolation(
+            category="building_child_surface_child",
+            item_a=("c_bldg", 0),
+            item_b=("c_surf", 0),
+        )
+        injected = form_locked.clearance_builder.inject_clearance_cuts([viol], extraction=ext)
+        assert injected == 1
+        assert form_locked.clearance_builder.has_active_surface_cuts()
+        assert any(
+            name.startswith("mink_building_child_surface_child")
+            for name in form_locked.model.component_map().keys()
+        )
+        rolled = form_locked.clearance_builder.rollback_last_surface_batch(mark_skipped=True)
+        assert rolled == 1
+        assert not any(
+            name.startswith("mink_building_child_surface_child")
+            for name in form_locked.model.component_map().keys()
+        )
+        assert (
+            "building_child_surface_child",
+            "c_bldg",
+            "c_surf",
+        ) in form_locked.clearance_builder.skipped_surface_pairs
+
+        # Negative guards: invalid refs, same child, below surface, empty/aborted, zero-shear lock
+        assert grower_locked.try_grow_cut("building_child_surface_child", 1, ("c_surf", 0), ext) is None
+        assert (
+            grower_locked.try_grow_cut("building_child_surface_child", ("c_bldg", 0), ("c_bldg", 0), ext)
+            is None
+        )
+        form_below = ClusterFormulation(inventory=inv)
+        form_below.clearance_builder.spatial_dag.add_equality(AXIS_Z, "c_bldg", "c_surf", 2)
+        grower_below = ExactCollisionCutGrower(
+            inv, form_below.clearance_builder.spatial_dag, zero_shear_dag=form_below.clearance_builder.zero_shear_dag
+        )
+        assert (
+            grower_below.try_grow_cut(
+                "building_child_surface_child",
+                ("c_bldg", 0),
+                ("c_surf", 0),
+                SolvedClusterExtraction(
+                    raw_parent_coords={1: (0, 0, 0)},
+                    raw_child_offsets={"c_bldg": (0, 0, 0), "c_surf": (0, 0, 2)},
+                    solver_status=SolverStatus.OPTIMAL,
+                ),
+            )
+            is None
+        )
+        # Aborted Minkowski guard returns None
+        grower_locked._mink_building_surface_cache.clear()
+        with patch("romutil.layout.milp.clearance_boxes._minkowski_diff_2d_intervals", return_value=None):
+            assert (
+                grower_locked.try_grow_cut(
+                    "building_child_surface_child", ("c_bldg", 0), ("c_surf", 0), ext
+                )
+                is None
+            )
+        # Zero-shear DAG locking XY prevents planar separation -> None
+        grower_locked._mink_building_surface_cache.clear()
+        form_xy_lock = ClusterFormulation(inventory=inv)
+        form_xy_lock.clearance_builder.spatial_dag.add_equality(AXIS_Z, "c_surf", "c_bldg", 1)
+        form_xy_lock.clearance_builder.zero_shear_dag.add_equality(AXIS_X, "c_surf", "c_bldg", 0)
+        form_xy_lock.clearance_builder.zero_shear_dag.add_equality(AXIS_Y, "c_surf", "c_bldg", 0)
+        grower_xy_lock = ExactCollisionCutGrower(
+            inv,
+            form_xy_lock.clearance_builder.spatial_dag,
+            zero_shear_dag=form_xy_lock.clearance_builder.zero_shear_dag,
+        )
+        assert (
+            grower_xy_lock.try_grow_cut(
+                "building_child_surface_child", ("c_bldg", 0), ("c_surf", 0), ext
+            )
+            is None
+        )
+        # Current offset outside Minkowski region returns None
+        assert (
+            grower_locked.try_grow_cut(
+                "building_child_surface_child",
+                ("c_bldg", 0),
+                ("c_surf", 0),
+                SolvedClusterExtraction(
+                    raw_parent_coords={1: (0, 0, 0)},
+                    raw_child_offsets={"c_bldg": (5, 5, 1), "c_surf": (0, 0, 0)},
+                    solver_status=SolverStatus.OPTIMAL,
+                ),
+            )
+            is None
+        )

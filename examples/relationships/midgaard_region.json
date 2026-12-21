@@ -504,6 +504,14 @@
       "relation": "east_of",
       "min_distance": 1,
       "note": "midgaard/dylan: Dylan's Area western lawn border (#9167, co-aligned with #9168-#9169 and west of Roc's Nest #9154-#9156, hurricane #9144-#9152, and cliffs #9111-#9122) lies east of Midgaard's East Wall bridge (#3253, directly above the #3205->#5001 mountain tunnel to the Sands of Sorrow), keeping the #7900->south->#9101 cloud hop short while stretching the #9102->east->#9103 cloud bridge so Dylan's cliffs and landmass sit east of the East Wall."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 2397,
+      "dst": 1712,
+      "relation": "north_of",
+      "min_distance": 1,
+      "note": "mahntor/wyvern: The southern end of the Keep of Mahn-Tor (#2397) sits north of Wyvern's Tower Centaur Village (#1712, northernmost hut north of the #5267->#1701->#1702 wilderness trail), stretching the #5267->#5273 forest path so Mahn-Tor's mountain fortress stays cleanly north of Wyvern's trails and courtyard buildings."
     }
   ]
 }
