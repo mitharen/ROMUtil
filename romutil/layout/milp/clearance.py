@@ -25,7 +25,11 @@ from romutil.layout.milp.inventory import (
     direction_to_displacement,
     get_child_coordinate,
 )
-from romutil.layout.milp.spatial_dag import ClusterPositionalDAG, PLANAR_DIRECTIONS
+from romutil.layout.milp.spatial_dag import (
+    ClusterPositionalDAG,
+    PLANAR_AND_DOWN_DIRECTIONS,
+    PLANAR_DIRECTIONS,
+)
 from romutil.layout.hierarchy.spqr import SplitPairCut
 from romutil.types import Coord3D
 
@@ -80,14 +84,28 @@ class ClearanceViolation:
     overlap_volume: int = 1
 
 
-SURFACE_VIOLATION_CATEGORIES: frozenset[str] = frozenset(
+BUILDING_OVERHANG_CATEGORIES: frozenset[str] = frozenset(
     {
-        "surface_child_child",
-        "surface_room_child",
-        "surface_room",
-        "surface_corridor_child",
-        "surface_corridor_room",
+        "building_child_surface_child",
+        "building_room_surface_child",
+        "building_child_surface_room",
+        "building_room_surface_room",
+        "building_child_surface_corridor",
+        "building_room_surface_corridor",
     }
+)
+
+SURFACE_VIOLATION_CATEGORIES: frozenset[str] = (
+    frozenset(
+        {
+            "surface_child_child",
+            "surface_room_child",
+            "surface_room",
+            "surface_corridor_child",
+            "surface_corridor_room",
+        }
+    )
+    | BUILDING_OVERHANG_CATEGORIES
 )
 
 VIOLATION_TIER_PRIORITY: Mapping[str, int] = {
@@ -102,6 +120,12 @@ VIOLATION_TIER_PRIORITY: Mapping[str, int] = {
     "surface_room": 8,
     "surface_corridor_child": 9,
     "surface_corridor_room": 10,
+    "building_child_surface_child": 11,
+    "building_room_surface_child": 12,
+    "building_child_surface_room": 13,
+    "building_room_surface_room": 14,
+    "building_child_surface_corridor": 15,
+    "building_room_surface_corridor": 16,
 }
 
 
@@ -159,7 +183,7 @@ def _unwrap_edge_id(item: Any) -> Any:
 
 
 def _surface_skip_key(category: str, item_a: Any, item_b: Any) -> tuple[Any, ...]:
-    """Return macro-level skip key for a ground-surface violation pair."""
+    """Return macro-level skip key for a ground-surface or building-overhang violation pair."""
     if category == "surface_child_child":
         c1 = _unwrap_child_id(item_a)
         c2 = _unwrap_child_id(item_b)
@@ -175,6 +199,18 @@ def _surface_skip_key(category: str, item_a: Any, item_b: Any) -> tuple[Any, ...
         return ("surface_room", first, second)
     if category == "surface_corridor_room":
         return ("surface_corridor_room", _unwrap_edge_id(item_a), _unwrap_room_id(item_b))
+    if category == "building_child_surface_child":
+        return ("building_child_surface_child", _unwrap_child_id(item_a), _unwrap_child_id(item_b))
+    if category == "building_room_surface_child":
+        return ("building_room_surface_child", _unwrap_room_id(item_a), _unwrap_child_id(item_b))
+    if category == "building_child_surface_room":
+        return ("building_child_surface_room", _unwrap_child_id(item_a), _unwrap_room_id(item_b))
+    if category == "building_room_surface_room":
+        return ("building_room_surface_room", _unwrap_room_id(item_a), _unwrap_room_id(item_b))
+    if category == "building_child_surface_corridor":
+        return ("building_child_surface_corridor", _unwrap_child_id(item_a), _unwrap_edge_id(item_b))
+    if category == "building_room_surface_corridor":
+        return ("building_room_surface_corridor", _unwrap_room_id(item_a), _unwrap_edge_id(item_b))
     return (category, item_a, item_b)
 
 
@@ -317,8 +353,13 @@ class ClearanceConstraintBuilder:
             skip_key = _surface_skip_key(cat, pair[0], pair[1])
             if norm_key in self.skipped_surface_pairs or skip_key in self.skipped_surface_pairs:
                 continue
+            cand_dirs = (
+                PLANAR_AND_DOWN_DIRECTIONS
+                if cat in BUILDING_OVERHANG_CATEGORIES
+                else PLANAR_DIRECTIONS
+            )
             valid_dirs, _ = self.zero_shear_dag.filter_candidate_directions(
-                pair[0], pair[1], cat, inventory, candidate_dirs=PLANAR_DIRECTIONS
+                pair[0], pair[1], cat, inventory, candidate_dirs=cand_dirs
             )
             if not valid_dirs:
                 self.skipped_surface_pairs.add(norm_key)
@@ -690,8 +731,13 @@ class ClearanceConstraintBuilder:
             ):
                 continue
             if is_surface:
+                cand_dirs = (
+                    PLANAR_AND_DOWN_DIRECTIONS
+                    if cat in BUILDING_OVERHANG_CATEGORIES
+                    else PLANAR_DIRECTIONS
+                )
                 valid_dirs, pruned_reasons = self.zero_shear_dag.filter_candidate_directions(
-                    pair[0], pair[1], cat, inventory, candidate_dirs=PLANAR_DIRECTIONS
+                    pair[0], pair[1], cat, inventory, candidate_dirs=cand_dirs
                 )
                 if not valid_dirs:
                     self.skipped_surface_pairs.add(norm_key)
@@ -875,12 +921,37 @@ class ClearanceConstraintBuilder:
             "surface_child_child": (self.formulation.get_child_surface_box, self.formulation.get_child_surface_box),
             "surface_corridor_room": (self.get_corridor_room_box, self.formulation.get_room_box),
             "surface_corridor_child": (self.get_corridor_interior_box, self.formulation.get_child_surface_box),
+            "building_child_surface_child": (
+                self.formulation.get_child_building_box,
+                self.formulation.get_child_surface_3d_box,
+            ),
+            "building_room_surface_child": (
+                self.formulation.get_room_box,
+                self.formulation.get_child_surface_3d_box,
+            ),
+            "building_child_surface_room": (
+                self.formulation.get_child_building_box,
+                self.formulation.get_room_box,
+            ),
+            "building_room_surface_room": (
+                self.formulation.get_room_box,
+                self.formulation.get_room_box,
+            ),
+            "building_child_surface_corridor": (
+                self.formulation.get_child_building_box,
+                self.get_corridor_interior_box,
+            ),
+            "building_room_surface_corridor": (
+                self.formulation.get_room_box,
+                self.get_corridor_room_box,
+            ),
         }
         surface_grown_kinds = frozenset(
             {
                 "mink_surface_child_child",
                 "grown_surface_room_child",
                 "grown_surface_corridor_child",
+                "mink_building_child_surface_child",
             }
         )
         model = self.formulation.model
@@ -917,6 +988,10 @@ class ClearanceConstraintBuilder:
             "mink_surface_child_child": (self._get_child_origin_box, self._get_child_offset_box),
             "grown_surface_corridor_child": (self.get_corridor_interior_box, self._get_child_offset_box),
             "grown_surface_room_child": (self.formulation.get_room_box, self._get_child_offset_box),
+            "mink_building_child_surface_child": (
+                self._get_child_origin_box,
+                self._get_child_offset_box,
+            ),
         }
         for kind, pairs in grown_pairs_by_kind.items():
             getters = grown_box_getters[kind]
@@ -1643,10 +1718,272 @@ def detect_cluster_collisions(
                                 )
                             )
 
+    # Layer 2b: Asymmetric ground-level INSIDE buildings strictly above outdoor surfaces (z_bldg > z_surf)
+    ground_inside_rooms: frozenset[int] = getattr(inventory, "ground_inside_rooms", frozenset())
+    child_building_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = getattr(
+        inventory, "child_building_boxes", {}
+    )
+    child_surface_3d_boxes: Mapping[str, tuple[BoundingBox3D, ...]] = getattr(
+        inventory, "child_surface_3d_boxes", {}
+    )
+    if (ground_inside_rooms or child_building_boxes) and (surface_rooms or child_surface_3d_boxes):
+        def _extract_child_3d_box(
+            box_map: Mapping[str, tuple[BoundingBox3D, ...]],
+            cid: str,
+            k: int,
+        ) -> tuple[int, int, int, int, int, int]:
+            cx, cy, cz = extraction.raw_child_offsets[cid]
+            raw_sb = box_map[cid][k]
+            sb = (
+                raw_sb
+                if isinstance(raw_sb, BoundingBox3D)
+                else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
+            )
+            return (
+                cx + sb.min_x,
+                cx + sb.max_x,
+                cy + sb.min_y,
+                cy + sb.max_y,
+                cz + sb.min_z,
+                cz + sb.max_z,
+            )
+
+        bldg_parent_rooms = [u for u in rooms if u in ground_inside_rooms]
+        surf_parent_rooms = [v for v in rooms if v in surface_rooms]
+
+        # 1. building_room_surface_room
+        for u in bldg_parent_rooms:
+            cu = parent_coords.get(u)
+            if cu is None:
+                continue
+            u_lo, u_hi = room_extents.get(u, (0, 0))
+            ux0, ux1, uy0, uy1 = cu[0] - u_lo, cu[0] + u_hi, cu[1] - u_lo, cu[1] + u_hi
+            for v in surf_parent_rooms:
+                cv = parent_coords.get(v)
+                if cv is None or cu[2] <= cv[2]:
+                    continue
+                v_lo, v_hi = room_extents.get(v, (0, 0))
+                vx0, vx1, vy0, vy1 = cv[0] - v_lo, cv[0] + v_hi, cv[1] - v_lo, cv[1] + v_hi
+                if max(ux0, vx0) <= min(ux1, vx1) and max(uy0, vy0) <= min(uy1, vy1):
+                    ov_x = min(ux1, vx1) - max(ux0, vx0) + 1
+                    ov_y = min(uy1, vy1) - max(uy0, vy0) + 1
+                    violations.append(
+                        ClearanceViolation(
+                            category="building_room_surface_room",
+                            item_a=u,
+                            item_b=v,
+                            description=(
+                                f"Ground-level INSIDE room {u} at {cu} overhangs surface room {v} at {cv}."
+                            ),
+                            overlap_volume=ov_x * ov_y,
+                        )
+                    )
+
+        # 2. building_room_surface_child
+        if bldg_parent_rooms and child_surface_3d_boxes:
+            for child in children:
+                cid = child.node_id
+                c_sol = child_solutions.get(cid)
+                sbs = child_surface_3d_boxes.get(cid, ())
+                if not c_sol or not sbs or cid not in extraction.raw_child_offsets:
+                    continue
+                for u in bldg_parent_rooms:
+                    if u in c_sol.local_coordinates:
+                        continue
+                    cu = parent_coords.get(u)
+                    if cu is None:
+                        continue
+                    u_lo, u_hi = room_extents.get(u, (0, 0))
+                    ux0, ux1, uy0, uy1 = cu[0] - u_lo, cu[0] + u_hi, cu[1] - u_lo, cu[1] + u_hi
+                    for k in range(len(sbs)):
+                        sx0, sx1, sy0, sy1, _sz0, sz1 = _extract_child_3d_box(
+                            child_surface_3d_boxes, cid, k
+                        )
+                        if (
+                            cu[2] > sz1
+                            and max(ux0, sx0) <= min(ux1, sx1)
+                            and max(uy0, sy0) <= min(uy1, sy1)
+                        ):
+                            ov_x = min(ux1, sx1) - max(ux0, sx0) + 1
+                            ov_y = min(uy1, sy1) - max(uy0, sy0) + 1
+                            violations.append(
+                                ClearanceViolation(
+                                    category="building_room_surface_child",
+                                    item_a=u,
+                                    item_b=(cid, k),
+                                    description=(
+                                        f"Ground-level INSIDE room {u} at {cu} overhangs child '{cid}' "
+                                        f"surface sub-box {k} (z <= {sz1})."
+                                    ),
+                                    overlap_volume=ov_x * ov_y,
+                                )
+                            )
+
+        # 3. building_child_surface_room
+        if child_building_boxes and surf_parent_rooms:
+            for child in children:
+                cid = child.node_id
+                c_sol = child_solutions.get(cid)
+                bbs = child_building_boxes.get(cid, ())
+                if not c_sol or not bbs or cid not in extraction.raw_child_offsets:
+                    continue
+                for k in range(len(bbs)):
+                    bx0, bx1, by0, by1, bz0, _bz1 = _extract_child_3d_box(
+                        child_building_boxes, cid, k
+                    )
+                    for v in surf_parent_rooms:
+                        if v in c_sol.local_coordinates:
+                            continue
+                        cv = parent_coords.get(v)
+                        if cv is None or bz0 <= cv[2]:
+                            continue
+                        v_lo, v_hi = room_extents.get(v, (0, 0))
+                        vx0, vx1, vy0, vy1 = cv[0] - v_lo, cv[0] + v_hi, cv[1] - v_lo, cv[1] + v_hi
+                        if max(bx0, vx0) <= min(bx1, vx1) and max(by0, vy0) <= min(by1, vy1):
+                            ov_x = min(bx1, vx1) - max(bx0, vx0) + 1
+                            ov_y = min(by1, vy1) - max(by0, vy0) + 1
+                            violations.append(
+                                ClearanceViolation(
+                                    category="building_child_surface_room",
+                                    item_a=(cid, k),
+                                    item_b=v,
+                                    description=(
+                                        f"Child '{cid}' building sub-box {k} (z >= {bz0}) "
+                                        f"overhangs surface room {v} at {cv}."
+                                    ),
+                                    overlap_volume=ov_x * ov_y,
+                                )
+                            )
+
+        # 4. building_child_surface_child (ordered asymmetric pairs)
+        if child_building_boxes and child_surface_3d_boxes:
+            for i in range(len(children)):
+                c1 = children[i]
+                cid1 = c1.node_id
+                bbs1 = child_building_boxes.get(cid1, ())
+                if not bbs1 or not child_solutions.get(cid1) or cid1 not in extraction.raw_child_offsets:
+                    continue
+                for j in range(len(children)):
+                    if i == j:
+                        continue
+                    c2 = children[j]
+                    cid2 = c2.node_id
+                    if cid1 == cid2:
+                        continue
+                    sbs2 = child_surface_3d_boxes.get(cid2, ())
+                    if not sbs2 or not child_solutions.get(cid2) or cid2 not in extraction.raw_child_offsets:
+                        continue
+                    for k1 in range(len(bbs1)):
+                        bx0, bx1, by0, by1, bz0, _bz1 = _extract_child_3d_box(
+                            child_building_boxes, cid1, k1
+                        )
+                        for k2 in range(len(sbs2)):
+                            sx0, sx1, sy0, sy1, _sz0, sz1 = _extract_child_3d_box(
+                                child_surface_3d_boxes, cid2, k2
+                            )
+                            if (
+                                bz0 > sz1
+                                and max(bx0, sx0) <= min(bx1, sx1)
+                                and max(by0, sy0) <= min(by1, sy1)
+                            ):
+                                ov_x = min(bx1, sx1) - max(bx0, sx0) + 1
+                                ov_y = min(by1, sy1) - max(by0, sy0) + 1
+                                violations.append(
+                                    ClearanceViolation(
+                                        category="building_child_surface_child",
+                                        item_a=(cid1, k1),
+                                        item_b=(cid2, k2),
+                                        description=(
+                                            f"Child '{cid1}' building sub-box {k1} (z >= {bz0}) overhangs "
+                                            f"child '{cid2}' surface sub-box {k2} (z <= {sz1})."
+                                        ),
+                                        overlap_volume=ov_x * ov_y,
+                                    )
+                                )
+
+        # 5 & 6. building_room_surface_corridor / building_child_surface_corridor
+        for i, ae in enumerate(active_edges):
+            if not getattr(ae, "is_surface_corridor", False):
+                continue
+            if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+                continue
+            try:
+                p1 = _extract_entity_coord(ae.src, extraction, inventory)
+                p2 = _extract_entity_coord(ae.dst, extraction, inventory)
+            except KeyError:
+                continue
+            cx0, cx1, cy0, cy1, _cz0, cz1 = _corridor_interior_aabb(ae, p1, p2)
+            if cx0 > cx1 or cy0 > cy1:
+                continue
+
+            for u in bldg_parent_rooms:
+                if u in ae.associated_rooms:
+                    continue
+                if any(
+                    u in child_solutions[cid].local_coordinates
+                    or u in getattr(child_solutions[cid], "port_coordinates", {})
+                    for cid in ae.associated_children
+                    if cid in child_solutions
+                ):
+                    continue
+                cu = parent_coords.get(u)
+                if cu is None or cu[2] <= cz1:
+                    continue
+                u_lo, u_hi = room_extents.get(u, (0, 0))
+                if (
+                    max(cx0, cu[0] - u_lo) <= min(cx1, cu[0] + u_hi)
+                    and max(cy0, cu[1] - u_lo) <= min(cy1, cu[1] + u_hi)
+                ):
+                    ov_x = min(cx1, cu[0] + u_hi) - max(cx0, cu[0] - u_lo) + 1
+                    ov_y = min(cy1, cu[1] + u_hi) - max(cy0, cu[1] - u_lo) + 1
+                    violations.append(
+                        ClearanceViolation(
+                            category="building_room_surface_corridor",
+                            item_a=u,
+                            item_b=i,
+                            description=(
+                                f"Ground-level INSIDE room {u} at {cu} overhangs surface corridor "
+                                f"'{ae.edge_id}' (z <= {cz1})."
+                            ),
+                            overlap_volume=ov_x * ov_y,
+                        )
+                    )
+
+            if child_building_boxes and not ae.edge_id.startswith("sp_"):
+                for b_child in children:
+                    b_id = b_child.node_id
+                    bbs = child_building_boxes.get(b_id, ())
+                    if not bbs or not child_solutions.get(b_id) or b_id not in extraction.raw_child_offsets:
+                        continue
+                    for k in range(len(bbs)):
+                        bx0, bx1, by0, by1, bz0, _bz1 = _extract_child_3d_box(
+                            child_building_boxes, b_id, k
+                        )
+                        if (
+                            bz0 > cz1
+                            and max(bx0, cx0) <= min(bx1, cx1)
+                            and max(by0, cy0) <= min(by1, cy1)
+                        ):
+                            ov_x = min(bx1, cx1) - max(bx0, cx0) + 1
+                            ov_y = min(by1, cy1) - max(by0, cy0) + 1
+                            violations.append(
+                                ClearanceViolation(
+                                    category="building_child_surface_corridor",
+                                    item_a=(b_id, k),
+                                    item_b=i,
+                                    description=(
+                                        f"Child '{b_id}' building sub-box {k} (z >= {bz0}) overhangs "
+                                        f"surface corridor '{ae.edge_id}' (z <= {cz1})."
+                                    ),
+                                    overlap_volume=ov_x * ov_y,
+                                )
+                            )
+
     return violations
 
 
 __all__ = [
+    "BUILDING_OVERHANG_CATEGORIES",
     "ChildSubClearanceBox",
     "ClearanceConstraintBuilder",
     "ClearanceEntity",

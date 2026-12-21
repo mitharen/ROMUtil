@@ -2588,3 +2588,255 @@ class TestSplitPairOpenRayRecovery:
         with pytest.raises(LayoutInfeasibleError):
             HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
         assert attempts == 2
+
+
+class TestSurfaceBridgeOpenRayRecovery:
+    """Verify 2D surface and elevated-building open-ray recovery on horizontal BridgeCut gateways."""
+
+    @staticmethod
+    def _troom(vnum: int, terrain: object) -> Room:
+        return Room(vnum=vnum, name=f"Room {vnum}", description="Test room.", terrain=terrain)  # type: ignore[arg-type]
+
+    def test_surface_bridge_ray_shifts_elevated_surface_off_gateway_ray(self) -> None:
+        from romutil.layout.milp.tree import _try_resolve_surface_bridge_ray_blockage
+        from romutil.models import TerrainType
+
+        # BridgeCut child attached north of room 1 via 1 --north--> 2.
+        # Inside child: 2 --east--> 3 --up--> 4 --south--> 5 --west--> 6 places surface room 6 at (0,0,1)
+        # strictly on port 2's (0,1,0) south 2D XY ray! Re-solving stretches 2->3 east so 6 clears x=0.
+        rooms = {
+            1: self._troom(1, TerrainType.FOREST),
+            2: self._troom(2, TerrainType.FOREST),
+            3: self._troom(3, TerrainType.FOREST),
+            4: self._troom(4, TerrainType.MOUNTAIN),
+            5: self._troom(5, TerrainType.MOUNTAIN),
+            6: self._troom(6, TerrainType.CITY),
+        }
+        edges = _bidir_edges(
+            [
+                (1, 2, Direction.north, 1),
+                (2, 3, Direction.east, 1),
+                (3, 4, Direction.up, 1),
+                (4, 5, Direction.south, 1),
+                (5, 6, Direction.west, 1),
+            ]
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        node = SolveTreeNode(
+            node_id="surf_br",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3, 4, 5, 6}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2), direction=int(Direction.north), anchor_vnum=1
+                ),
+            },
+        )
+        blocked_sol = NodeSolution(
+            node_id="surf_br",
+            local_coordinates={
+                2: Coord3D(0, 1, 0),
+                3: Coord3D(1, 1, 0),
+                4: Coord3D(1, 1, 1),
+                5: Coord3D(1, 0, 1),
+                6: Coord3D(0, 0, 1),
+            },
+        )
+        resolved = _try_resolve_surface_bridge_ray_blockage(
+            node=node,
+            node_sol=blocked_sol,
+            child_solutions_map={},
+            graph=graph,
+            options=LayoutOptions(timeout_seconds=10, surface_separation=True),
+        )
+        assert resolved is not None
+        assert resolved.local_coordinates[6].x > resolved.local_coordinates[2].x
+        assert resolved.local_coordinates[3].y == resolved.local_coordinates[2].y
+
+    def test_surface_bridge_ray_shifts_elevated_building_off_gateway_ray(self) -> None:
+        from romutil.layout.milp.tree import _try_resolve_surface_bridge_ray_blockage
+        from romutil.models import TerrainType
+
+        rooms = {
+            1: self._troom(1, TerrainType.FOREST),
+            2: self._troom(2, TerrainType.FOREST),
+            3: self._troom(3, TerrainType.FOREST),
+            4: self._troom(4, TerrainType.MOUNTAIN),
+            5: self._troom(5, TerrainType.MOUNTAIN),
+            6: self._troom(6, TerrainType.INSIDE),  # ground_inside via horizontal edge 5->6
+        }
+        edges = _bidir_edges(
+            [
+                (1, 2, Direction.north, 1),
+                (2, 3, Direction.east, 1),
+                (3, 4, Direction.up, 1),
+                (4, 5, Direction.south, 1),
+                (5, 6, Direction.west, 1),
+            ]
+        )
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        node = SolveTreeNode(
+            node_id="bldg_br",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3, 4, 5, 6}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2), direction=int(Direction.north), anchor_vnum=1
+                ),
+            },
+        )
+        # Room 6 (ground_inside, z=1) sits at (0, -1, 1) directly over port 2's south 2D XY ray!
+        blocked_sol = NodeSolution(
+            node_id="bldg_br",
+            local_coordinates={
+                2: Coord3D(0, 1, 0),
+                3: Coord3D(1, 1, 0),
+                4: Coord3D(1, 1, 1),
+                5: Coord3D(1, 0, 1),
+                6: Coord3D(0, 0, 1),
+            },
+        )
+        resolved = _try_resolve_surface_bridge_ray_blockage(
+            node=node,
+            node_sol=blocked_sol,
+            child_solutions_map={},
+            graph=graph,
+            options=LayoutOptions(timeout_seconds=10, surface_separation=True),
+        )
+        assert resolved is not None
+        assert resolved.local_coordinates[6].x > resolved.local_coordinates[2].x
+
+    def test_surface_bridge_ray_negative_guards_return_none(self) -> None:
+        from romutil.layout.milp.tree import _try_resolve_surface_bridge_ray_blockage
+        from romutil.models import TerrainType
+
+        rooms = {
+            1: self._troom(1, TerrainType.FOREST),
+            2: self._troom(2, TerrainType.FOREST),
+            3: self._troom(3, TerrainType.FOREST),
+        }
+        edges = _bidir_edges([(1, 2, Direction.north, 1), (2, 3, Direction.east, 1)])
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        node = SolveTreeNode(
+            node_id="br",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2), direction=int(Direction.north), anchor_vnum=1
+                ),
+            },
+        )
+        sol = NodeSolution(node_id="br", local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)})
+
+        # surface_separation=False -> None
+        assert (
+            _try_resolve_surface_bridge_ray_blockage(
+                node, sol, {}, graph, LayoutOptions(surface_separation=False)
+            )
+            is None
+        )
+        # Unblocked ray -> None
+        assert (
+            _try_resolve_surface_bridge_ray_blockage(
+                node, sol, {}, graph, LayoutOptions(surface_separation=True)
+            )
+            is None
+        )
+        # Vertical BridgeCut -> None
+        v_node = SolveTreeNode(
+            node_id="v_br",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2), direction=int(Direction.up), anchor_vnum=1
+                ),
+            },
+        )
+        assert _try_resolve_surface_bridge_ray_blockage(v_node, sol, {}, graph, None) is None
+        # Non-surface bridge -> None
+        ns_graph = LayoutGraph(
+            rooms={v: self._troom(v, TerrainType.INSIDE) for v in (1, 2, 3)},
+            edges=edges,
+        )
+        assert _try_resolve_surface_bridge_ray_blockage(node, sol, {}, ns_graph, None) is None
+        # Zero-shear-locked ray (5 forced directly above port 2 on X/Y via UP edge) -> None
+        lock_rooms = {
+            1: self._troom(1, TerrainType.FOREST),
+            2: self._troom(2, TerrainType.FOREST),
+            5: self._troom(5, TerrainType.MOUNTAIN),
+        }
+        lock_graph = LayoutGraph(
+            rooms=lock_rooms,
+            edges=_bidir_edges([(1, 2, Direction.north, 1), (2, 5, Direction.up, 1)]),
+        )
+        lock_node = SolveTreeNode(
+            node_id="lock_br",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 5}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(
+                    bridge_edge=(1, 2), direction=int(Direction.north), anchor_vnum=1
+                ),
+            },
+        )
+        lock_sol = NodeSolution(
+            node_id="lock_br",
+            local_coordinates={2: Coord3D(0, 0, 0), 5: Coord3D(0, 0, 1)},
+        )
+        assert _try_resolve_surface_bridge_ray_blockage(lock_node, lock_sol, {}, lock_graph, None) is None
+
+    def test_is_ray_blocked_by_all_room_coordinates_corridor_cell(self) -> None:
+        from romutil.layout.milp.tree import _is_ray_blocked_by_solution
+
+        node = SolveTreeNode(node_id="art_node", node_type=TreeNodeType.SERIES_LOOP, rooms=frozenset({1}))
+        graph = LayoutGraph(rooms={1: _room(1)}, edges=())
+        origin = Coord3D(4, 4, 3)
+
+        sol_blocked = NodeSolution(
+            node_id="art_node",
+            local_coordinates={1: origin},
+            metadata={
+                "all_room_coordinates": {
+                    1: origin,
+                    "corridor_10_20_1": Coord3D(4, 3, 3),
+                }
+            },
+        )
+        assert _is_ray_blocked_by_solution(
+            node=node,
+            node_sol=sol_blocked,
+            anchor=1,
+            origin=origin,
+            ray_ext=(0, 0),
+            direction=(0, -1, 0),
+            graph=graph,
+            room_extents={},
+        )
+
+        sol_clear = NodeSolution(
+            node_id="art_node",
+            local_coordinates={1: origin},
+            metadata={
+                "all_room_coordinates": {
+                    1: origin,
+                    "corridor_10_20_1": Coord3D(5, 3, 3),
+                }
+            },
+        )
+        assert not _is_ray_blocked_by_solution(
+            node=node,
+            node_sol=sol_clear,
+            anchor=1,
+            origin=origin,
+            ray_ext=(0, 0),
+            direction=(0, -1, 0),
+            graph=graph,
+            room_extents={},
+        )

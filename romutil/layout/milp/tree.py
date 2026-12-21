@@ -6,6 +6,8 @@ import collections
 from dataclasses import replace
 from typing import Any, Collection, Mapping, Sequence
 
+import pyomo.environ as pyo
+
 from romutil.layout.geometry import BoundingBox3D, decompose_into_orthogonal_sub_boxes
 from romutil.layout.ir import (
     ArticulationPointCut,
@@ -25,6 +27,7 @@ from romutil.layout.ir import (
     get_edge_displacement,
     invert_displacement,
 )
+from romutil.layout.milp.clearance_boxes import filter_box_directions
 from romutil.layout.milp.cluster import (
     UnresolvableCollisionError,
     compute_adaptive_cluster_timeout,
@@ -35,8 +38,12 @@ from romutil.layout.milp.constraints import add_disjunctive_box_separation
 from romutil.layout.milp.formulation import formulate_cluster_model
 from romutil.layout.milp.inventory import (
     _collect_extended_footprints,
+    _collect_ground_inside_rooms,
+    _collect_surface_rooms,
     _expand_room_cells,
+    derive_child_building_boxes,
     derive_child_sub_boxes,
+    derive_child_surface_boxes,
     get_child_boundary_ports,
     get_child_coordinate,
     get_child_strictly_interior_rooms,
@@ -44,6 +51,12 @@ from romutil.layout.milp.inventory import (
 )
 from romutil.layout.milp.normalization import normalize_cluster_solution
 from romutil.layout.milp.solver import LayoutInfeasibleError
+from romutil.layout.milp.spatial_dag import (
+    ClusterPositionalDAG,
+    SpatialBoundExpr,
+    _extract_child_box_bounds,
+    _room_spatial_bounds,
+)
 from romutil.layout.milp.reactive_split import (
     compute_split_lp_signature,
     compute_total_edge_length,
@@ -502,6 +515,18 @@ def _is_ray_blocked_by_solution(
             if _ray_hits_box_with_extent(origin, ray_ext, direction, sb_box):
                 return True
 
+    all_coords = node_sol.metadata.get("all_room_coordinates")
+    if all_coords:
+        for r_key, pt in all_coords.items():
+            if r_key == anchor:
+                continue
+            r_lo, r_hi = (
+                room_extents.get(r_key, (0, 0)) if isinstance(r_key, int) else (0, 0)
+            )
+            r_box = (pt.x - r_lo, pt.x + r_hi, pt.y - r_lo, pt.y + r_hi, pt.z, pt.z)
+            if _ray_hits_box_with_extent(origin, ray_ext, direction, r_box):
+                return True
+
     return False
 
 
@@ -844,6 +869,373 @@ def _try_resolve_severed_bridge_ray_blockage(
         node=node,
         child_solutions_map=child_solutions_map,
         blocked_port_rays=blocked_port_rays,
+        graph=graph,
+        options=options,
+        solver_name=solver_name,
+    )
+
+
+_SURFACE_RAY_ALLOWED_DIRS: dict[tuple[int, int, int], tuple[str, ...]] = {
+    (1, 0, 0): ("l", "a", "b"),
+    (-1, 0, 0): ("r", "a", "b"),
+    (0, 1, 0): ("r", "l", "b"),
+    (0, -1, 0): ("r", "l", "a"),
+}
+
+
+def _ray_spatial_bounds(
+    port: int,
+    direction: tuple[int, int, int],
+    p_lo: int,
+    p_hi: int,
+    eff_lo: int,
+    eff_hi: int,
+) -> tuple[SpatialBoundExpr, SpatialBoundExpr, SpatialBoundExpr]:
+    """Return finite-face affine spatial bounds for an open horizontal cardinal ray from port."""
+    bz = SpatialBoundExpr(min_node=port, min_const=0, max_node=port, max_const=0)
+    if direction == (1, 0, 0):
+        bx = SpatialBoundExpr(min_node=port, min_const=p_hi + 1, max_node=port, max_const=p_hi + 1)
+        by = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+    elif direction == (-1, 0, 0):
+        bx = SpatialBoundExpr(min_node=port, min_const=-p_lo - 1, max_node=port, max_const=-p_lo - 1)
+        by = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+    elif direction == (0, 1, 0):
+        bx = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        by = SpatialBoundExpr(min_node=port, min_const=p_hi + 1, max_node=port, max_const=p_hi + 1)
+    else:
+        bx = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        by = SpatialBoundExpr(min_node=port, min_const=-p_lo - 1, max_node=port, max_const=-p_lo - 1)
+    return bx, by, bz
+
+
+def _is_surface_bridge_gateway(
+    u: int,
+    v: int,
+    graph: LayoutGraph,
+    surface_rooms: frozenset[int],
+) -> bool:
+    """Return True if a bridge edge connects surface rooms or traverses a surface corridor."""
+    if u in surface_rooms or v in surface_rooms:
+        return True
+    for edge in graph.edges:
+        if edge.cut:
+            continue
+        if (edge.src == u and edge.dst == v) or (edge.src == v and edge.dst == u):
+            corr = edge.metadata.get("corridor") if edge.metadata else None
+            if corr is not None and any(r in surface_rooms for r in corr.intermediate_vnums):
+                return True
+    return False
+
+
+def _solve_with_surface_open_ray_constraints(
+    node: SolveTreeNode,
+    child_solutions_map: Mapping[str, NodeSolution],
+    port: int,
+    ext_nbr: int,
+    direction: tuple[int, int, int],
+    ray_ext: tuple[int, int],
+    graph: LayoutGraph,
+    options: LayoutOptions | None,
+    solver_name: str = "cbc",
+) -> NodeSolution | None:
+    """Re-solve a surface BridgeCut cluster keeping its gateway outward 2D ray clear of surfaces and overhangs."""
+    inv = inventory_cluster(
+        node=node,
+        child_solutions=child_solutions_map,
+        graph=graph,
+        options=options,
+        boundary_ports=frozenset(get_child_boundary_ports(node)),
+    )
+    if port not in inv.rooms and port not in inv.boundary_ports:
+        return None
+    n_sub_boxes = sum(len(sbs) for sbs in inv.child_sub_boxes.values())
+    t_cluster = compute_adaptive_cluster_timeout(node, options, n_sub_boxes=n_sub_boxes)
+    form = formulate_cluster_model(inv, options)
+    if port not in form.local_rooms:
+        return None
+
+    excluded_rooms = {port, ext_nbr}
+    zero_shear_dag = ClusterPositionalDAG.from_formulation(form, ignore_transverse_slack=True)
+    p_lo, p_hi = inv.room_extents.get(port, (0, 0))
+    eff_lo, eff_hi = ray_ext
+    ray_spec = (port, direction, ray_ext)
+    ray_bounds = _ray_spatial_bounds(port, direction, p_lo, p_hi, eff_lo, eff_hi)
+    planar_cands = _SURFACE_RAY_ALLOWED_DIRS[direction]
+    bldg_cands = (*planar_cands, "d")
+
+    surf_room_pairs: list[tuple[int, Any]] = []
+    surf_room_dirs: dict[tuple[Any, Any], tuple[str, ...]] = {}
+    bldg_room_pairs: list[tuple[int, Any]] = []
+    bldg_room_dirs: dict[tuple[Any, Any], tuple[str, ...]] = {}
+    for u in form.local_rooms:
+        if u in excluded_rooms:
+            continue
+        if u in inv.surface_rooms:
+            v_dirs = filter_box_directions(
+                zero_shear_dag, _room_spatial_bounds(u, inv), ray_bounds, planar_cands
+            )
+            if v_dirs:
+                pair = (u, ray_spec)
+                surf_room_pairs.append(pair)
+                surf_room_dirs[pair] = tuple(v_dirs)
+        elif u in inv.ground_inside_rooms:
+            v_dirs = filter_box_directions(
+                zero_shear_dag, _room_spatial_bounds(u, inv), ray_bounds, bldg_cands
+            )
+            if v_dirs:
+                pair = (u, ray_spec)
+                bldg_room_pairs.append(pair)
+                bldg_room_dirs[pair] = tuple(v_dirs)
+
+    surf_sb_pairs: list[tuple[tuple[str, int], Any]] = []
+    surf_sb_dirs: dict[tuple[Any, Any], tuple[str, ...]] = {}
+    bldg_sb_pairs: list[tuple[tuple[str, int], Any]] = []
+    bldg_sb_dirs: dict[tuple[Any, Any], tuple[str, ...]] = {}
+    for sc in inv.children:
+        for k in range(len(inv.child_surface_boxes.get(sc.node_id, ()))):
+            key = (sc.node_id, k)
+            b_a = _extract_child_box_bounds(key, inv, "child_surface_boxes")
+            if b_a is None:
+                continue
+            v_dirs = filter_box_directions(zero_shear_dag, b_a, ray_bounds, planar_cands)
+            if v_dirs:
+                sb_pair: tuple[tuple[str, int], Any] = (key, ray_spec)
+                surf_sb_pairs.append(sb_pair)
+                surf_sb_dirs[sb_pair] = tuple(v_dirs)
+        for k in range(len(inv.child_building_boxes.get(sc.node_id, ()))):
+            key = (sc.node_id, k)
+            b_a = _extract_child_box_bounds(key, inv, "child_building_boxes")
+            if b_a is None:
+                continue
+            v_dirs = filter_box_directions(zero_shear_dag, b_a, ray_bounds, bldg_cands)
+            if v_dirs:
+                sb_pair = (key, ray_spec)
+                bldg_sb_pairs.append(sb_pair)
+                bldg_sb_dirs[sb_pair] = tuple(v_dirs)
+
+    if not (surf_room_pairs or surf_sb_pairs or bldg_room_pairs or bldg_sb_pairs):
+        return None
+
+    def get_3d_ray_box(
+        spec: tuple[int, tuple[int, int, int], tuple[int, int]],
+    ) -> tuple[Any, Any, Any, Any, Any, Any]:
+        rp, rd, (r_lo, r_hi) = spec
+        ax, ay, az = form.get_point(rp)
+        rp_lo, rp_hi = inv.room_extents.get(rp, (0, 0))
+        if rd == (1, 0, 0):
+            return (ax + rp_hi + 1, form.m_coord, ay - r_lo, ay + r_hi, az, az)
+        if rd == (-1, 0, 0):
+            return (-form.m_coord, ax - rp_lo - 1, ay - r_lo, ay + r_hi, az, az)
+        if rd == (0, 1, 0):
+            return (ax - r_lo, ax + r_hi, ay + rp_hi + 1, form.m_coord, az, az)
+        return (ax - r_lo, ax + r_hi, -form.m_coord, ay - rp_lo - 1, az, az)
+
+    def get_planar_ray_box(
+        spec: tuple[int, tuple[int, int, int], tuple[int, int]],
+    ) -> tuple[Any, Any, Any, Any, Any, Any]:
+        x0, x1, y0, y1, _z0, _z1 = get_3d_ray_box(spec)
+        return (x0, x1, y0, y1, 0, 0)
+
+    active_rays = [ray_spec]
+    room_pairs = [(u, rs) for u in form.local_rooms for rs in active_rays if u not in excluded_rooms]
+    sb_pairs = [
+        ((sc.node_id, k), rs)
+        for sc in inv.children
+        for k in range(len(inv.child_sub_boxes.get(sc.node_id, ())))
+        for rs in active_rays
+    ]
+    corr_pairs = [
+        (idx, rs)
+        for idx, ae in enumerate(inv.active_edges)
+        if sum(1 for c in ae.direction if c != 0) == 1
+        for rs in active_rays
+        if not (excluded_rooms & ae.associated_rooms)
+        and ae.src not in excluded_rooms
+        and ae.dst not in excluded_rooms
+    ]
+    add_disjunctive_box_separation(
+        model=form.model,
+        pairs=room_pairs,
+        get_box_a=form.get_room_box,
+        get_box_b=get_3d_ray_box,
+        prefix="ray_room",
+        m_big=form.m_big,
+        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in room_pairs},
+    )
+    add_disjunctive_box_separation(
+        model=form.model,
+        pairs=sb_pairs,
+        get_box_a=form.get_child_sub_box,
+        get_box_b=get_3d_ray_box,
+        prefix="ray_sb",
+        m_big=form.m_big,
+        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in sb_pairs},
+    )
+    add_disjunctive_box_separation(
+        model=form.model,
+        pairs=corr_pairs,
+        get_box_a=lambda idx: form.get_corridor_envelope_box(inv.active_edges[idx], interior=False),
+        get_box_b=get_3d_ray_box,
+        prefix="ray_corr",
+        m_big=form.m_big,
+        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in corr_pairs},
+    )
+    if surf_room_pairs:
+        add_disjunctive_box_separation(
+            model=form.model,
+            pairs=surf_room_pairs,
+            get_box_a=form.get_room_box,
+            get_box_b=get_planar_ray_box,
+            prefix="sray_room",
+            m_big=form.m_big,
+            allowed_directions=surf_room_dirs,
+        )
+    if surf_sb_pairs:
+        add_disjunctive_box_separation(
+            model=form.model,
+            pairs=surf_sb_pairs,
+            get_box_a=form.get_child_surface_box,
+            get_box_b=get_planar_ray_box,
+            prefix="sray_sb",
+            m_big=form.m_big,
+            allowed_directions=surf_sb_dirs,
+        )
+    if bldg_room_pairs:
+        add_disjunctive_box_separation(
+            model=form.model,
+            pairs=bldg_room_pairs,
+            get_box_a=form.get_room_box,
+            get_box_b=get_3d_ray_box,
+            prefix="bray_room",
+            m_big=form.m_big,
+            allowed_directions=bldg_room_dirs,
+        )
+    if bldg_sb_pairs:
+        add_disjunctive_box_separation(
+            model=form.model,
+            pairs=bldg_sb_pairs,
+            get_box_a=form.get_child_building_box,
+            get_box_b=get_3d_ray_box,
+            prefix="bray_sb",
+            m_big=form.m_big,
+            allowed_directions=bldg_sb_dirs,
+        )
+
+    try:
+        extraction = solve_cluster_with_cutting_planes(
+            formulation=form,
+            node=node,
+            options=options,
+            solver_name=solver_name,
+            total_cluster_budget=float(t_cluster),
+        )
+    except LayoutSolverError:
+        return None
+
+    if any(
+        (pyo.value(v) or 0.0) > 1e-4
+        for sp, sm in form._non_warp_transverse_slack().values()
+        for v in (sp, sm)
+    ):
+        return None
+
+    return normalize_cluster_solution(
+        extraction=extraction,
+        node=node,
+        children=inv.children,
+        child_solutions=child_solutions_map,
+        child_sub_boxes=inv.child_sub_boxes,
+        active_edges=inv.active_edges,
+        graph=graph,
+        room_extents=inv.room_extents,
+    )
+
+
+def _try_resolve_surface_bridge_ray_blockage(
+    node: SolveTreeNode,
+    node_sol: NodeSolution,
+    child_solutions_map: Mapping[str, NodeSolution],
+    graph: LayoutGraph,
+    options: LayoutOptions | None,
+    solver_name: str = "cbc",
+) -> NodeSolution | None:
+    """Re-solve a horizontal surface BridgeCut whose interior surface or elevated building blocks its 2D gateway ray."""
+    if options is not None and not getattr(options, "surface_separation", True):
+        return None
+    contract = node.cut_contract
+    if not isinstance(contract, BridgeCut):
+        return None
+    disp = _safe_displacement(contract)
+    if disp is None or disp[2] != 0 or sum(abs(c) for c in disp) != 1:
+        return None
+
+    subtree_rooms = _collect_subtree_rooms(node)
+    u, v = contract.bridge_edge
+    if u in node.rooms and v not in subtree_rooms:
+        port, ext_nbr, rev_d = u, v, disp
+    elif v in node.rooms and u not in subtree_rooms:
+        port, ext_nbr, rev_d = v, u, (-disp[0], -disp[1], 0)
+    else:
+        return None
+
+    surface_rooms = _collect_surface_rooms(graph)
+    if not _is_surface_bridge_gateway(port, ext_nbr, graph, surface_rooms):
+        return None
+    origin = get_child_coordinate(node_sol, port)
+    if origin is None:
+        return None
+
+    _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
+    p_lo, p_hi = room_extents.get(port, (0, 0))
+    ext_lo, ext_hi = room_extents.get(ext_nbr, (0, 0))
+    eff_ext = (max(p_lo, ext_lo), max(p_hi, ext_hi))
+    node_boundary_ports = frozenset(get_child_boundary_ports(node)) | {port}
+
+    surf_boxes = derive_child_surface_boxes(
+        node,
+        node_sol,
+        surface_rooms=surface_rooms,
+        boundary_ports=node_boundary_ports,
+        room_extents=room_extents,
+    )
+    blocked = any(
+        _ray_hits_box_with_extent(
+            origin,
+            eff_ext,
+            rev_d,
+            (sb.min_x, sb.max_x, sb.min_y, sb.max_y, origin.z, origin.z),
+        )
+        for sb in surf_boxes
+    )
+    if not blocked:
+        ground_inside_rooms = _collect_ground_inside_rooms(graph, surface_rooms)
+        bldg_boxes = derive_child_building_boxes(
+            node,
+            node_sol,
+            ground_inside_rooms=ground_inside_rooms,
+            boundary_ports=node_boundary_ports,
+            room_extents=room_extents,
+        )
+        blocked = any(
+            sb.min_z > origin.z
+            and _ray_hits_box_with_extent(
+                origin,
+                eff_ext,
+                rev_d,
+                (sb.min_x, sb.max_x, sb.min_y, sb.max_y, origin.z, origin.z),
+            )
+            for sb in bldg_boxes
+        )
+    if not blocked:
+        return None
+
+    return _solve_with_surface_open_ray_constraints(
+        node=node,
+        child_solutions_map=child_solutions_map,
+        port=port,
+        ext_nbr=ext_nbr,
+        direction=rev_d,
+        ray_ext=eff_ext,
         graph=graph,
         options=options,
         solver_name=solver_name,
@@ -1698,16 +2090,29 @@ class HierarchicalTreeSolver(TreeSolver):
                 elif isinstance(target_node.cut_contract, BridgeCut) or target_node.metadata.get(
                     "severed_bridge_edges"
                 ):
+                    cur_sol = sol
                     resolved = _try_resolve_severed_bridge_ray_blockage(
                         node=target_node,
-                        node_sol=sol,
+                        node_sol=cur_sol,
                         child_solutions_map=c_sols,
                         graph=g,
                         options=options,
                         solver_name=self.solver_name,
                     )
                     if resolved is not None:
-                        return resolved
+                        cur_sol = resolved
+                    if isinstance(target_node.cut_contract, BridgeCut):
+                        surf_resolved = _try_resolve_surface_bridge_ray_blockage(
+                            node=target_node,
+                            node_sol=cur_sol,
+                            child_solutions_map=c_sols,
+                            graph=g,
+                            options=options,
+                            solver_name=self.solver_name,
+                        )
+                        if surf_resolved is not None:
+                            cur_sol = surf_resolved
+                    return cur_sol
                 return sol
 
             if node.node_type == TreeNodeType.WORLD_ROOT or not node.children:

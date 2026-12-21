@@ -474,47 +474,50 @@ class ClusterFormulation:
         )
         return (px - lo, px + hi, py - lo, py + hi, pz, pz)
 
-    def get_child_sub_box(self, key: tuple[str, int] | Any) -> tuple[Any, Any, Any, Any, Any, Any]:
-        """Return 3D bounding box for a child sub-box indexed by (child_id, index)."""
+    def _get_child_box_expr(
+        self,
+        key: tuple[str, int] | Any,
+        attr_name: str,
+        *,
+        project_z0: bool = False,
+    ) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """Return 3D affine bounding box expression for a child box map entry."""
         if isinstance(key, tuple):
             cid, k = key
         else:
             cid, k = key.child_id, key.box_index
-        raw_sb = self.inventory.child_sub_boxes[cid][k]
+        raw_sb = getattr(self.inventory, attr_name)[cid][k]
         sb = (
             raw_sb
             if isinstance(raw_sb, BoundingBox3D)
             else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
         )
+        z_lo: Any = 0 if project_z0 else self.model.cz[cid] + sb.min_z
+        z_hi: Any = 0 if project_z0 else self.model.cz[cid] + sb.max_z
         return (
             self.model.cx[cid] + sb.min_x,
             self.model.cx[cid] + sb.max_x,
             self.model.cy[cid] + sb.min_y,
             self.model.cy[cid] + sb.max_y,
-            self.model.cz[cid] + sb.min_z,
-            self.model.cz[cid] + sb.max_z,
+            z_lo,
+            z_hi,
         )
+
+    def get_child_sub_box(self, key: tuple[str, int] | Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """Return 3D bounding box for a child sub-box indexed by (child_id, index)."""
+        return self._get_child_box_expr(key, "child_sub_boxes", project_z0=False)
 
     def get_child_surface_box(self, key: tuple[str, int] | Any) -> tuple[Any, Any, Any, Any, Any, Any]:
         """Return 2D-projected surface keep-out box on canonical z=0 for a child surface sub-box."""
-        if isinstance(key, tuple):
-            cid, k = key
-        else:
-            cid, k = key.child_id, key.box_index
-        raw_sb = self.inventory.child_surface_boxes[cid][k]
-        sb = (
-            raw_sb
-            if isinstance(raw_sb, BoundingBox3D)
-            else BoundingBox3D.from_coordinates([raw_sb[0], raw_sb[1]])
-        )
-        return (
-            self.model.cx[cid] + sb.min_x,
-            self.model.cx[cid] + sb.max_x,
-            self.model.cy[cid] + sb.min_y,
-            self.model.cy[cid] + sb.max_y,
-            0,
-            0,
-        )
+        return self._get_child_box_expr(key, "child_surface_boxes", project_z0=True)
+
+    def get_child_surface_3d_box(self, key: tuple[str, int] | Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """Return true-Z 3D bounding box for a child ground-surface keep-out sub-box."""
+        return self._get_child_box_expr(key, "child_surface_3d_boxes", project_z0=False)
+
+    def get_child_building_box(self, key: tuple[str, int] | Any) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """Return true-Z 3D bounding box for a child ground-level INSIDE building sub-box."""
+        return self._get_child_box_expr(key, "child_building_boxes", project_z0=False)
 
     def _get_corridor_box(
         self,
