@@ -952,14 +952,21 @@ class TestDynamicBridgeRaySplit:
         assert _safe_displacement(Direction.east) == (1, 0, 0)
         assert _safe_displacement(999) is None
 
-        # 3. _ray_hits_box across all planar directions, z mismatch, and non-planar axis
+        # 3. _ray_hits_box across all 6 cardinal directions, z mismatch, non-cardinal, and zero direction
         orig = Coord3D(5, 5, 0)
         assert _ray_hits_box(orig, (1, 0, 0), (6, 8, 4, 6, 0, 0)) is True
         assert _ray_hits_box(orig, (-1, 0, 0), (1, 3, 4, 6, 0, 0)) is True
         assert _ray_hits_box(orig, (0, 1, 0), (4, 6, 6, 8, 0, 0)) is True
         assert _ray_hits_box(orig, (0, -1, 0), (4, 6, 1, 3, 0, 0)) is True
         assert _ray_hits_box(orig, (1, 0, 0), (6, 8, 4, 6, 1, 2)) is False
-        assert _ray_hits_box(orig, (0, 0, 1), (0, 10, 0, 10, 0, 10)) is False
+        assert _ray_hits_box(orig, (0, 0, 1), (4, 6, 4, 6, 1, 3)) is True
+        assert _ray_hits_box(orig, (0, 0, 1), (4, 6, 4, 6, -3, 0)) is False
+        assert _ray_hits_box(orig, (0, 0, 1), (6, 8, 4, 6, 1, 3)) is False
+        assert _ray_hits_box(orig, (0, 0, -1), (4, 6, 4, 6, -3, -1)) is True
+        assert _ray_hits_box(orig, (0, 0, -1), (4, 6, 4, 6, 0, 3)) is False
+        assert _ray_hits_box(orig, (0, 0, -1), (4, 6, 6, 8, -3, -1)) is False
+        assert _ray_hits_box(orig, (1, 0, 1), (0, 10, 0, 10, 0, 10)) is False
+        assert _ray_hits_box(orig, (0, 0, 0), (0, 10, 0, 10, 0, 10)) is False
 
         # 4. _child_attachment_rooms skipping cut=True and matching dst in parent_rooms
         sub_n = SolveTreeNode(node_id="sub_n", node_type=TreeNodeType.BLOCK, rooms=frozenset({50}))
@@ -1556,7 +1563,14 @@ class TestDynamicBridgeRaySplit:
         assert _ray_hits_box_with_extent(orig, ext, (0, 1, 0), (9, 10, 12, 14, 0, 0)) is True
         assert _ray_hits_box_with_extent(orig, ext, (0, -1, 0), (11, 12, 5, 8, 0, 0)) is True
         assert _ray_hits_box_with_extent(orig, ext, (1, 0, 0), (12, 13, 10, 10, 1, 1)) is False
-        assert _ray_hits_box_with_extent(orig, ext, (0, 0, 1), (0, 20, 0, 20, 0, 20)) is False
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, 1), (9, 9, 11, 11, 1, 3)) is True
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, 1), (11, 12, 9, 10, 0, 0)) is False
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, 1), (12, 13, 10, 10, 1, 3)) is False
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, -1), (8, 9, 11, 12, -3, -1)) is True
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, -1), (10, 10, 10, 10, 0, 3)) is False
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, -1), (10, 10, 12, 13, -3, -1)) is False
+        assert _ray_hits_box_with_extent(orig, ext, (1, 0, 1), (0, 20, 0, 20, 0, 20)) is False
+        assert _ray_hits_box_with_extent(orig, ext, (0, 0, 0), (0, 20, 0, 20, 0, 20)) is False
 
         # Non-ArticulationPointCut and missing-origin guards
         non_ap = SolveTreeNode(node_id="non_ap", node_type=TreeNodeType.BLOCK, rooms=frozenset({1}))
@@ -1606,6 +1620,68 @@ class TestDynamicBridgeRaySplit:
             )
             is None
         )
+
+    @pytest.mark.parametrize(
+        ("out_dir", "vert_a", "vert_b", "z_sign"),
+        [
+            (Direction.down, Direction.down, Direction.up, -1),
+            (Direction.up, Direction.up, Direction.down, 1),
+        ],
+    )
+    def test_vertical_cardinal_ray_detection_and_resolution(
+        self,
+        out_dir: Direction,
+        vert_a: Direction,
+        vert_b: Direction,
+        z_sign: int,
+    ) -> None:
+        """Outward +Z/-Z rays blocked beneath or above an articulation anchor are detected and cleared."""
+        ap_node = SolveTreeNode(
+            node_id="ap_vert",
+            node_type=TreeNodeType.SERIES_LOOP,
+            rooms=frozenset({2, 3, 4, 5, 6, 7, 8}),
+            metadata={"cut_contract": ArticulationPointCut(anchor_vnum=1)},
+        )
+        g_vert = LayoutGraph(
+            rooms={v: _make_room(v) for v in (1, 2, 3, 4, 5, 6, 7, 8, 99)},
+            edges=(
+                LayoutEdge(src=1, dst=99, direction=out_dir, weight=1),
+                LayoutEdge(src=1, dst=2, direction=Direction.east, weight=1),
+                LayoutEdge(src=2, dst=3, direction=vert_a, weight=1),
+                LayoutEdge(src=3, dst=4, direction=Direction.west, weight=1),
+                LayoutEdge(src=4, dst=5, direction=Direction.north, weight=1),
+                LayoutEdge(src=5, dst=6, direction=Direction.east, weight=1),
+                LayoutEdge(src=6, dst=7, direction=vert_b, weight=1),
+                LayoutEdge(src=7, dst=8, direction=Direction.west, weight=1),
+                LayoutEdge(src=8, dst=1, direction=Direction.south, weight=1),
+            ),
+        )
+        sol_blocked = NodeSolution(
+            "ap_vert",
+            {
+                2: Coord3D(1, 0, 0),
+                3: Coord3D(1, 0, z_sign),
+                4: Coord3D(0, 0, z_sign),
+                5: Coord3D(0, 1, z_sign),
+                6: Coord3D(1, 1, z_sign),
+                7: Coord3D(1, 1, 0),
+                8: Coord3D(0, 1, 0),
+            },
+            port_coordinates={1: Coord3D(0, 0, 0)},
+        )
+        assert _has_blocked_articulation_outward_ray(ap_node, sol_blocked, g_vert, {}) is True
+        resolved = _try_resolve_articulation_ray_blockage(
+            ap_node, sol_blocked, {}, g_vert, LayoutOptions(timeout_seconds=10)
+        )
+        assert resolved is not None
+        assert _has_blocked_articulation_outward_ray(ap_node, resolved, g_vert, {}) is False
+        anchor_pt = resolved.port_coordinates[1]
+        for r_vnum, pt in resolved.local_coordinates.items():
+            if pt.x == anchor_pt.x and pt.y == anchor_pt.y:
+                if z_sign < 0:
+                    assert pt.z >= anchor_pt.z, f"Room {r_vnum} still blocks -Z ray"
+                else:
+                    assert pt.z <= anchor_pt.z, f"Room {r_vnum} still blocks +Z ray"
 
     def test_resolve_articulation_ray_blockage_east_west_envelope_and_split_hook(self) -> None:
         """Exercises East/West open-ray separation, corridor envelope calls, and split-map ray hook."""
@@ -2127,7 +2203,7 @@ class TestDynamicBridgeRaySplit:
             assert not (cr.x > c1.x and cr.y == c1.y and cr.z == c1.z)
 
     def test_resolve_severed_bridge_ray_blockage_defers_sub_boxes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Skips derive_child_sub_boxes when a port has no horizontal outward dirs and computes at most once per port."""
+        """Skips derive_child_sub_boxes when a port has no cardinal outward dirs and computes at most once per port."""
         import romutil.layout.milp.tree as tree_module
 
         call_count = 0
@@ -2140,42 +2216,42 @@ class TestDynamicBridgeRaySplit:
 
         monkeypatch.setattr(tree_module, "derive_child_sub_boxes", _spy_derive)
 
-        # Port 1 only has an outward UP neighbor (no horizontal outward directions)
-        g_vert = LayoutGraph(
+        # Port 1 only has a non-cardinal diagonal outward neighbor (no cardinal outward directions)
+        g_diag = LayoutGraph(
             rooms={v: _make_room(v) for v in (1, 2, 10)},
             edges=(
-                LayoutEdge(src=1, dst=10, direction=Direction.up, weight=1),
+                LayoutEdge(src=1, dst=10, direction=Direction.northeast, weight=1),
                 LayoutEdge(src=1, dst=2, direction=Direction.north, weight=1),
             ),
         )
-        vert_node = SolveTreeNode(
-            node_id="bridge_vert",
+        diag_node = SolveTreeNode(
+            node_id="bridge_diag",
             node_type=TreeNodeType.BLOCK,
             rooms=frozenset({1, 2}),
             metadata={
                 "cut_contract": BridgeCut(
                     bridge_edge=(10, 1),
-                    direction=int(Direction.down),
+                    direction=int(Direction.southwest),
                     weight=1,
                     anchor_vnum=1,
                 )
             },
         )
-        vert_sol = NodeSolution("bridge_vert", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 1, 0)})
-        assert _try_resolve_severed_bridge_ray_blockage(vert_node, vert_sol, {}, g_vert, None) is None
+        diag_sol = NodeSolution("bridge_diag", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 1, 0)})
+        assert _try_resolve_severed_bridge_ray_blockage(diag_node, diag_sol, {}, g_diag, None) is None
         assert call_count == 0
 
-        # Port 1 has two unobstructed horizontal outward rays (East & South): derives sub_boxes once for port 1
-        g_horiz = LayoutGraph(
+        # Port 1 has two unobstructed cardinal outward rays (East & Up): derives sub_boxes once for port 1
+        g_card = LayoutGraph(
             rooms={v: _make_room(v) for v in (1, 2, 10, 11)},
             edges=(
                 LayoutEdge(src=1, dst=10, direction=Direction.east, weight=1),
-                LayoutEdge(src=1, dst=11, direction=Direction.south, weight=1),
+                LayoutEdge(src=1, dst=11, direction=Direction.up, weight=1),
                 LayoutEdge(src=1, dst=2, direction=Direction.north, weight=1),
             ),
         )
-        horiz_node = SolveTreeNode(
-            node_id="bridge_horiz",
+        card_node = SolveTreeNode(
+            node_id="bridge_card",
             node_type=TreeNodeType.BLOCK,
             rooms=frozenset({1, 2}),
             metadata={
@@ -2187,8 +2263,8 @@ class TestDynamicBridgeRaySplit:
                 )
             },
         )
-        horiz_sol = NodeSolution("bridge_horiz", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 1, 0)})
-        assert _try_resolve_severed_bridge_ray_blockage(horiz_node, horiz_sol, {}, g_horiz, None) is None
+        card_sol = NodeSolution("bridge_card", {1: Coord3D(0, 0, 0), 2: Coord3D(0, 1, 0)})
+        assert _try_resolve_severed_bridge_ray_blockage(card_node, card_sol, {}, g_card, None) is None
         assert call_count == 1
 
 

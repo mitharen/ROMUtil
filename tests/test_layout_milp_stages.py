@@ -2638,6 +2638,117 @@ class TestStage5Normalization:
         all_coords = norm_sol.metadata["all_room_coordinates"]
         assert all_coords["corridor_3_4_3"] == Coord3D(3, 3, 0)
 
+    def test_normalize_and_derive_surface_corridor_coordinates(self) -> None:
+        """Surface corridor interior and transverse cells propagate into surface boxes only."""
+        from romutil.layout.milp.inventory import (
+            derive_child_building_boxes,
+            derive_child_surface_3d_boxes,
+            derive_child_surface_boxes,
+        )
+
+        # Grandchild already carries a propagated surface corridor cell
+        gc_node = SolveTreeNode(node_id="gc", node_type="leaf", rooms=frozenset({20}))
+        gc_sol = NodeSolution(
+            node_id="gc",
+            local_coordinates={20: Coord3D(0, 0, 0)},
+            metadata={"surface_corridor_coordinates": {"surface_corridor_20_21_1": Coord3D(1, 0, 0)}},
+        )
+        node = SolveTreeNode(
+            node_id="p",
+            node_type="container",
+            rooms=frozenset({1, 2, 3, 4}),
+            children=(gc_node,),
+        )
+        # Edge 1->2 is a horizontal surface corridor with transverse extent (1, 1) and port 4 at (2, 1, 0)
+        # Edge 2->3 is a non-surface corridor; edge 1->4 is port-incident (skipped)
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (4, 0, 0), 3: (4, 3, 0)},
+            raw_port_coords={4: (2, 1, 0)},
+            raw_child_offsets={"gc": (0, 5, 2)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        active_edges = (
+            ActiveEdge(
+                edge_id="surf_ew",
+                src=1,
+                dst=2,
+                direction=(1, 0, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 2}),
+                associated_children=frozenset(),
+                transverse_extent=(1, 1),
+                is_surface_corridor=True,
+            ),
+            ActiveEdge(
+                edge_id="ns_non_surf",
+                src=2,
+                dst=3,
+                direction=(0, 1, 0),
+                min_length=1,
+                associated_rooms=frozenset({2, 3}),
+                associated_children=frozenset(),
+                is_surface_corridor=False,
+            ),
+            ActiveEdge(
+                edge_id="port_surf",
+                src=1,
+                dst=4,
+                direction=(1, 0, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 4}),
+                associated_children=frozenset(),
+                is_surface_corridor=True,
+            ),
+        )
+        norm_sol = normalize_cluster_solution(
+            extraction=extraction,
+            node=node,
+            children=(gc_node,),
+            child_solutions={"gc": gc_sol},
+            active_edges=active_edges,
+        )
+        surf_corrs = norm_sol.metadata["surface_corridor_coordinates"]
+        # Propagated grandchild cell translated by (0, 5, 2)
+        assert surf_corrs["surface_corridor_20_21_1"] == Coord3D(1, 5, 2)
+        # Interior cells t=1,2,3 along 1->2 plus transverse y=-1/+1; non-surface and port-incident excluded
+        assert surf_corrs["surface_corridor_1_2_2"] == Coord3D(2, 0, 0)
+        assert surf_corrs["surface_corridor_1_2_2_-1"] == Coord3D(2, -1, 0)
+        assert surf_corrs["surface_corridor_1_2_2_1"] == Coord3D(2, 1, 0)
+        assert not any(k.startswith("surface_corridor_2_3_") for k in surf_corrs)
+        assert not any(k.startswith("surface_corridor_1_4_") for k in surf_corrs)
+
+        # derive_child_surface_boxes / 3d include corridor cells (excluding boundary port XY footprint)
+        def _cells(boxes: tuple[BoundingBox3D, ...]) -> set[Coord3D]:
+            return {
+                Coord3D(x, y, z)
+                for b in boxes
+                for x in range(b.min_x, b.max_x + 1)
+                for y in range(b.min_y, b.max_y + 1)
+                for z in range(b.min_z, b.max_z + 1)
+            }
+
+        surf_2d_cells = _cells(
+            derive_child_surface_boxes(
+                node, norm_sol, surface_rooms=frozenset(), boundary_ports=frozenset({4})
+            )
+        )
+        surf_3d_cells = _cells(
+            derive_child_surface_3d_boxes(
+                node, norm_sol, surface_rooms=frozenset(), boundary_ports=frozenset({4})
+            )
+        )
+        bldg_cells = _cells(
+            derive_child_building_boxes(
+                node, norm_sol, ground_inside_rooms=frozenset({2}), boundary_ports=frozenset({4})
+            )
+        )
+        assert Coord3D(2, 0, 0) in surf_2d_cells
+        assert Coord3D(1, 5, 0) in surf_2d_cells
+        assert Coord3D(2, 1, 0) not in surf_2d_cells  # excluded by boundary port 4 XY
+        assert Coord3D(1, 5, 2) in surf_3d_cells
+        assert Coord3D(2, 1, 0) not in surf_3d_cells
+        assert bldg_cells == {Coord3D(4, 0, 0)}  # building boxes ignore surface corridors
+
     def test_solve_and_extract_timeout_and_missing_child_offset(self) -> None:
         """Timeout status returns SolverStatus.TIMEOUT and missing child offset raises error."""
         child = SolveTreeNode(node_id="c_to", node_type="leaf", rooms=frozenset({1}))
@@ -4160,6 +4271,40 @@ class TestInventoryCachingAndSubBoxCarving:
 
         slotted: Any = _SlottedGraph()
         assert _finalize_active_edges(sample_edges, slotted, extents) == res1
+
+    def test_finalize_active_edges_surface_corridor_classification(self) -> None:
+        """Unit horizontal traversable surface edges are surface corridors; vertical/non-traversable/non-surface are not."""
+        rooms = {
+            1: Room(vnum=1, name="R1", description="", sector=1, terrain=TerrainType.CITY),
+            2: Room(vnum=2, name="R2", description="", sector=1, terrain=TerrainType.CITY),
+            3: Room(vnum=3, name="R3", description="", sector=0, terrain=TerrainType.INSIDE),
+            4: Room(vnum=4, name="R4", description="", sector=1, terrain=TerrainType.CITY),
+            5: Room(vnum=5, name="R5", description="", sector=1, terrain=TerrainType.CITY),
+        }
+        edges = [
+            LayoutEdge(src=1, dst=2, direction=1, weight=1),  # unit horiz surface -> True
+            LayoutEdge(src=1, dst=3, direction=1, weight=1),  # surface to inside -> False
+            LayoutEdge(src=1, dst=4, direction=4, weight=1),  # vertical surface -> False
+            LayoutEdge(
+                src=2,
+                dst=5,
+                direction=1,
+                weight=1,
+                metadata={"traversable": False},
+            ),  # non-traversable spatial_link -> False
+        ]
+        graph = LayoutGraph(rooms=rooms, edges=edges)
+        extents = {v: (0, 0) for v in rooms}
+        surf = frozenset({1, 2, 4, 5})
+        active = (
+            ActiveEdge("e_unit_surf", 1, 2, (1, 0, 0), 1, frozenset({1, 2}), frozenset()),
+            ActiveEdge("e_mixed", 1, 3, (1, 0, 0), 1, frozenset({1, 3}), frozenset()),
+            ActiveEdge("e_vert", 1, 4, (0, 0, 1), 1, frozenset({1, 4}), frozenset()),
+            ActiveEdge("e_nontrav", 2, 5, (1, 0, 0), 1, frozenset({2, 5}), frozenset()),
+            ActiveEdge("wr_1_2", 1, 2, (1, 0, 0), 1, frozenset({1, 2}), frozenset()),
+        )
+        res = _finalize_active_edges(active, graph, extents, surface_rooms=surf)
+        assert [ae.is_surface_corridor for ae in res] == [True, False, False, False, False]
 
     def test_derive_child_sub_boxes_geometric_subtraction_multi_box_and_hole(self) -> None:
         """Geometrically subtracts scaled boundary port holes from multi-box pre-computed sub_boxes."""

@@ -47,6 +47,30 @@
     },
     {
       "kind": "axis_constraint",
+      "src": 3054,
+      "dst": 3302,
+      "relation": "south_of",
+      "min_distance": 1,
+      "note": "midgaard: By the Temple Altar (#3054, northern end of The Temple Of Mota #3001) stands inside Midgaard south of Clan Road (#3301-#3316) and the North Wall (#3260-#3264), preventing the sloped #3005->#3001 temple steps from leapfrogging northern Midgaard while keeping Shire (#1149->#1150->#3001) due west of the temple."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 1150,
+      "dst": 3001,
+      "relation": "same_x",
+      "min_distance": 0,
+      "note": "shire/midgaard: The trapdoor below the Temple (#1150) sits directly beneath The Temple Of Mota (#3001) without horizontal shear, keeping Shire aligned due west of the temple."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 1150,
+      "dst": 3001,
+      "relation": "same_y",
+      "min_distance": 0,
+      "note": "shire/midgaard: The trapdoor below the Temple (#1150) sits directly beneath The Temple Of Mota (#3001) without north-south shear so the tunnel to Shire (#1149->#1150) remains due west of the temple while Sewer drops beneath it."
+    },
+    {
+      "kind": "axis_constraint",
       "src": 3032,
       "dst": 3031,
       "relation": "same_z",
@@ -400,6 +424,13 @@
       "dst": 2377,
       "slope": "up",
       "note": "mahntor: The road to the Keep of Mahn-Tor (#2375) states 'It leads up a steep grade to the east. At the end of this steep road, you see a huge keep' (#2377 Before the Keep of Mahn-Tor)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3205,
+      "dst": 5001,
+      "slope": "down",
+      "note": "midgaard/eastern: On the River (#3205) descends east down rapids into A long tunnel (#5001; 'You encounter some rapids as you enter this tunnel cut out of the mountains by the river'), routing the mountain tunnel underground beneath Midgaard's eastern approaches and Wyvern's Tower."
     },
     {
       "kind": "exit_slope",

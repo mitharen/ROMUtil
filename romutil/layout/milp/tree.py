@@ -160,14 +160,30 @@ def _collect_subtree_rooms(node: SolveTreeNode) -> set[int]:
     return rooms
 
 
+_CARDINAL_RAY_DIRS: tuple[tuple[int, int, int], ...] = (
+    (1, 0, 0),
+    (-1, 0, 0),
+    (0, 1, 0),
+    (0, -1, 0),
+    (0, 0, 1),
+    (0, 0, -1),
+)
+
+
 def _ray_hits_box(
     origin: Coord3D,
     direction: tuple[int, int, int],
     box: tuple[int, int, int, int, int, int],
 ) -> bool:
-    """Return True if the open planar cardinal ray from origin intersects box."""
-    rx, ry, _rz = direction
+    """Return True if the open cardinal ray from origin intersects box."""
+    rx, ry, rz = direction
     min_x, max_x, min_y, max_y, min_z, max_z = box
+    if rz != 0:
+        if rx != 0 or ry != 0:
+            return False
+        if not (min_x <= origin.x <= max_x and min_y <= origin.y <= max_y):
+            return False
+        return max_z > origin.z if rz > 0 else min_z < origin.z
     if not (min_z <= origin.z <= max_z):
         return False
     if rx > 0:
@@ -187,10 +203,21 @@ def _ray_hits_box_with_extent(
     direction: tuple[int, int, int],
     box: tuple[int, int, int, int, int, int],
 ) -> bool:
-    """Return True if the open planar cardinal ray past anchor extent intersects box."""
-    rx, ry, _rz = direction
+    """Return True if the open cardinal ray past anchor extent intersects box."""
+    rx, ry, rz = direction
     lo, hi = ext
     min_x, max_x, min_y, max_y, min_z, max_z = box
+    if rz != 0:
+        if rx != 0 or ry != 0:
+            return False
+        if not (
+            max_x >= origin.x - lo
+            and min_x <= origin.x + hi
+            and max_y >= origin.y - lo
+            and min_y <= origin.y + hi
+        ):
+            return False
+        return max_z > origin.z if rz > 0 else min_z < origin.z
     if not (min_z <= origin.z <= max_z):
         return False
     if rx > 0:
@@ -375,7 +402,7 @@ def _try_detach_articulation_ray_blocking_subchild(
     subtree_rooms = _collect_subtree_rooms(child)
     out_dirs = [
         direction
-        for direction in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+        for direction in _CARDINAL_RAY_DIRS
         if _has_uncut_outward_edge_in_direction(anchor_vnum, direction, subtree_rooms, graph)
     ]
     if not out_dirs:
@@ -418,8 +445,12 @@ def _try_detach_articulation_ray_blocking_subchild(
                 _ray_hits_box(origin, direction, box)
                 and not (
                     sc_disp is not None
-                    and sc_disp[2] == 0
-                    and (sc_disp[0] * direction[0] + sc_disp[1] * direction[1]) != 0
+                    and (
+                        sc_disp[0] * direction[0]
+                        + sc_disp[1] * direction[1]
+                        + sc_disp[2] * direction[2]
+                    )
+                    != 0
                     and _ray_continues_beyond_neighbor(anchor_vnum, direction, subtree_rooms, graph)
                 )
                 for direction in out_dirs
@@ -454,6 +485,8 @@ _RAY_ALLOWED_DIRS: dict[tuple[int, int, int], tuple[str, ...]] = {
     (-1, 0, 0): ("r", "a", "b", "u", "d"),
     (0, 1, 0): ("r", "l", "b", "u", "d"),
     (0, -1, 0): ("r", "l", "a", "u", "d"),
+    (0, 0, 1): ("r", "l", "a", "b", "d"),
+    (0, 0, -1): ("r", "l", "a", "b", "u"),
 }
 
 
@@ -571,7 +604,7 @@ def _has_blocked_articulation_outward_ray(
 
     subtree_rooms = _collect_subtree_rooms(node)
     a_lo, a_hi = room_extents.get(anchor, (0, 0))
-    for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)):
+    for d in _CARDINAL_RAY_DIRS:
         outward_nbrs = _collect_outward_neighbors_in_direction(anchor, d, subtree_rooms, graph)
         if not outward_nbrs:
             continue
@@ -631,7 +664,11 @@ def _solve_with_open_ray_constraints(
             return (-form.m_coord, ax - p_lo - 1, ay - eff_lo, ay + eff_hi, az, az)
         if d == (0, 1, 0):
             return (ax - eff_lo, ax + eff_hi, ay + p_hi + 1, form.m_coord, az, az)
-        return (ax - eff_lo, ax + eff_hi, -form.m_coord, ay - p_lo - 1, az, az)
+        if d == (0, -1, 0):
+            return (ax - eff_lo, ax + eff_hi, -form.m_coord, ay - p_lo - 1, az, az)
+        if d == (0, 0, 1):
+            return (ax - eff_lo, ax + eff_hi, ay - eff_lo, ay + eff_hi, az + 1, form.m_coord)
+        return (ax - eff_lo, ax + eff_hi, ay - eff_lo, ay + eff_hi, -form.m_coord, az - 1)
 
     room_pairs = [
         (u, ray_spec)
@@ -728,30 +765,32 @@ def _try_resolve_articulation_ray_blockage(
 
     subtree_rooms = _collect_subtree_rooms(node)
     out_dirs = [
-        d
-        for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
-        if _has_uncut_outward_edge_in_direction(anchor, d, subtree_rooms, graph)
+        (d, nbrs)
+        for d in _CARDINAL_RAY_DIRS
+        if (nbrs := _collect_outward_neighbors_in_direction(anchor, d, subtree_rooms, graph))
     ]
     if not out_dirs:
         return None
 
     _cu, _rs, room_extents = _collect_extended_footprints(graph, options)
-    anchor_ext = room_extents.get(anchor, (0, 0))
+    a_lo, a_hi = room_extents.get(anchor, (0, 0))
 
-    blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = [
-        (anchor, d, anchor_ext)
-        for d in out_dirs
+    blocked_port_rays: list[tuple[int, tuple[int, int, int], tuple[int, int]]] = []
+    for d, outward_nbrs in out_dirs:
+        max_nbr_lo = max(room_extents.get(nbr, (0, 0))[0] for nbr in outward_nbrs)
+        max_nbr_hi = max(room_extents.get(nbr, (0, 0))[1] for nbr in outward_nbrs)
+        eff_ext = (max(a_lo, max_nbr_lo), max(a_hi, max_nbr_hi))
         if _is_ray_blocked_by_solution(
             node=node,
             node_sol=node_sol,
             anchor=anchor,
             origin=origin,
-            ray_ext=anchor_ext,
+            ray_ext=eff_ext,
             direction=d,
             graph=graph,
             room_extents=room_extents,
-        )
-    ]
+        ):
+            blocked_port_rays.append((anchor, d, eff_ext))
 
     if not blocked_port_rays:
         return None
@@ -814,7 +853,7 @@ def _try_resolve_severed_bridge_ray_blockage(
             continue
         outward_dirs = [
             (d, nbrs)
-            for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+            for d in _CARDINAL_RAY_DIRS
             if (nbrs := _collect_outward_neighbors_in_direction(port, d, subtree_rooms, graph))
         ]
         if not outward_dirs:
@@ -1268,7 +1307,7 @@ def _try_resolve_split_pair_ray_blockage(
             continue
         outward_dirs = [
             (d, nbrs)
-            for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+            for d in _CARDINAL_RAY_DIRS
             if (nbrs := _collect_outward_neighbors_in_direction(port, d, subtree_rooms, graph))
         ]
         if not outward_dirs:

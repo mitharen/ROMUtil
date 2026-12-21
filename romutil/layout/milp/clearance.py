@@ -103,6 +103,7 @@ SURFACE_VIOLATION_CATEGORIES: frozenset[str] = (
             "surface_room",
             "surface_corridor_child",
             "surface_corridor_room",
+            "surface_corridor_crossing",
         }
     )
     | BUILDING_OVERHANG_CATEGORIES
@@ -120,12 +121,13 @@ VIOLATION_TIER_PRIORITY: Mapping[str, int] = {
     "surface_room": 8,
     "surface_corridor_child": 9,
     "surface_corridor_room": 10,
-    "building_child_surface_child": 11,
-    "building_room_surface_child": 12,
-    "building_child_surface_room": 13,
-    "building_room_surface_room": 14,
-    "building_child_surface_corridor": 15,
-    "building_room_surface_corridor": 16,
+    "surface_corridor_crossing": 11,
+    "building_child_surface_child": 12,
+    "building_room_surface_child": 13,
+    "building_child_surface_room": 14,
+    "building_room_surface_room": 15,
+    "building_child_surface_corridor": 16,
+    "building_room_surface_corridor": 17,
 }
 
 
@@ -199,6 +201,10 @@ def _surface_skip_key(category: str, item_a: Any, item_b: Any) -> tuple[Any, ...
         return ("surface_room", first, second)
     if category == "surface_corridor_room":
         return ("surface_corridor_room", _unwrap_edge_id(item_a), _unwrap_room_id(item_b))
+    if category == "surface_corridor_crossing":
+        e1 = _unwrap_edge_id(item_a)
+        e2 = _unwrap_edge_id(item_b)
+        return ("surface_corridor_crossing", min(e1, e2), max(e1, e2))
     if category == "building_child_surface_child":
         return ("building_child_surface_child", _unwrap_child_id(item_a), _unwrap_child_id(item_b))
     if category == "building_room_surface_child":
@@ -242,6 +248,7 @@ def _normalize_violation_pair(
         "corridor_crossing",
         "surface_room",
         "surface_child_child",
+        "surface_corridor_crossing",
     ):
         first, second = (a, b) if _item_sort_key(a) <= _item_sort_key(b) else (b, a)
         return cat, (cat, first, second), (first, second)
@@ -921,6 +928,10 @@ class ClearanceConstraintBuilder:
             "surface_child_child": (self.formulation.get_child_surface_box, self.formulation.get_child_surface_box),
             "surface_corridor_room": (self.get_corridor_room_box, self.formulation.get_room_box),
             "surface_corridor_child": (self.get_corridor_interior_box, self.formulation.get_child_surface_box),
+            "surface_corridor_crossing": (
+                self.get_corridor_interior_box,
+                self.get_corridor_interior_box,
+            ),
             "building_child_surface_child": (
                 self.formulation.get_child_building_box,
                 self.formulation.get_child_surface_3d_box,
@@ -1717,6 +1728,54 @@ def detect_cluster_collisions(
                                     overlap_volume=ov_x * ov_y,
                                 )
                             )
+
+        # Surface Category 6: surface_corridor_crossing (distinct Z, strict interiors)
+        surf_corr_segments: list[tuple[int, ActiveEdge, int, int, int, int, int]] = []
+        for i, ae in enumerate(active_edges):
+            if not getattr(ae, "is_surface_corridor", False):
+                continue
+            if ae.edge_id.startswith("sp_"):
+                continue
+            if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+                continue
+            try:
+                p1 = _extract_entity_coord(ae.src, extraction, inventory)
+                p2 = _extract_entity_coord(ae.dst, extraction, inventory)
+            except KeyError:
+                continue
+            c_min_x, c_max_x, c_min_y, c_max_y, _c_min_z, _c_max_z = _corridor_interior_aabb(
+                ae, p1, p2
+            )
+            if c_min_x > c_max_x or c_min_y > c_max_y:
+                continue
+            surf_corr_segments.append((i, ae, c_min_x, c_max_x, c_min_y, c_max_y, p1[2]))
+
+        for idx1 in range(len(surf_corr_segments)):
+            i1, ae1, x0_1, x1_1, y0_1, y1_1, z1 = surf_corr_segments[idx1]
+            for idx2 in range(idx1 + 1, len(surf_corr_segments)):
+                i2, ae2, x0_2, x1_2, y0_2, y1_2, z2 = surf_corr_segments[idx2]
+                if z1 == z2:
+                    continue
+                incident = bool(ae1.associated_rooms & ae2.associated_rooms) or bool(
+                    {ae1.src, ae1.dst} & {ae2.src, ae2.dst}
+                )
+                if incident:
+                    continue
+                if max(x0_1, x0_2) <= min(x1_1, x1_2) and max(y0_1, y0_2) <= min(y1_1, y1_2):
+                    ov_x = min(x1_1, x1_2) - max(x0_1, x0_2) + 1
+                    ov_y = min(y1_1, y1_2) - max(y0_1, y0_2) + 1
+                    violations.append(
+                        ClearanceViolation(
+                            category="surface_corridor_crossing",
+                            item_a=i1,
+                            item_b=i2,
+                            description=(
+                                f"Surface corridor '{ae1.edge_id}' (z={z1}) interior overlaps "
+                                f"surface corridor '{ae2.edge_id}' (z={z2}) interior in XY."
+                            ),
+                            overlap_volume=ov_x * ov_y,
+                        )
+                    )
 
     # Layer 2b: Asymmetric ground-level INSIDE buildings strictly above outdoor surfaces (z_bldg > z_surf)
     ground_inside_rooms: frozenset[int] = getattr(inventory, "ground_inside_rooms", frozenset())

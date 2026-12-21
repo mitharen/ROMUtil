@@ -1928,6 +1928,19 @@ class TestAuthenticAreaRelationships:
         assert c[5060].y < c[3530].y
         assert c[8700].x - c[5062].x >= 2
 
+        # River rapids descend from On the River (#3205) into A long tunnel (#5001),
+        # keeping the mountain tunnel out of ground_inside_rooms.
+        from romutil.layout.milp.inventory import (
+            _collect_ground_inside_rooms,
+            _collect_surface_rooms,
+        )
+
+        assert c[5001].z < c[3205].z
+        lg_corr = LayoutGraph.from_world_graph(wg, corridor_rels)
+        surf_corr = _collect_surface_rooms(lg_corr)
+        gi_corr = _collect_ground_inside_rooms(lg_corr, surf_corr)
+        assert not ({5001, 5002, 5003, 5004} & gi_corr)
+
         # River of Lost Souls (#9734) flows east of Gnome Village's eastern mountain clearing (#1561)
         assert c[9734].x > c[1561].x
 
@@ -2113,3 +2126,83 @@ class TestMidgaardRegionRelationshipsCatalog:
             if is_surface_terrain(r.terrain):
                 surf_xy_b[(cb[v].x, cb[v].y)].add(r.area_file)
         assert not [xy for xy, areas in surf_xy_b.items() if len(areas) > 1]
+
+    def test_mahntor_stays_south_of_eastern_road(self) -> None:
+        """Unit surface corridor protection keeps Mahn-Tor south of the Eastern Road (#3502..#3532)."""
+        import dataclasses
+
+        subset_files = ("midennir.are", "thalos.are", "wyvern.are", "mahntor.are")
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in subset_files
+        ]
+        merged = merge_areas(parsed_areas, title="eastern_road_mahntor")
+        # Append a lightweight eastern road continuation mirroring New Thalos past #3532 (#9669).
+        road_vnums = [9669] + [99000 + i for i in range(1, 25)]
+        stub_rooms = []
+        for i, v in enumerate(road_vnums):
+            exits = [Exit(int(Direction.west), 3532 if i == 0 else road_vnums[i - 1])]
+            if i + 1 < len(road_vnums):
+                exits.append(Exit(int(Direction.east), road_vnums[i + 1]))
+            stub_rooms.append(
+                Room(
+                    vnum=v,
+                    name=f"Eastern Road {i}",
+                    description="",
+                    terrain=TerrainType.FIELD,
+                    exits=tuple(exits),
+                    area_file="road_stub.are",
+                )
+            )
+        merged = dataclasses.replace(merged, rooms=merged.rooms + tuple(stub_rooms))
+        wg = WorldGraph.from_area_data(merged)
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        subset_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
+
+        sol = HierarchicalLayoutSolver().solve(
+            wg,
+            LayoutOptions(timeout_seconds=15, relationships=subset_rels, surface_separation=True),
+        )
+        assert_zero_coordinate_collisions(sol)
+        c = sol.coordinates
+        road_y = c[3525].y
+        mt_north = [v for v, r in wg.rooms.items() if r.area_file == "mahntor.are" and c[v].y >= road_y]
+        assert not mt_north, f"Mahn-Tor crossed Eastern Road (y={road_y}): {mt_north[:10]}"
+        assert c[2397].y > c[1712].y
+        mt_xy = {(c[v].x, c[v].y) for v, r in wg.rooms.items() if r.area_file == "mahntor.are"}
+        wv_xy = {(c[v].x, c[v].y) for v, r in wg.rooms.items() if r.area_file == "wyvern.are"}
+        assert not (mt_xy & wv_xy)
+
+    def test_shire_solves_due_west_of_temple_inside_midgaard(self) -> None:
+        """The #3054 south_of #3302 hint keeps Temple inside Midgaard with Shire due west."""
+        subset_files = ("midgaard.are", "shire.are", "haon.are")
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in subset_files
+        ]
+        wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="midgaard_shire_temple"))
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        subset_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
+        assert any(
+            r.kind is RelationshipKind.AXIS_CONSTRAINT
+            and r.src == 3054
+            and r.dst == 3302
+            and r.relation is AxisRelation.SOUTH_OF
+            for r in subset_rels
+        )
+
+        sol = HierarchicalLayoutSolver().solve(
+            wg,
+            LayoutOptions(timeout_seconds=15, relationships=subset_rels, surface_separation=True),
+        )
+        assert_zero_coordinate_collisions(sol)
+        c = sol.coordinates
+        assert c[3054].y < c[3302].y
+        assert c[3001].x == c[3005].x
+        assert c[3001].z > c[3005].z
+        assert c[1150].x == c[3001].x
+        assert c[1150].y == c[3001].y
+        assert c[1150].z < c[3005].z
+        assert c[1149].y == c[1150].y

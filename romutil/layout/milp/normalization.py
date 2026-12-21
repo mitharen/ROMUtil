@@ -120,6 +120,7 @@ def normalize_cluster_solution(
 
     # Aggregate descendant room coordinates in cluster local frame
     all_room_coords: dict[Any, Coord3D] = dict(norm_parent_coords)
+    surface_corridor_coords: dict[str, Coord3D] = {}
     for child in children:
         cid = child.node_id
         c_off = norm_child_offsets.get(cid)
@@ -133,6 +134,11 @@ def normalize_cluster_solution(
         if "all_room_coordinates" in c_sol.metadata:
             for u, pt in c_sol.metadata["all_room_coordinates"].items():
                 all_room_coords[u] = Coord3D(pt.x + c_off.x, pt.y + c_off.y, pt.z + c_off.z)
+        if "surface_corridor_coordinates" in c_sol.metadata:
+            for k_corr, pt in c_sol.metadata["surface_corridor_coordinates"].items():
+                surface_corridor_coords[k_corr] = Coord3D(
+                    pt.x + c_off.x, pt.y + c_off.y, pt.z + c_off.z
+                )
 
     if graph is not None:
         from romutil.layout.simplification.hallways import expand_corridor_coordinates
@@ -229,9 +235,35 @@ def normalize_cluster_solution(
             dst_vnum = ae.dst[1] if isinstance(ae.dst, tuple) else ae.dst
             if src_vnum in norm_port_coords or dst_vnum in norm_port_coords:
                 continue
+            is_surf_edge = (
+                getattr(ae, "is_surface_corridor", False)
+                and not ae.edge_id.startswith("wr_")
+                and ae.direction[2] == 0
+                and sum(1 for c in ae.direction if c != 0) == 1
+            )
+            dx, dy, _dz = ae.direction
+            t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0)) if is_surf_edge else (0, 0)
+            perp_x, perp_y = (0, 1) if dx != 0 else (1, 0)
             for t, corr_pt in _iter_aligned_corridor_cells(ae):
                 if corr_pt not in boundary_corridor_cells:
                     all_room_coords[f"corridor_{src_vnum}_{dst_vnum}_{t}"] = corr_pt
+                    if is_surf_edge:
+                        surface_corridor_coords[
+                            f"surface_corridor_{src_vnum}_{dst_vnum}_{t}"
+                        ] = corr_pt
+                if is_surf_edge and (t_lo > 0 or t_hi > 0):
+                    for off in range(-t_lo, t_hi + 1):
+                        if off == 0:
+                            continue
+                        trans_pt = Coord3D(
+                            corr_pt.x + off * perp_x,
+                            corr_pt.y + off * perp_y,
+                            corr_pt.z,
+                        )
+                        if trans_pt not in boundary_corridor_cells:
+                            surface_corridor_coords[
+                                f"surface_corridor_{src_vnum}_{dst_vnum}_{t}_{off}"
+                            ] = trans_pt
 
     # Collect sub-boxes per child
     sub_boxes_map: dict[str, tuple[BoundingBox3D, ...]] = {}
@@ -250,6 +282,7 @@ def normalize_cluster_solution(
         "status": extraction.solver_status,
         "child_sub_boxes": sub_boxes_map,
         "all_room_coordinates": all_room_coords,
+        "surface_corridor_coordinates": surface_corridor_coords,
         "port_coordinates": norm_port_coords,
     }
 
