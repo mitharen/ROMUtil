@@ -2206,3 +2206,68 @@ class TestMidgaardRegionRelationshipsCatalog:
         assert c[1150].y == c[3001].y
         assert c[1150].z < c[3005].z
         assert c[1149].y == c[1150].y
+
+    def test_air_sky_grid_aligned_above_midgaard_landmarks(self) -> None:
+        """The 15 air->midgaard spatial_link hints align the 4x5x2 sky grid directly above Midgaard."""
+        expected_pairs = (
+            (1016, 3001),
+            (1018, 3014),
+            (1020, 3025),
+            (1012, 3009),
+            (1013, 3013),
+            (1014, 3020),
+            (1015, 3024),
+            (1007, 3033),
+            (1008, 3012),
+            (1009, 3017),
+            (1010, 3044),
+            (1002, 3257),
+            (1003, 3040),
+            (1004, 3042),
+            (1005, 3043),
+        )
+        subset_files = ("midgaard.are", "air.are", "shire.are")
+        parser = Parser()
+        parsed_areas = [
+            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            for fname in subset_files
+        ]
+        wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="midgaard_air_shire"))
+        all_rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
+        subset_rels = tuple(r for r in all_rels if r.src in wg.rooms and r.dst in wg.rooms)
+
+        air_links = {
+            (r.src, r.dst)
+            for r in subset_rels
+            if r.kind is RelationshipKind.SPATIAL_LINK
+            and r.displacement == (0, 0, -1)
+            and r.bidirectional
+        }
+        for pair in expected_pairs:
+            assert pair in air_links, f"Missing bidirectional downward spatial_link for {pair}"
+
+        sol = HierarchicalLayoutSolver.production().solve(
+            wg,
+            LayoutOptions(timeout_seconds=30, relationships=subset_rels),
+        )
+        assert_zero_coordinate_collisions(sol)
+        c = sol.coordinates
+
+        for air_vnum, mid_vnum in (*expected_pairs, (1017, 3005)):
+            assert c[air_vnum].x == c[mid_vnum].x, f"#{air_vnum} x != #{mid_vnum} x"
+            assert c[air_vnum].y == c[mid_vnum].y, f"#{air_vnum} y != #{mid_vnum} y"
+            assert c[air_vnum].z > c[mid_vnum].z, f"#{air_vnum} z <= #{mid_vnum} z"
+
+        for lower_vnum in range(1001, 1021):
+            upper_vnum = lower_vnum + 20
+            assert c[upper_vnum].x == c[lower_vnum].x
+            assert c[upper_vnum].y == c[lower_vnum].y
+            assert c[upper_vnum].z > c[lower_vnum].z
+
+        ground_z = c[3005].z
+        ground_vnums = (
+            3005, 3014, 3025, 3009, 3013, 3020, 3024,
+            3033, 3012, 3017, 3044, 3257, 3040, 3042, 3043,
+        )
+        for vnum in ground_vnums:
+            assert c[vnum].z == ground_z, f"Ground room #{vnum} drifted to z={c[vnum].z} (expected {ground_z})"

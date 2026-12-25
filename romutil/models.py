@@ -651,7 +651,14 @@ def merge_areas(areas: Sequence[AreaData], title: str | None = None) -> AreaData
     filenames = [a.header.filename for a in areas if a.header and a.header.filename]
     builders = sorted(set(a.header.builder for a in areas if a.header and a.header.builder))
 
-    merged_title = title or (" + ".join(area_names) if area_names else "Composite Area")
+    if title is not None:
+        merged_title = title
+    elif not area_names:
+        merged_title = "Composite Area"
+    elif len(area_names) <= 3:
+        merged_title = " + ".join(area_names)
+    else:
+        merged_title = f"{area_names[0]} + {len(area_names) - 1} more areas"
     merged_filename = filenames[0] if filenames else "composite.are"
     merged_builder = ", ".join(builders)
 

@@ -1810,3 +1810,26 @@ class TestWebGLRenderer:
         assert result == out
         assert out.exists()
         assert "ROM MUD Area" in out.read_text(encoding="utf-8")
+
+    def test_viewer_header_title_capping_and_tooltip(self):
+        long_name = " + ".join(f"Very Long Region Area Name {i}" for i in range(1, 15))
+        r = Room(vnum=1, name="Plaza", description="Center.")
+        g = WorldGraph(
+            rooms={1: r},
+            exits=(),
+            header=AreaHeader(filename="region.are", name=long_name, builder="B", vnum_min=1, vnum_max=1),
+        )
+        l = SolvedLayout(
+            coordinates={1: Coord3D(0, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        payload = build_area_json(g, l)
+        for renderer_fn in (generate_html_viewer, generate_webgl_viewer):
+            html = renderer_fn(payload)
+            assert long_name in html
+            assert "max-width: min(360px, 42vw);" in html
+            assert "text-overflow: ellipsis;" in html
+            assert "white-space: nowrap;" in html
+            assert "overflow: hidden;" in html
+            assert "max-width: 70%;" in html
+            assert "headerTitleEl.title = mapData.area.name;" in html

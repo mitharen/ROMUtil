@@ -385,6 +385,30 @@ class TestModelEdgeCases:
         assert merged.header is not None
         assert merged.header.name == "Super World"
 
+        # 2-3 areas keep ' + '-joined auto-title
+        def _make_area(idx: int) -> AreaData:
+            hdr_i = AreaHeader(filename=f"a{idx}.are", name=f"Area {idx}", builder="B", vnum_min=idx, vnum_max=idx)
+            room_i = Room(vnum=idx, name=f"R{idx}", description="D")
+            return AreaData(header=hdr_i, rooms=(room_i,))
+
+        merged_two = merge_areas([_make_area(1), _make_area(2)])
+        assert merged_two.header is not None
+        assert merged_two.header.name == "Area 1 + Area 2"
+
+        merged_three = merge_areas([_make_area(1), _make_area(2), _make_area(3)])
+        assert merged_three.header is not None
+        assert merged_three.header.name == "Area 1 + Area 2 + Area 3"
+
+        # >3 areas shorten auto-title to avoid overflowing viewer toolbars
+        merged_five = merge_areas([_make_area(i) for i in range(1, 6)])
+        assert merged_five.header is not None
+        assert merged_five.header.name == "Area 1 + 4 more areas"
+
+        # Explicit title overrides auto-shortening even when >3 areas
+        merged_five_custom = merge_areas([_make_area(i) for i in range(1, 6)], title="Custom Five-Area Region")
+        assert merged_five_custom.header is not None
+        assert merged_five_custom.header.name == "Custom Five-Area Region"
+
 
 def test_indoor_flag_normalizes_terrain_to_inside():
     from romutil.models import Room, TerrainType
