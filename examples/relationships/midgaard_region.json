@@ -543,6 +543,126 @@
       "relation": "north_of",
       "min_distance": 1,
       "note": "mahntor/wyvern: The southern end of the Keep of Mahn-Tor (#2397) sits north of Wyvern's Tower Centaur Village (#1712, northernmost hut north of the #5267->#1701->#1702 wilderness trail), stretching the #5267->#5273 forest path so Mahn-Tor's mountain fortress stays cleanly north of Wyvern's trails and courtyard buildings."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1016,
+      "dst": 3001,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1016 states 'about 10 meters above the temple spire of Midgaard', placing it directly above The Temple Of Mota (#3001)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1018,
+      "dst": 3014,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1018 states 'about 40 meters above Market Square', placing it directly above Market Square (#3014)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1020,
+      "dst": 3025,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1020 states 'overlooking the Common Square' (and #1040 above mentions commoners square), placing it directly above The Common Square (#3025)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1012,
+      "dst": 3009,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1012 states 'about 20 meters above the bakery', placing it directly above The Bakery (#3009)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1013,
+      "dst": 3013,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1013 states 'about 40 meters above Main Street', placing it directly above Main Street (#3013) between The Bakery (#3009) and The Armoury (#3020)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1014,
+      "dst": 3020,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1014 states 'about 20 meters above Armoury', placing it directly above The Armoury (#3020)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1015,
+      "dst": 3024,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1015 states 'about 40 meters above Poor Alley', placing it directly above Eastern End of Poor Alley (#3024)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1007,
+      "dst": 3033,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1007 states 'about 20 meters above the magic shop', placing it directly above The Magic Shop (#3033)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1008,
+      "dst": 3012,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1008 states 'about 40 meters above Main Street', placing it directly above Main Street (#3012) between The Magic Shop (#3033) and Entrance to Mage's Guild (#3017)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1009,
+      "dst": 3017,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1009 states 'about 20 meters above the Mage Guild Hall', placing it directly above Entrance to Mage's Guild (#3017)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1010,
+      "dst": 3044,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1010 states 'about 40 meters above Poor Alley', placing it directly above Poor Alley (#3044)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1002,
+      "dst": 3257,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1002 states 'about 20 meters above the inside wall of West Midgaard', placing it directly above Wall Road (#3257) north of the West Gate."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1003,
+      "dst": 3040,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1003 states 'about 20 meters above the west gate of Midgaard', placing it directly above Inside the West Gate of Midgaard (#3040)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1004,
+      "dst": 3042,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1004 states 'about 40 meters above Wall Road', placing it directly above Wall Road (#3042) south of the West Gate."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1005,
+      "dst": 3043,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "air/midgaard: #1005 states 'about 40 meters above Wall Road', placing it directly above Wall Road (#3043) at Poor Alley."
     }
   ]
 }

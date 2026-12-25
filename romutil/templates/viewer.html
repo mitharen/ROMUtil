@@ -60,12 +60,19 @@
       display: flex;
       align-items: center;
       gap: 10px;
+      min-width: 0;
+      max-width: 100%;
     }
 
     .brand-section .title {
       font-size: 1.15rem;
       font-weight: 700;
       color: var(--accent);
+      max-width: min(360px, 42vw);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
     }
 
     .badge {
@@ -77,6 +84,8 @@
       background-color: var(--bg-card);
       color: var(--text-muted);
       border: 1px solid var(--border-color);
+      flex-shrink: 0;
+      white-space: nowrap;
     }
 
     .search-section {
@@ -1120,6 +1129,7 @@
 
       .brand-section {
         width: 100%;
+        min-width: 0;
         flex-wrap: wrap;
         gap: 6px;
       }
@@ -1130,6 +1140,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        min-width: 0;
       }
 
       .btn-filters-toggle {
@@ -1527,6 +1538,10 @@ __JSON_DATA__
   <script>
     (function() {
       const mapData = JSON.parse(document.getElementById('romutil-data').textContent);
+      const headerTitleEl = document.querySelector('.brand-section .title');
+      if (headerTitleEl && mapData.area && mapData.area.name) {
+        headerTitleEl.title = mapData.area.name;
+      }
       const rooms = mapData.rooms || [];
       const bounds = mapData.bounds || { min_x: 0, max_x: 10, min_y: 0, max_y: 10, min_z: 0, max_z: 0 };
 
