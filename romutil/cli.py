@@ -171,7 +171,7 @@ def main(
 
     if outbase:
         clean_base = outbase
-        for ext in (".html", ".svg", ".json"):
+        for ext in ("_3d.html", ".html", ".svg", ".json"):
             if clean_base.lower().endswith(ext):
                 clean_base = clean_base[:-len(ext)]
                 break
@@ -194,7 +194,13 @@ def main(
         render_opts = RenderOptions(split_levels=split_levels)
         for fmt_name in formats:
             renderer = get_renderer(fmt_name)
-            out_file = outbase if outbase.endswith(f".{fmt_name}") else f"{clean_base}.{fmt_name}"
+            if fmt_name == "webgl":
+                if len(formats) == 1 and outbase.lower().endswith(".html"):
+                    out_file = outbase
+                else:
+                    out_file = f"{clean_base}_3d.html"
+            else:
+                out_file = outbase if outbase.endswith(f".{fmt_name}") else f"{clean_base}.{fmt_name}"
             renderer.render(graph, layout, out_file, options=render_opts)
             log.info("Exported %s to %s", fmt_name.upper(), out_file)
 
@@ -222,7 +228,7 @@ def cli() -> None:
         "-f",
         "--format",
         default="svg",
-        help="Output format(s), comma-separated: svg (default), json, html",
+        help="Output format(s), comma-separated: svg (default), json, html, webgl",
     )
     parser.add_argument(
         "--solver-timeout",

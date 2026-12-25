@@ -14,12 +14,19 @@ from romutil.renderers.html import (
 )
 from romutil.renderers.json import JSONRenderer, build_area_json, export_json
 from romutil.renderers.svg import SVGRenderer
+from romutil.renderers.webgl import (
+    WEBGL_TEMPLATE,
+    WebGLRenderer,
+    export_webgl,
+    generate_webgl_viewer,
+)
 from romutil.types import RenderOptions, SolvedLayout, WorldGraph
 
 RENDERERS: dict[str, Type[BaseRenderer]] = {
     "svg": SVGRenderer,
     "json": JSONRenderer,
     "html": HTMLRenderer,
+    "webgl": WebGLRenderer,
 }
 
 
@@ -79,11 +86,15 @@ __all__ = [
     "SVGRenderer",
     "JSONRenderer",
     "HTMLRenderer",
+    "WebGLRenderer",
     "build_area_json",
     "export_json",
     "generate_html_viewer",
     "export_html",
     "HTML_TEMPLATE",
+    "generate_webgl_viewer",
+    "export_webgl",
+    "WEBGL_TEMPLATE",
     "render_map",
     "get_renderer",
     "RENDERERS",

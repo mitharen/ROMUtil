@@ -127,10 +127,12 @@ ROMUtil/
 │   │   ├── base.py              # BaseRenderer formal protocol
 │   │   ├── html.py              # Standalone interactive HTML/JS map viewer renderer
 │   │   ├── json.py              # Structured JSON map data renderer & serializer
-│   │   └── svg.py               # Oblique isometric SVG vector map renderer
+│   │   ├── svg.py               # Oblique isometric SVG vector map renderer
+│   │   └── webgl.py             # Standalone interactive WebGL2 3D map viewer renderer
 │   ├── templates/               # Embedded web application assets
 │   │   ├── __init__.py
-│   │   └── viewer.html          # Standalone HTML/JS map viewer template
+│   │   ├── viewer.html          # Standalone HTML/JS map viewer template
+│   │   └── viewer_3d.html       # Standalone WebGL2 3D map viewer template
 │   └── types.py                 # Core immutable data contracts (WorldGraph, SolvedLayout, Coord3D)
 ├── examples/                    # Reference inputs and supplemental relationship definitions
 │   └── relationships/           # Sample external relationship JSON specs (e.g. midgaard.json, moria.json, midgaard_region.json)
@@ -320,12 +322,17 @@ Renderers consume immutable `(WorldGraph, SolvedLayout)` pairs without inspectin
   - Colors rooms dynamically by sector type, area membership, or elevation gradient via `get_color(z)`.
 - **[`HTMLRenderer`](../romutil/renderers/html.py)**:
   - Generates standalone, single-file interactive web map viewers (`.html`) requiring no external runtime dependencies or CDNs.
-  - Serializes graph topology and solved coordinates into embedded JSON within [`templates/viewer.html`](../romutil/templates/viewer.html).
-  - Features interactive Pan/Zoom, room search, elevation level and zone filtering, multi-mode room coloring (elevation floor, zone provenance, and normalized canonical terrain type with interactive filtering legends), incoming/outgoing exit inspection, mob details, and visual edge highlighting.
+  - Serializes graph topology and solved coordinates into compact embedded JSON within [`templates/viewer.html`](../romutil/templates/viewer.html).
+  - Features interactive Pan/Zoom (coalesced via `requestAnimationFrame` with zoom-based LOD, cached viewport metrics, and an offscreen minimap room-layer buffer), delegated SVG interaction handlers, indexed exit highlighting, room search, elevation level and zone filtering, multi-mode room coloring (elevation floor, zone provenance, normalized canonical terrain type, and area level tier with interactive filtering legends), incoming/outgoing exit inspection, mob details, and visual edge highlighting.
+- **[`WebGLRenderer`](../romutil/renderers/webgl.py)**:
+  - Generates standalone, single-file interactive WebGL2 3D map viewers (`_3d.html` when bundled with other formats, or `.html` when invoked alone with an `.html` output path) requiring no external runtime dependencies or CDNs.
+  - Serializes graph topology and solved 3D coordinates into compact embedded JSON within [`templates/viewer_3d.html`](../romutil/templates/viewer_3d.html).
+  - Renders rooms as instanced lit 3D boxes (opaque active pass and optional transparent dimmed ghost pass) and exits as 3D line segments with GPU-interpolated vertical gradients and instanced directional arrow cones for one-way exits, paired with a synced 2D canvas overlay for collision-avoided zone/room LOD labels, mob count indicators, and a live 3D orientation compass.
+  - Supports orbit/pan/zoom camera controls, perspective/orthographic projection toggling, camera presets (`3D Iso`, `Top`, `Side`), vertical Z-scale exaggeration, floor slicing (`Hide Dimmed`), CPU ray-AABB/ray-segment picking, shortest-path speedwalk, search, and inspector sidebar parity with `HTMLRenderer`.
 - **[`JSONRenderer`](../romutil/renderers/json.py)**:
   - Exports structured map datasets (`.json`) containing metadata, bounding boxes, room coordinates, normalized terrain types alongside raw sector IDs, exits, and zone boundaries for external tooling and web frontends.
 - **Format Registry & Dispatcher**:
-  - `RENDERERS`: Registry dictionary mapping format strings (`"svg"`, `"json"`, `"html"`) to renderer classes.
+  - `RENDERERS`: Registry dictionary mapping format strings (`"svg"`, `"json"`, `"html"`, `"webgl"`) to renderer classes.
   - `get_renderer(format_name)`: Factory returning the corresponding renderer instance.
   - `render_map(graph, layout, output_path, options)`: Polymorphic dispatcher supporting both decoupled `(WorldGraph, SolvedLayout)` signatures and legacy room database adapters.
 
@@ -351,7 +358,7 @@ The console entry point `romutil` (invoked via `uv run romutil`) wires the 3 sub
      )
      ```
 3. **Rendering**:
-   - Dispatches the `(graph, layout)` pair to each requested format (`--format svg,html,json`) via `BaseRenderer`.
+   - Dispatches the `(graph, layout)` pair to each requested format (`--format svg,html,webgl,json`) via `BaseRenderer`.
    - Supports elevation plane splitting (`--split-levels`).
    - Copies primary `<outbase>.svg` to `<outbase>0.svg` when elevation splitting is disabled for compatibility with downstream visual tools.
 
@@ -360,8 +367,8 @@ The console entry point `romutil` (invoked via `uv run romutil`) wires the 3 sub
 # Generate isometric SVG map using production hierarchical solver
 uv run romutil <area.are> [-outbase <name>]
 
-# Generate SVG, HTML viewer, and JSON simultaneously
-uv run romutil <area.are> --format svg,html,json
+# Generate SVG, HTML viewer, WebGL2 3D viewer, and JSON simultaneously
+uv run romutil <area.are> --format svg,html,webgl,json
 
 # Supplement area topology with external room relationship file(s)
 uv run romutil <area.are> --relationships examples/relationships/midgaard.json

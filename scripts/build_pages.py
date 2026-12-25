@@ -247,7 +247,7 @@ def render_area(
 
     cmd.extend([
         "-outbase", str(outbase),
-        "--format", "html,svg",
+        "--format", "html,svg,webgl",
     ])
     if solver_timeout is not None:
         cmd.extend(["--solver-timeout", str(solver_timeout)])
@@ -283,9 +283,11 @@ def generate_index_html(
         solve_time = item[2] if len(item) > 2 else None
 
         html_file = f"{name}.html"
+        webgl_file = f"{name}_3d.html"
         svg_file = f"{name}0.svg" if (outdir / f"{name}0.svg").exists() else f"{name}.svg"
 
         html_link = f'<a href="{html_file}">Interactive Viewer</a>' if (outdir / html_file).exists() else "N/A"
+        webgl_link = f'<a href="{webgl_file}">3D Viewer</a>' if (outdir / webgl_file).exists() else "N/A"
         svg_link = f'<a href="{svg_file}">SVG Map</a>' if (outdir / svg_file).exists() else "N/A"
 
         if isinstance(solve_time, (int, float)):
@@ -296,7 +298,7 @@ def generate_index_html(
             time_cell = "<td>N/A</td>"
 
         rows.append(
-            f"<tr><td><code>{name}</code></td><td>{category}</td>{time_cell}<td>{html_link}</td><td>{svg_link}</td></tr>"
+            f"<tr><td><code>{name}</code></td><td>{category}</td>{time_cell}<td>{html_link}</td><td>{webgl_link}</td><td>{svg_link}</td></tr>"
         )
 
     rows_html = "\n".join(rows)
@@ -453,6 +455,7 @@ def generate_index_html(
           <th>Source</th>
           <th>Solve Time</th>
           <th>Web Viewer</th>
+          <th>3D Viewer</th>
           <th>Vector SVG</th>
         </tr>
       </thead>

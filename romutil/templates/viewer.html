@@ -379,7 +379,6 @@
     .room-group.zone-highlighted .room-box {
       stroke: #38bdf8 !important;
       stroke-width: 3.5px !important;
-      filter: drop-shadow(0 0 10px #38bdf8) !important;
     }
 
     .color-selector {
@@ -437,13 +436,11 @@
     .room-group.terrain-highlighted .room-box {
       stroke: #38bdf8 !important;
       stroke-width: 3.5px !important;
-      filter: drop-shadow(0 0 10px #38bdf8) !important;
     }
 
     .room-group.level-highlighted .room-box {
       stroke: #38bdf8 !important;
       stroke-width: 3.5px !important;
-      filter: drop-shadow(0 0 10px #38bdf8) !important;
     }
 
     .legend-item {
@@ -515,10 +512,32 @@
       touch-action: none;
     }
 
+    #canvas-root {
+      will-change: transform;
+    }
+
+    #map-svg.zoom-far .room-label,
+    #map-svg.zoom-far .mob-badge-group {
+      display: none;
+    }
+
+    #map-svg.zoom-mid .mob-badge-group {
+      display: none;
+    }
+
+    #map-svg.hide-mobs .mob-badge-group {
+      display: none;
+    }
+
+    #map-svg.is-interacting .room-group,
+    #map-svg.is-interacting .exit-line,
+    #map-svg.is-interacting .mob-badge-group {
+      pointer-events: none;
+    }
+
     /* Room Styling */
     .room-group {
       cursor: pointer;
-      transition: transform 0.1s ease;
     }
 
     .room-box {
@@ -526,8 +545,6 @@
       stroke-width: 1.5;
       rx: 5px;
       ry: 5px;
-      filter: drop-shadow(0 2px 4px rgba(0,0,0,0.35));
-      transition: all 0.2s;
     }
 
     .room-label {
@@ -538,7 +555,6 @@
       user-select: none;
       text-anchor: middle;
       dominant-baseline: central;
-      text-shadow: 0 1px 2px rgba(0,0,0,0.8);
     }
 
     .room-group[data-area] .room-box {
@@ -592,7 +608,6 @@
       stroke-linecap: round;
       cursor: pointer;
       pointer-events: stroke;
-      transition: stroke 0.2s, stroke-width 0.2s, opacity 0.2s;
     }
 
     .exit-line.two-way {
@@ -641,7 +656,7 @@
     }
 
     .elevation-layer {
-      transition: opacity 0.2s ease, visibility 0.2s ease;
+      /* Layer transitions removed for fast pan/zoom and filter updates */
     }
 
     .elevation-layer.dimmed {
@@ -815,7 +830,6 @@
     .mob-badge-group {
       cursor: pointer;
       pointer-events: all;
-      transition: transform 0.15s ease;
     }
     .mob-badge-group:hover {
       transform: scale(1.25);
@@ -824,7 +838,6 @@
       fill: #dc2626;
       stroke: #ffffff;
       stroke-width: 1.5;
-      filter: drop-shadow(0 1px 3px rgba(0,0,0,0.5));
     }
     .mob-badge-text {
       font-size: 8.5px;
@@ -2252,21 +2265,23 @@ __JSON_DATA__
       }
 
       function highlightZone(areaName) {
+        clearZoneHighlight();
         highlightedZone = areaName;
-        roomGroups.forEach((g, vnum) => {
-          const r = roomMap.get(vnum);
-          if (!r) return;
-          if (r.area_name === areaName) {
-            g.classList.add('zone-highlighted');
-          } else {
-            g.classList.remove('zone-highlighted');
-          }
-        });
+        const groups = roomsByZone.get(areaName);
+        if (!groups) return;
+        for (let i = 0; i < groups.length; i++) {
+          const g = groups[i];
+          g.classList.add('zone-highlighted');
+          zoneHighlightedGroups.push(g);
+        }
       }
 
       function clearZoneHighlight() {
         highlightedZone = null;
-        roomGroups.forEach(g => g.classList.remove('zone-highlighted'));
+        for (let i = 0; i < zoneHighlightedGroups.length; i++) {
+          zoneHighlightedGroups[i].classList.remove('zone-highlighted');
+        }
+        zoneHighlightedGroups.length = 0;
       }
 
       function toggleTerrain(terrainKey) {
@@ -2288,21 +2303,23 @@ __JSON_DATA__
       }
 
       function highlightTerrain(terrainKey) {
+        clearTerrainHighlight();
         highlightedTerrain = terrainKey;
-        roomGroups.forEach((g, vnum) => {
-          const r = roomMap.get(vnum);
-          if (!r) return;
-          if (getRoomTerrainKey(r) === terrainKey) {
-            g.classList.add('terrain-highlighted');
-          } else {
-            g.classList.remove('terrain-highlighted');
-          }
-        });
+        const groups = roomsByTerrain.get(terrainKey);
+        if (!groups) return;
+        for (let i = 0; i < groups.length; i++) {
+          const g = groups[i];
+          g.classList.add('terrain-highlighted');
+          terrainHighlightedGroups.push(g);
+        }
       }
 
       function clearTerrainHighlight() {
         highlightedTerrain = null;
-        roomGroups.forEach(g => g.classList.remove('terrain-highlighted'));
+        for (let i = 0; i < terrainHighlightedGroups.length; i++) {
+          terrainHighlightedGroups[i].classList.remove('terrain-highlighted');
+        }
+        terrainHighlightedGroups.length = 0;
       }
 
       function toggleLevelTier(tierKey) {
@@ -2324,28 +2341,30 @@ __JSON_DATA__
       }
 
       function highlightLevelTier(tierKey) {
+        clearLevelHighlight();
         highlightedLevelTier = tierKey;
-        roomGroups.forEach((g, vnum) => {
-          const r = roomMap.get(vnum);
-          if (!r) return;
-          if (getRoomLevelTier(r) === tierKey) {
-            g.classList.add('level-highlighted');
-          } else {
-            g.classList.remove('level-highlighted');
-          }
-        });
+        const groups = roomsByLevelTier.get(tierKey);
+        if (!groups) return;
+        for (let i = 0; i < groups.length; i++) {
+          const g = groups[i];
+          g.classList.add('level-highlighted');
+          levelHighlightedGroups.push(g);
+        }
       }
 
       function clearLevelHighlight() {
         highlightedLevelTier = null;
-        roomGroups.forEach(g => g.classList.remove('level-highlighted'));
+        for (let i = 0; i < levelHighlightedGroups.length; i++) {
+          levelHighlightedGroups[i].classList.remove('level-highlighted');
+        }
+        levelHighlightedGroups.length = 0;
       }
 
       function updateRoomVisualStyles() {
         roomGroups.forEach((g, vnum) => {
           const r = roomMap.get(vnum);
           if (!r) return;
-          const rect = g.querySelector('.room-box');
+          const rect = roomRects.get(vnum);
           if (!rect) return;
 
           if (colorMode === 'terrain') {
@@ -2433,34 +2452,29 @@ __JSON_DATA__
         });
 
         roomGroups.forEach((g, vnum) => {
-          const z = parseInt(g.getAttribute('data-z'), 10);
           const r = roomMap.get(vnum);
-          const floorVis = activeFloors.has(z);
-          const zoneVis = !isMultiArea || (r && activeZones.has(r.area_name));
-          const terrainVis = colorMode !== 'terrain' || (r && activeTerrains.has(getRoomTerrainKey(r)));
-          const levelVis = colorMode !== 'level' || (r && activeLevelTiers.has(getRoomLevelTier(r)) && matchesPlayerLevel(r, playerLevelFilter));
+          if (!r) return;
+          const floorVis = activeFloors.has(r.coords.z);
+          const zoneVis = !isMultiArea || activeZones.has(r.area_name);
+          const terrainVis = colorMode !== 'terrain' || activeTerrains.has(getRoomTerrainKey(r));
+          const levelVis = colorMode !== 'level' || (activeLevelTiers.has(getRoomLevelTier(r)) && matchesPlayerLevel(r, playerLevelFilter));
           const isVisible = floorVis && zoneVis && terrainVis && levelVis;
           g.classList.toggle('dimmed', !isVisible);
         });
 
         // Inclusive inter-floor exit rule: exit is visible if either endpoint is in active floor set
-        canvasRoot.querySelectorAll('.exit-line').forEach(line => {
-          const srcZ = parseInt(line.getAttribute('data-src-z'), 10);
-          const dstZ = parseInt(line.getAttribute('data-dst-z'), 10);
-          const srcV = parseInt(line.getAttribute('data-src'), 10);
-          const dstV = parseInt(line.getAttribute('data-dst'), 10);
-          const srcRoom = roomMap.get(srcV);
-          const dstRoom = roomMap.get(dstV);
+        for (let i = 0; i < allExitEntries.length; i++) {
+          const { line, srcRoom, dstRoom, srcZ, dstZ, srcTerrain, dstTerrain, srcLevelTier, dstLevelTier } = allExitEntries[i];
 
           const srcZoneVis = !isMultiArea || (srcRoom && activeZones.has(srcRoom.area_name));
           const dstZoneVis = !isMultiArea || (dstRoom && activeZones.has(dstRoom.area_name));
-          const srcTerrainVis = colorMode !== 'terrain' || (srcRoom && activeTerrains.has(getRoomTerrainKey(srcRoom)));
-          const dstTerrainVis = colorMode !== 'terrain' || (dstRoom && activeTerrains.has(getRoomTerrainKey(dstRoom)));
-          const srcLevelVis = colorMode !== 'level' || (srcRoom && activeLevelTiers.has(getRoomLevelTier(srcRoom)) && matchesPlayerLevel(srcRoom, playerLevelFilter));
-          const dstLevelVis = colorMode !== 'level' || (dstRoom && activeLevelTiers.has(getRoomLevelTier(dstRoom)) && matchesPlayerLevel(dstRoom, playerLevelFilter));
+          const srcTerrainVis = colorMode !== 'terrain' || (srcRoom && activeTerrains.has(srcTerrain));
+          const dstTerrainVis = colorMode !== 'terrain' || (dstRoom && activeTerrains.has(dstTerrain));
+          const srcLevelVis = colorMode !== 'level' || (srcRoom && activeLevelTiers.has(srcLevelTier) && matchesPlayerLevel(srcRoom, playerLevelFilter));
+          const dstLevelVis = colorMode !== 'level' || (dstRoom && activeLevelTiers.has(dstLevelTier) && matchesPlayerLevel(dstRoom, playerLevelFilter));
           const isVisible = (activeFloors.has(srcZ) || activeFloors.has(dstZ)) && (srcZoneVis || dstZoneVis) && (srcTerrainVis || dstTerrainVis) && (srcLevelVis || dstLevelVis);
           line.classList.toggle('dimmed', !isVisible);
-        });
+        }
 
         renderMinimap();
       }
@@ -2496,6 +2510,38 @@ __JSON_DATA__
       const tooltip = document.getElementById('room-tooltip');
       const minimap = document.getElementById('minimap');
       const miniCtx = minimap.getContext('2d');
+      const minimapBuffer = document.createElement('canvas');
+      minimapBuffer.width = minimap.width;
+      minimapBuffer.height = minimap.height;
+      const minimapBufferCtx = minimapBuffer.getContext('2d');
+      let minimapRoomsDirty = true;
+
+      // Cached viewport bounds to avoid forced synchronous layouts during pan/wheel
+      let cachedVpRect = { left: 0, top: 0, width: 0, height: 0 };
+      function refreshViewportRect() {
+        const rect = viewport.getBoundingClientRect();
+        if (rect && (rect.width > 0 || rect.height > 0)) {
+          cachedVpRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        }
+        return cachedVpRect;
+      }
+      function getViewportRect() {
+        if (cachedVpRect.width > 0 && cachedVpRect.height > 0) {
+          return cachedVpRect;
+        }
+        return refreshViewportRect();
+      }
+      if (typeof ResizeObserver !== 'undefined') {
+        const vpResizeObserver = new ResizeObserver(() => {
+          refreshViewportRect();
+          renderMinimapViewport();
+        });
+        vpResizeObserver.observe(viewport);
+      }
+      window.addEventListener('resize', () => {
+        refreshViewportRect();
+        renderMinimapViewport();
+      });
 
       const ONE_WAY_TOOLTIP = 'One-Way Exit: This exit has no reciprocal return path from the destination room.';
       const WARNING_TOOLTIP = 'Geometric Relaxation / Boundary: Exit distance relaxed due to a non-Euclidean loop contradiction or connects to an external boundary stub.';
@@ -2536,10 +2582,61 @@ __JSON_DATA__
       let selectedVnum = null;
       let selectedEdge = null;
       let showMobs = true;
+      let transformRafId = null;
+      let interactTimer = null;
+      let lastZoomFar = null;
+      let lastZoomMid = null;
+
+      function setInteracting(active) {
+        if (active) {
+          if (interactTimer) {
+            clearTimeout(interactTimer);
+            interactTimer = null;
+          }
+          svg.classList.add('is-interacting');
+        } else {
+          if (interactTimer) {
+            clearTimeout(interactTimer);
+            interactTimer = null;
+          }
+          svg.classList.remove('is-interacting');
+        }
+      }
+
+      function bumpInteracting() {
+        svg.classList.add('is-interacting');
+        if (interactTimer) clearTimeout(interactTimer);
+        interactTimer = setTimeout(() => {
+          interactTimer = null;
+          if (!isPanning && !isTouchPanning && !isPinching) {
+            svg.classList.remove('is-interacting');
+          }
+        }, 120);
+      }
+
+      function applyTransformNow() {
+        transformRafId = null;
+        canvasRoot.setAttribute('transform', 'translate(' + panX + ',' + panY + ') scale(' + zoom + ')');
+        const isFar = zoom < 0.42;
+        const isMid = !isFar && zoom < 0.65;
+        if (isFar !== lastZoomFar) {
+          svg.classList.toggle('zoom-far', isFar);
+          lastZoomFar = isFar;
+        }
+        if (isMid !== lastZoomMid) {
+          svg.classList.toggle('zoom-mid', isMid);
+          lastZoomMid = isMid;
+        }
+        renderMinimapViewport();
+      }
 
       function updateTransform() {
-        canvasRoot.setAttribute('transform', 'translate(' + panX + ',' + panY + ') scale(' + zoom + ')');
-        renderMinimap();
+        if (transformRafId !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+          transformRafId = requestAnimationFrame(applyTransformNow);
+        } else {
+          applyTransformNow();
+        }
       }
 
       // Painter's algorithm depth sorting: elevation (Z ascending), isometric screen depth (Y descending / X ascending)
@@ -2556,8 +2653,17 @@ __JSON_DATA__
         return a.vnum - b.vnum;
       });
 
-      // Create DOM elevation layer groups in strict ascending Z order (Z_lower < Z_higher)
+      // Precompute room projections once for SVG creation, bounds fitting, and minimap rendering
+      const roomProjection = new Map();
+      sortedRooms.forEach(r => {
+        const pt = project(r.coords.x, r.coords.y, r.coords.z);
+        roomProjection.set(r.vnum, { px: pt.px, py: pt.py, rSize: getRoomSizePx(r) });
+      });
+
+      // Create DOM elevation layer groups inside a DocumentFragment in strict ascending Z order
       const elevationLayers = new Map();
+      const layersFragment = document.createDocumentFragment();
+      const defsFragment = document.createDocumentFragment();
       zValues.forEach(z => {
         const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         layer.setAttribute('id', 'elevation-' + z);
@@ -2572,22 +2678,37 @@ __JSON_DATA__
 
         layer.appendChild(exitsGroup);
         layer.appendChild(roomsGroup);
-        canvasRoot.appendChild(layer);
+        layersFragment.appendChild(layer);
 
         elevationLayers.set(z, { layer, exitsGroup, roomsGroup });
       });
 
       // Render exits into elevation layers according to painter's order
       const exitElements = new Map();
+      const allExitEntries = [];
+      const exitInfoByLine = new WeakMap();
+      const exitsByRoom = new Map();
+      const createdGradIds = new Set();
       const drawnBidirectional = new Set();
 
+      function registerRoomExit(vnum, entry) {
+        let list = exitsByRoom.get(vnum);
+        if (!list) {
+          list = [];
+          exitsByRoom.set(vnum, list);
+        }
+        list.push(entry);
+      }
+
       sortedRooms.forEach(r => {
-        const p1 = project(r.coords.x, r.coords.y, r.coords.z);
+        const p1 = roomProjection.get(r.vnum) || project(r.coords.x, r.coords.y, r.coords.z);
+        const srcTerrain = getRoomTerrainKey(r);
+        const srcLevelTier = getRoomLevelTier(r);
         (r.exits || []).forEach(e => {
           const isInternal = roomMap.has(e.dst);
           if (isInternal) {
             const target = roomMap.get(e.dst);
-            const p2 = project(target.coords.x, target.coords.y, target.coords.z);
+            const p2 = roomProjection.get(target.vnum) || project(target.coords.x, target.coords.y, target.coords.z);
 
             const edgeKey = e.one_way
               ? 'oneway-' + r.vnum + '->' + e.dst
@@ -2606,9 +2727,9 @@ __JSON_DATA__
             // Dual-end elevation gradient for vertical transitions
             if (isInterFloor && svgDefs) {
               const gradId = 'grad-' + r.vnum + '-' + target.vnum;
-              let grad = document.getElementById(gradId);
-              if (!grad) {
-                grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+              if (!createdGradIds.has(gradId)) {
+                createdGradIds.add(gradId);
+                const grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
                 grad.setAttribute('id', gradId);
                 grad.setAttribute('gradientUnits', 'userSpaceOnUse');
                 grad.setAttribute('x1', p1.px);
@@ -2626,7 +2747,7 @@ __JSON_DATA__
 
                 grad.appendChild(stop1);
                 grad.appendChild(stop2);
-                svgDefs.appendChild(grad);
+                defsFragment.appendChild(grad);
               }
               strokeStyle = 'url(#' + gradId + ')';
             }
@@ -2663,14 +2784,25 @@ __JSON_DATA__
               srcZ: r.coords.z,
               dstZ: target.coords.z,
             };
-            line.addEventListener('mouseenter', (ev) => showExitTooltip(exitInfo, ev));
-            line.addEventListener('mousemove', (ev) => positionTooltip(ev));
-            line.addEventListener('mouseleave', hideTooltip);
-            line.addEventListener('click', (ev) => {
-              if (wasDragging) return;
-              ev.stopPropagation();
-              selectEdge(line, exitInfo);
-            });
+            exitInfoByLine.set(line, exitInfo);
+
+            const entry = {
+              line,
+              info: exitInfo,
+              src: r.vnum,
+              dst: e.dst,
+              srcRoom: r,
+              dstRoom: target,
+              srcZ: r.coords.z,
+              dstZ: target.coords.z,
+              srcTerrain,
+              dstTerrain: getRoomTerrainKey(target),
+              srcLevelTier,
+              dstLevelTier: getRoomLevelTier(target),
+            };
+            allExitEntries.push(entry);
+            registerRoomExit(r.vnum, entry);
+            registerRoomExit(e.dst, entry);
 
             if (targetLayer) {
               targetLayer.exitsGroup.appendChild(line);
@@ -2719,14 +2851,24 @@ __JSON_DATA__
               srcZ: r.coords.z,
               dstZ: r.coords.z,
             };
-            line.addEventListener('mouseenter', (ev) => showExitTooltip(stubInfo, ev));
-            line.addEventListener('mousemove', (ev) => positionTooltip(ev));
-            line.addEventListener('mouseleave', hideTooltip);
-            line.addEventListener('click', (ev) => {
-              if (wasDragging) return;
-              ev.stopPropagation();
-              selectEdge(line, stubInfo);
-            });
+            exitInfoByLine.set(line, stubInfo);
+
+            const entry = {
+              line,
+              info: stubInfo,
+              src: r.vnum,
+              dst: e.dst,
+              srcRoom: r,
+              dstRoom: null,
+              srcZ: r.coords.z,
+              dstZ: r.coords.z,
+              srcTerrain,
+              dstTerrain: null,
+              srcLevelTier,
+              dstLevelTier: null,
+            };
+            allExitEntries.push(entry);
+            registerRoomExit(r.vnum, entry);
 
             if (targetLayer) {
               targetLayer.exitsGroup.appendChild(line);
@@ -2737,10 +2879,37 @@ __JSON_DATA__
         });
       });
 
-      // Render rooms strictly in depth-sorted order
+      if (svgDefs) {
+        svgDefs.appendChild(defsFragment);
+      }
+
+      // Render rooms strictly in depth-sorted order with secondary indexes
       const roomGroups = new Map();
+      const roomRects = new Map();
+      const roomsByZone = new Map();
+      const roomsByTerrain = new Map();
+      const roomsByLevelTier = new Map();
+      const zoneHighlightedGroups = [];
+      const terrainHighlightedGroups = [];
+      const levelHighlightedGroups = [];
+      const highlightedRoomGroups = new Set();
+      const highlightedExitLines = new Set();
+      const pathRoomGroups = new Set();
+      const pathExitLines = new Set();
+
+      function addToIndex(indexMap, key, value) {
+        let bucket = indexMap.get(key);
+        if (!bucket) {
+          bucket = [];
+          indexMap.set(key, bucket);
+        }
+        bucket.push(value);
+      }
+
       sortedRooms.forEach(r => {
-        const pt = project(r.coords.x, r.coords.y, r.coords.z);
+        const proj = roomProjection.get(r.vnum);
+        const terrainKey = getRoomTerrainKey(r);
+        const levelTier = getRoomLevelTier(r);
         const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         g.setAttribute('class', 'room-group');
         g.setAttribute('data-vnum', r.vnum);
@@ -2751,7 +2920,7 @@ __JSON_DATA__
         if (r.area_name) {
           g.setAttribute('data-area', r.area_name);
         }
-        g.setAttribute('transform', 'translate(' + pt.px + ',' + pt.py + ')');
+        g.setAttribute('transform', 'translate(' + proj.px + ',' + proj.py + ')');
 
         const rSize = getRoomSizePx(r);
         const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -2781,9 +2950,6 @@ __JSON_DATA__
           const mobBadgeGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
           mobBadgeGroup.setAttribute('class', 'mob-badge-group');
           mobBadgeGroup.setAttribute('data-vnum', r.vnum);
-          if (!showMobs) {
-            mobBadgeGroup.style.display = 'none';
-          }
           const badgeCx = rSize / 2 - 6;
           const badgeCy = -(rSize / 2 - 6);
           const badgeR = mobTotalCount > 9 ? 8.5 : 7;
@@ -2803,27 +2969,6 @@ __JSON_DATA__
           mobBadgeGroup.appendChild(badgeCircle);
           mobBadgeGroup.appendChild(badgeText);
           g.appendChild(mobBadgeGroup);
-
-          mobBadgeGroup.addEventListener('mouseenter', (e) => {
-            e.stopPropagation();
-            showMobBadgeTooltip(r, e);
-          });
-          mobBadgeGroup.addEventListener('mousemove', (e) => {
-            e.stopPropagation();
-            positionTooltip(e);
-          });
-          mobBadgeGroup.addEventListener('mouseleave', (e) => {
-            e.stopPropagation();
-            hideTooltip();
-          });
-          mobBadgeGroup.addEventListener('click', (e) => {
-            if (wasDragging) return;
-            e.stopPropagation();
-            selectRoom(r.vnum);
-            if (r.mobs && r.mobs.length === 1) {
-              showMobDetails(r.mobs[0].vnum);
-            }
-          });
         }
 
         const targetLayer = elevationLayers.get(r.coords.z);
@@ -2833,22 +2978,91 @@ __JSON_DATA__
           roomsLayer.appendChild(g);
         }
         roomGroups.set(r.vnum, g);
+        roomRects.set(r.vnum, rect);
+        if (r.area_name) addToIndex(roomsByZone, r.area_name, g);
+        addToIndex(roomsByTerrain, terrainKey, g);
+        addToIndex(roomsByLevelTier, levelTier, g);
+      });
 
-        // Hover & click listeners
-        g.addEventListener('mouseenter', (e) => {
-          showTooltip(r, e);
-        });
-        g.addEventListener('mousemove', (e) => {
+      canvasRoot.appendChild(layersFragment);
+
+      // Event delegation on canvasRoot replaces thousands of per-element listeners
+      let activeHoverTarget = null;
+      canvasRoot.addEventListener('mouseover', (e) => {
+        if (!e.target || !e.target.closest) return;
+        const badge = e.target.closest('.mob-badge-group');
+        if (badge) {
+          if (activeHoverTarget === badge) return;
+          activeHoverTarget = badge;
+          const vnum = parseInt(badge.getAttribute('data-vnum'), 10);
+          const room = roomMap.get(vnum);
+          if (room) showMobBadgeTooltip(room, e);
+          return;
+        }
+        const roomG = e.target.closest('.room-group');
+        if (roomG) {
+          if (activeHoverTarget === roomG) return;
+          activeHoverTarget = roomG;
+          const vnum = parseInt(roomG.getAttribute('data-vnum'), 10);
+          const room = roomMap.get(vnum);
+          if (room) showTooltip(room, e);
+          return;
+        }
+        const line = e.target.closest('.exit-line');
+        if (line) {
+          if (activeHoverTarget === line) return;
+          activeHoverTarget = line;
+          const info = exitInfoByLine.get(line);
+          if (info) showExitTooltip(info, e);
+        }
+      });
+
+      canvasRoot.addEventListener('mousemove', (e) => {
+        if (activeHoverTarget) {
           positionTooltip(e);
-        });
-        g.addEventListener('mouseleave', () => {
-          hideTooltip();
-        });
-        g.addEventListener('click', (e) => {
-          if (wasDragging) return;
+        }
+      });
+
+      canvasRoot.addEventListener('mouseout', (e) => {
+        if (!activeHoverTarget) return;
+        const next = e.relatedTarget;
+        if (next && activeHoverTarget.contains && activeHoverTarget.contains(next)) return;
+        activeHoverTarget = null;
+        hideTooltip();
+      });
+
+      canvasRoot.addEventListener('click', (e) => {
+        if (wasDragging || !e.target || !e.target.closest) return;
+        const badge = e.target.closest('.mob-badge-group');
+        if (badge) {
           e.stopPropagation();
-          selectRoom(r.vnum);
-        });
+          const vnum = parseInt(badge.getAttribute('data-vnum'), 10);
+          const room = roomMap.get(vnum);
+          if (room) {
+            selectRoom(room.vnum);
+            if (room.mobs && room.mobs.length === 1) {
+              showMobDetails(room.mobs[0].vnum);
+            }
+          }
+          return;
+        }
+        const roomG = e.target.closest('.room-group');
+        if (roomG) {
+          e.stopPropagation();
+          const vnum = parseInt(roomG.getAttribute('data-vnum'), 10);
+          if (roomMap.has(vnum)) {
+            selectRoom(vnum);
+          }
+          return;
+        }
+        const line = e.target.closest('.exit-line');
+        if (line) {
+          e.stopPropagation();
+          const info = exitInfoByLine.get(line);
+          if (info) {
+            selectEdge(line, info);
+          }
+        }
       });
 
       function isMobileViewport() {
@@ -2996,30 +3210,38 @@ __JSON_DATA__
         tooltip.style.display = 'none';
       }
 
+      function clearSelectionHighlights() {
+        highlightedRoomGroups.forEach(g => {
+          g.classList.remove('selected', 'highlighted', 'connected-neighbor', 'selected-endpoint');
+        });
+        highlightedRoomGroups.clear();
+        highlightedExitLines.forEach(l => {
+          l.classList.remove('selected', 'highlighted');
+        });
+        highlightedExitLines.clear();
+      }
+
       function selectEdge(lineElem, exitInfo) {
         selectedVnum = null;
         selectedEdge = lineElem;
 
-        // Remove .selected, .highlighted, .connected-neighbor, .selected-endpoint from all rooms and lines
-        roomGroups.forEach(g => {
-          g.classList.remove('selected', 'highlighted', 'connected-neighbor', 'selected-endpoint');
-        });
-        canvasRoot.querySelectorAll('.exit-line').forEach(l => {
-          l.classList.remove('selected', 'highlighted');
-        });
+        clearSelectionHighlights();
 
         // Add .exit-line.selected to clicked line element
         lineElem.classList.add('selected');
+        highlightedExitLines.add(lineElem);
 
         // Highlight source room and (if internal) destination room
         const srcGroup = roomGroups.get(exitInfo.src);
         if (srcGroup) {
           srcGroup.classList.add('selected-endpoint');
+          highlightedRoomGroups.add(srcGroup);
         }
         if (!exitInfo.isStub && roomMap.has(exitInfo.dst)) {
           const dstGroup = roomGroups.get(exitInfo.dst);
           if (dstGroup) {
             dstGroup.classList.add('selected-endpoint');
+            highlightedRoomGroups.add(dstGroup);
           }
         }
 
@@ -3123,16 +3345,13 @@ __JSON_DATA__
         selectedVnum = vnum;
         selectedEdge = null;
 
-        // Clear existing edge highlights
-        canvasRoot.querySelectorAll('.exit-line').forEach(line => {
-          line.classList.remove('highlighted', 'selected');
-        });
+        clearSelectionHighlights();
 
-        // Clear neighbor room highlights and endpoint highlights
-        roomGroups.forEach((g, v) => {
-          g.classList.toggle('selected', v === vnum);
-          g.classList.remove('connected-neighbor', 'selected-endpoint');
-        });
+        const selectedGroup = roomGroups.get(vnum);
+        if (selectedGroup) {
+          selectedGroup.classList.add('selected');
+          highlightedRoomGroups.add(selectedGroup);
+        }
 
         // Show room detail card, hide other inspector cards
         const mobCard = document.getElementById('card-mob-inspector');
@@ -3145,24 +3364,24 @@ __JSON_DATA__
         const room = roomMap.get(vnum);
         if (!room) return;
 
-        // Index or query all exit lines where data-src == vnum OR data-dst == vnum
-        canvasRoot.querySelectorAll('.exit-line').forEach(line => {
-          const srcV = parseInt(line.getAttribute('data-src'), 10);
-          const dstV = parseInt(line.getAttribute('data-dst'), 10);
-          if (srcV === vnum || dstV === vnum) {
-            // Add CSS class highlighted to all attached exit lines
-            line.classList.add('highlighted');
+        // O(degree) exit highlighting using exitsByRoom index
+        const attached = exitsByRoom.get(vnum);
+        if (attached) {
+          for (let i = 0; i < attached.length; i++) {
+            const entry = attached[i];
+            entry.line.classList.add('highlighted');
+            highlightedExitLines.add(entry.line);
 
-            // For each attached internal exit, add CSS class connected-neighbor to neighbor room group
-            const neighborVnum = (srcV === vnum) ? dstV : srcV;
+            const neighborVnum = (entry.src === vnum) ? entry.dst : entry.src;
             if (roomMap.has(neighborVnum)) {
               const neighborGroup = roomGroups.get(neighborVnum);
               if (neighborGroup) {
                 neighborGroup.classList.add('connected-neighbor');
+                highlightedRoomGroups.add(neighborGroup);
               }
             }
           }
-        });
+        }
 
         showRoomDetails(room);
 
@@ -3525,17 +3744,15 @@ __JSON_DATA__
         btnToggleMobs.addEventListener('click', () => {
           showMobs = !showMobs;
           btnToggleMobs.classList.toggle('btn-active', showMobs);
-          document.querySelectorAll('.mob-badge-group').forEach(el => {
-            el.style.display = showMobs ? '' : 'none';
-          });
+          svg.classList.toggle('hide-mobs', !showMobs);
         });
       }
 
       function centerOnRoom(vnum) {
         const room = roomMap.get(vnum);
         if (!room) return;
-        const pt = project(room.coords.x, room.coords.y, room.coords.z);
-        const rect = viewport.getBoundingClientRect();
+        const pt = roomProjection.get(vnum) || project(room.coords.x, room.coords.y, room.coords.z);
+        const rect = getViewportRect();
         panX = rect.width / 2 - pt.px * zoom;
         panY = rect.height / 2 - pt.py * zoom;
         updateTransform();
@@ -3711,11 +3928,12 @@ __JSON_DATA__
           const matches = matchedRoomVnums.has(vnum);
           g.classList.toggle('highlighted', matches);
           g.classList.toggle('dimmed', !matches);
+          if (matches) highlightedRoomGroups.add(g);
         });
 
-        exitElements.forEach(line => {
-          line.classList.toggle('dimmed', true);
-        });
+        for (let i = 0; i < allExitEntries.length; i++) {
+          allExitEntries[i].line.classList.toggle('dimmed', true);
+        }
 
         renderSearchDropdown(allMatches, rawQuery);
 
@@ -3810,7 +4028,8 @@ __JSON_DATA__
         if (btnToggleSidebar) {
           btnToggleSidebar.classList.toggle('btn-active', !collapsed);
         }
-        renderMinimap();
+        refreshViewportRect();
+        renderMinimapViewport();
       }
 
       function toggleSidebar() {
@@ -3832,13 +4051,7 @@ __JSON_DATA__
         selectedVnum = null;
         selectedEdge = null;
 
-        roomGroups.forEach(g => {
-          g.classList.remove('selected', 'highlighted', 'connected-neighbor', 'selected-endpoint');
-        });
-
-        canvasRoot.querySelectorAll('.exit-line').forEach(l => {
-          l.classList.remove('selected', 'highlighted');
-        });
+        clearSelectionHighlights();
 
         const mobCard = document.getElementById('card-mob-inspector');
         if (mobCard) mobCard.style.display = 'none';
@@ -3891,6 +4104,7 @@ __JSON_DATA__
         wasDragging = false;
         startX = e.clientX - panX;
         startY = e.clientY - panY;
+        refreshViewportRect();
       });
 
       // Mobile Touch Drag-to-Pan & Two-Finger Pinch-to-Zoom
@@ -3916,6 +4130,7 @@ __JSON_DATA__
           isTouchPanning = false;
           isPinching = true;
           wasDragging = true;
+          setInteracting(true);
           const t1 = e.touches[0];
           const t2 = e.touches[1];
           const x1 = t1.clientX;
@@ -3923,7 +4138,7 @@ __JSON_DATA__
           const x2 = t2.clientX;
           const y2 = t2.clientY;
           lastPinchDist = Math.hypot(x2 - x1, y2 - y1);
-          const rect = mapContainer.getBoundingClientRect();
+          const rect = refreshViewportRect();
           lastMidX = ((x1 + x2) / 2) - rect.left;
           lastMidY = ((y1 + y2) / 2) - rect.top;
         }
@@ -3936,6 +4151,7 @@ __JSON_DATA__
           const t = e.touches[0];
           if (Math.abs(t.clientX - (touchStartX + panX)) > 4 || Math.abs(t.clientY - (touchStartY + panY)) > 4) {
             wasDragging = true;
+            setInteracting(true);
           }
           panX = t.clientX - touchStartX;
           panY = t.clientY - touchStartY;
@@ -3943,6 +4159,7 @@ __JSON_DATA__
         } else if (e.touches.length === 2 && isPinching) {
           e.preventDefault();
           wasDragging = true;
+          setInteracting(true);
           const t1 = e.touches[0];
           const t2 = e.touches[1];
           const x1 = t1.clientX;
@@ -3950,7 +4167,7 @@ __JSON_DATA__
           const x2 = t2.clientX;
           const y2 = t2.clientY;
           const currentDist = Math.hypot(x2 - x1, y2 - y1);
-          const rect = mapContainer.getBoundingClientRect();
+          const rect = getViewportRect();
           const midX = ((x1 + x2) / 2) - rect.left;
           const midY = ((y1 + y2) / 2) - rect.top;
 
@@ -3978,6 +4195,7 @@ __JSON_DATA__
         if (e.touches.length === 0) {
           isTouchPanning = false;
           isPinching = false;
+          setInteracting(false);
         } else if (e.touches.length === 1) {
           isPinching = false;
           isTouchPanning = true;
@@ -3995,6 +4213,7 @@ __JSON_DATA__
         if (!isPanning) return;
         if (Math.abs(e.clientX - (startX + panX)) > 4 || Math.abs(e.clientY - (startY + panY)) > 4) {
           wasDragging = true;
+          setInteracting(true);
         }
         panX = e.clientX - startX;
         panY = e.clientY - startY;
@@ -4002,7 +4221,10 @@ __JSON_DATA__
       });
 
       window.addEventListener('mouseup', () => {
-        isPanning = false;
+        if (isPanning) {
+          isPanning = false;
+          setInteracting(false);
+        }
       });
 
       // Canvas / Background click for deselection
@@ -4014,8 +4236,10 @@ __JSON_DATA__
 
       viewport.addEventListener('wheel', (e) => {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.15 : 0.85;
-        const rect = viewport.getBoundingClientRect();
+        const scaleMode = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+        const clampedDelta = Math.max(-180, Math.min(180, e.deltaY * scaleMode));
+        const factor = Math.pow(0.9985, clampedDelta);
+        const rect = getViewportRect();
         const mouseX = e.clientX - rect.left;
         const mouseY = e.clientY - rect.top;
 
@@ -4023,11 +4247,12 @@ __JSON_DATA__
         panX = mouseX - (mouseX - panX) * (newZoom / zoom);
         panY = mouseY - (mouseY - panY) * (newZoom / zoom);
         zoom = newZoom;
+        bumpInteracting();
         updateTransform();
       }, { passive: false });
 
       function zoomByFactor(factor) {
-        const rect = viewport.getBoundingClientRect();
+        const rect = getViewportRect();
         const newZoom = Math.min(Math.max(zoom * factor, 0.15), 5.0);
         if (rect && rect.width > 0 && rect.height > 0) {
           const cx = rect.width / 2;
@@ -4059,7 +4284,7 @@ __JSON_DATA__
           btnToggleMinimap.classList.toggle('btn-active', !isHidden);
           btnToggleMinimap.setAttribute('aria-pressed', String(!isHidden));
           if (!isHidden) {
-            renderMinimap();
+            renderMinimapViewport();
           }
         });
       }
@@ -4071,8 +4296,8 @@ __JSON_DATA__
         let minPx = Infinity, maxPx = -Infinity;
         let minPy = Infinity, maxPy = -Infinity;
         rooms.forEach(r => {
-          const pt = project(r.coords.x, r.coords.y, r.coords.z);
-          const half = getRoomSizePx(r) / 2;
+          const pt = roomProjection.get(r.vnum) || project(r.coords.x, r.coords.y, r.coords.z);
+          const half = (pt.rSize || getRoomSizePx(r)) / 2;
           minPx = Math.min(minPx, pt.px - half);
           maxPx = Math.max(maxPx, pt.px + half);
           minPy = Math.min(minPy, pt.py - half);
@@ -4090,11 +4315,11 @@ __JSON_DATA__
           zoom = 1;
           panX = 0;
           panY = 0;
-          updateTransform();
+          applyTransformNow();
           return;
         }
         const { boxW, boxH, centroidX, centroidY } = computeIsometricCentroidAndBounds();
-        const rect = viewport.getBoundingClientRect();
+        const rect = refreshViewportRect();
         const vpW = (rect && rect.width > 0) ? rect.width : window.innerWidth;
         const vpH = (rect && rect.height > 0) ? rect.height : window.innerHeight;
         const padding = 60;
@@ -4104,7 +4329,7 @@ __JSON_DATA__
         zoom = Math.min(Math.max(fitZoom, 0.15), 1.2);
         panX = vpW / 2 - centroidX * zoom;
         panY = vpH / 2 - centroidY * zoom;
-        updateTransform();
+        applyTransformNow();
       }
 
       document.getElementById('btn-reset-view').addEventListener('click', resetView);
@@ -4225,7 +4450,10 @@ __JSON_DATA__
         // Highlight path nodes and edges
         foundPath.forEach((vnum, idx) => {
           const g = roomGroups.get(vnum);
-          if (g) g.classList.add('path-node');
+          if (g) {
+            g.classList.add('path-node');
+            pathRoomGroups.add(g);
+          }
 
           if (idx < foundPath.length - 1) {
             const nextVnum = foundPath[idx + 1];
@@ -4257,7 +4485,10 @@ __JSON_DATA__
 
             // Highlight exit line
             const line = exitElements.get(vnum + '->' + nextVnum) || exitElements.get(nextVnum + '->' + vnum);
-            if (line) line.classList.add('path-edge');
+            if (line) {
+              line.classList.add('path-edge');
+              pathExitLines.add(line);
+            }
           }
         });
 
@@ -4368,33 +4599,38 @@ __JSON_DATA__
       document.getElementById('btn-clear-path').addEventListener('click', clearPathHighlight);
 
       function clearPathHighlight() {
-        roomGroups.forEach(g => g.classList.remove('path-node'));
-        canvasRoot.querySelectorAll('.exit-line').forEach(l => l.classList.remove('path-edge'));
+        pathRoomGroups.forEach(g => g.classList.remove('path-node'));
+        pathRoomGroups.clear();
+        pathExitLines.forEach(l => l.classList.remove('path-edge'));
+        pathExitLines.clear();
         document.getElementById('path-steps').innerHTML = '';
         if (speedwalkBar) speedwalkBar.style.display = 'none';
         if (speedwalkText) speedwalkText.textContent = '';
         if (btnCopySpeedwalk) btnCopySpeedwalk.textContent = 'Copy';
       }
 
-      // Minimap rendering
-      function renderMinimap() {
-        miniCtx.fillStyle = '#0f172a';
-        miniCtx.fillRect(0, 0, minimap.width, minimap.height);
-
+      // Minimap rendering with offscreen room-layer buffer cache
+      function getMinimapMetrics() {
         const w = minimap.width;
         const h = minimap.height;
         const padding = 10;
-
         const totalWidth = (bounds.max_x - min_x) * cellScale + gridScale + 160;
         const totalHeight = (bounds.max_y - min_y) * cellScale + gridScale + 160;
-
         const sx = (w - padding * 2) / totalWidth;
         const sy = (h - padding * 2) / totalHeight;
         const scale = Math.min(sx, sy);
+        return { w, h, padding, scale };
+      }
+
+      function renderMinimapRooms() {
+        if (!minimapBufferCtx) return;
+        const { w, h, padding, scale } = getMinimapMetrics();
+        minimapBufferCtx.fillStyle = '#0f172a';
+        minimapBufferCtx.fillRect(0, 0, w, h);
 
         // Draw dots for rooms sorted by elevation (Z ascending) and isometric screen depth
         sortedRooms.forEach(r => {
-          const pt = project(r.coords.x, r.coords.y, r.coords.z);
+          const pt = roomProjection.get(r.vnum) || project(r.coords.x, r.coords.y, r.coords.z);
           const mx = padding + pt.px * scale;
           const my = padding + pt.py * scale;
           const isFloorActive = activeFloors.has(r.coords.z);
@@ -4404,21 +4640,34 @@ __JSON_DATA__
           const isActive = isFloorActive && isZoneActive && isTerrainActive && isLevelActive;
           if (isActive) {
             if (colorMode === 'terrain') {
-              miniCtx.fillStyle = getTerrainColor(getRoomTerrainKey(r));
+              minimapBufferCtx.fillStyle = getTerrainColor(getRoomTerrainKey(r));
             } else if (colorMode === 'level') {
-              miniCtx.fillStyle = getLevelTierColor(getRoomLevelTier(r));
+              minimapBufferCtx.fillStyle = getLevelTierColor(getRoomLevelTier(r));
             } else {
-              miniCtx.fillStyle = (isMultiArea && colorMode === 'zone') ? getZoneColor(r.area_name) : getRoomColor(r.coords.z);
+              minimapBufferCtx.fillStyle = (isMultiArea && colorMode === 'zone') ? getZoneColor(r.area_name) : getRoomColor(r.coords.z);
             }
           } else {
-            miniCtx.fillStyle = '#334155';
+            minimapBufferCtx.fillStyle = '#334155';
           }
-          const miniSize = Math.max(3, getRoomSizePx(r) * scale);
-          miniCtx.fillRect(mx - miniSize / 2, my - miniSize / 2, miniSize, miniSize);
+          const miniSize = Math.max(3, (pt.rSize || getRoomSizePx(r)) * scale);
+          minimapBufferCtx.fillRect(mx - miniSize / 2, my - miniSize / 2, miniSize, miniSize);
         });
 
-        // Draw viewport bounds
-        const vpRect = viewport.getBoundingClientRect();
+        minimapRoomsDirty = false;
+      }
+
+      function renderMinimapViewport() {
+        if (minimapContainer && minimapContainer.classList.contains('minimap-hidden')) {
+          return;
+        }
+        if (minimapRoomsDirty) {
+          renderMinimapRooms();
+        }
+        const { padding, scale } = getMinimapMetrics();
+        miniCtx.drawImage(minimapBuffer, 0, 0);
+
+        // Draw viewport bounds using cached viewport rect
+        const vpRect = getViewportRect();
         const vx1 = padding + (-panX / zoom) * scale;
         const vy1 = padding + (-panY / zoom) * scale;
         const vw = (vpRect.width / zoom) * scale;
@@ -4427,6 +4676,11 @@ __JSON_DATA__
         miniCtx.strokeStyle = '#38bdf8';
         miniCtx.lineWidth = 1.5;
         miniCtx.strokeRect(vx1, vy1, vw, vh);
+      }
+
+      function renderMinimap() {
+        minimapRoomsDirty = true;
+        renderMinimapViewport();
       }
 
       // Drag-Scroll Navigation on the Minimap
@@ -4440,19 +4694,12 @@ __JSON_DATA__
         const canvasX = (clientX - rect.left) * scaleX;
         const canvasY = (clientY - rect.top) * scaleY;
 
-        const w = minimap.width;
-        const h = minimap.height;
-        const padding = 10;
-        const totalWidth = (bounds.max_x - min_x) * cellScale + gridScale + 160;
-        const totalHeight = (bounds.max_y - min_y) * cellScale + gridScale + 160;
-        const sx = (w - padding * 2) / totalWidth;
-        const sy = (h - padding * 2) / totalHeight;
-        const scale = Math.min(sx, sy);
+        const { padding, scale } = getMinimapMetrics();
 
         const worldPx = (canvasX - padding) / scale;
         const worldPy = (canvasY - padding) / scale;
 
-        const vpRect = viewport.getBoundingClientRect();
+        const vpRect = getViewportRect();
         panX = vpRect.width / 2 - worldPx * zoom;
         panY = vpRect.height / 2 - worldPy * zoom;
         updateTransform();
