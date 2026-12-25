@@ -26,18 +26,23 @@ from romutil.models import (
 from romutil.renderers import (
     HTML_TEMPLATE,
     RENDERERS,
+    WEBGL_TEMPLATE,
     BaseRenderer,
     HTMLRenderer,
     JSONRenderer,
     SVGRenderer,
+    WebGLRenderer,
     build_area_json,
     export_html,
     export_json,
+    export_webgl,
     generate_html_viewer,
+    generate_webgl_viewer,
     get_renderer,
     render_map,
 )
 import romutil.renderers.html as html_module
+import romutil.renderers.webgl as webgl_module
 from romutil.types import (
     Coord3D,
     LayoutDiagnostics,
@@ -106,13 +111,16 @@ class TestBaseRendererProtocol:
         svg = SVGRenderer()
         json_r = JSONRenderer()
         html_r = HTMLRenderer()
+        webgl_r = WebGLRenderer()
 
         assert isinstance(svg, BaseRenderer)
         assert isinstance(json_r, BaseRenderer)
         assert isinstance(html_r, BaseRenderer)
+        assert isinstance(webgl_r, BaseRenderer)
         assert isinstance(svg, romutil.interfaces.BaseRenderer)
         assert isinstance(json_r, romutil.interfaces.BaseRenderer)
         assert isinstance(html_r, romutil.interfaces.BaseRenderer)
+        assert isinstance(webgl_r, romutil.interfaces.BaseRenderer)
 
     def test_non_conforming_object(self):
         class NotARenderer:
@@ -130,9 +138,11 @@ class TestRendererRegistry:
         assert "svg" in RENDERERS
         assert "json" in RENDERERS
         assert "html" in RENDERERS
+        assert "webgl" in RENDERERS
         assert RENDERERS["svg"] is SVGRenderer
         assert RENDERERS["json"] is JSONRenderer
         assert RENDERERS["html"] is HTMLRenderer
+        assert RENDERERS["webgl"] is WebGLRenderer
 
     @pytest.mark.parametrize(
         "fmt,expected_cls",
@@ -146,6 +156,9 @@ class TestRendererRegistry:
             ("html", HTMLRenderer),
             ("HTML", HTMLRenderer),
             (".html", HTMLRenderer),
+            ("webgl", WebGLRenderer),
+            ("WEBGL", WebGLRenderer),
+            (".webgl", WebGLRenderer),
         ],
     )
     def test_get_renderer_by_string(self, fmt, expected_cls):
@@ -557,14 +570,18 @@ class TestPackageRootExports:
         assert romutil.SVGRenderer is SVGRenderer
         assert romutil.JSONRenderer is JSONRenderer
         assert romutil.HTMLRenderer is HTMLRenderer
+        assert romutil.WebGLRenderer is WebGLRenderer
         assert romutil.render_map is render_map
         assert romutil.get_renderer is get_renderer
         assert romutil.RENDERERS is RENDERERS
         assert romutil.HTML_TEMPLATE == HTML_TEMPLATE
+        assert romutil.WEBGL_TEMPLATE == WEBGL_TEMPLATE
         assert romutil.build_area_json is build_area_json
         assert romutil.export_json is export_json
         assert romutil.generate_html_viewer is generate_html_viewer
         assert romutil.export_html is export_html
+        assert romutil.generate_webgl_viewer is generate_webgl_viewer
+        assert romutil.export_webgl is export_webgl
 
 
 class TestSVGRendererDelegation:
@@ -729,8 +746,9 @@ class TestWebViewerVisualAndUsabilityOptimizations:
         assert "One-Way Exit: This exit has no reciprocal return path from the destination room." in html
         assert "Geometric Relaxation / Boundary: Exit distance relaxed due to a non-Euclidean loop contradiction or connects to an external boundary stub." in html
 
-        # 2. Hover listener bindings for exit lines
-        assert "line.addEventListener('mouseenter', (ev) => showExitTooltip(" in html
+        # 2. Delegated hover listener binding for exit lines
+        assert "canvasRoot.addEventListener('mouseover', (e) => {" in html
+        assert "showExitTooltip(info, e)" in html
         assert "function showExitTooltip(info, ev)" in html
 
         # 3. Accessible title attributes in info pane exit tags
@@ -758,16 +776,17 @@ class TestWebViewerVisualAndUsabilityOptimizations:
         assert "selectRoom(inc.srcVnum);" in html
 
     def test_interactive_edge_selection_markup_and_handlers(self, multi_floor_rdb):
-        """Verify selectEdge handler, edge click listeners, CSS rules, and edge inspector card."""
+        """Verify selectEdge handler, delegated edge click listeners, CSS rules, and edge inspector card."""
         graph, layout = multi_floor_rdb
         data = build_area_json(graph, layout)
         html = generate_html_viewer(data)
 
-        # 1. Assert selectEdge function and click event listeners are present on .exit-line
+        # 1. Assert selectEdge function and delegated click listener with WeakMap exit info lookup
         assert "function selectEdge(lineElem, exitInfo)" in html
-        assert "line.addEventListener('click', (ev) => {" in html
-        assert "selectEdge(line, exitInfo);" in html
-        assert "selectEdge(line, stubInfo);" in html
+        assert "canvasRoot.addEventListener('click', (e) => {" in html
+        assert "exitInfoByLine.set(line, exitInfo);" in html
+        assert "exitInfoByLine.set(line, stubInfo);" in html
+        assert "selectEdge(line, info);" in html
 
         # 2. Assert .exit-line.highlighted and .exit-line.selected CSS rules exist
         assert ".exit-line.highlighted" in html
@@ -790,16 +809,16 @@ class TestWebViewerVisualAndUsabilityOptimizations:
         assert 'id="edge-elevation-label"' in html
 
     def test_room_selection_highlights_attached_edges(self, multi_floor_rdb):
-        """Verify selectRoom queries attached exit lines and toggles highlighted and connected-neighbor."""
+        """Verify selectRoom uses exitsByRoom index and toggles highlighted and connected-neighbor."""
         graph, layout = multi_floor_rdb
         data = build_area_json(graph, layout)
         html = generate_html_viewer(data)
 
-        # 1. Assert selectRoom queries/iterates attached exit lines (data-src / data-dst) and toggles highlighted
-        assert "canvasRoot.querySelectorAll('.exit-line').forEach(line => {" in html
-        assert "srcV === vnum || dstV === vnum" in html
-        assert "line.classList.add('highlighted');" in html
-        assert "line.classList.remove('highlighted', 'selected');" in html
+        # 1. Assert selectRoom clears active highlights and iterates exitsByRoom in O(degree)
+        assert "clearSelectionHighlights();" in html
+        assert "const attached = exitsByRoom.get(vnum);" in html
+        assert "entry.line.classList.add('highlighted');" in html
+        assert "highlightedExitLines.add(entry.line);" in html
 
         # 2. Assert neighbor rooms get connected-neighbor class
         assert "neighborGroup.classList.add('connected-neighbor');" in html
@@ -1210,11 +1229,11 @@ class TestTerrainColoringAndSerialization:
         assert "g.setAttribute('data-terrain', getRoomTerrainKey(r));" in html
 
         # Embedded JSON carries normalized terrain_type and terrain labels
-        assert '"terrain_type": "underwater"' in html
-        assert '"terrain": "Underwater"' in html
-        assert '"terrain_type": "lava"' in html
-        assert '"terrain": "Lava"' in html
-        assert '"terrain": "Unknown (-1)"' in html
+        assert '"terrain_type":"underwater"' in html
+        assert '"terrain":"Underwater"' in html
+        assert '"terrain_type":"lava"' in html
+        assert '"terrain":"Lava"' in html
+        assert '"terrain":"Unknown (-1)"' in html
 
     def test_scaled_room_sizes_exported_to_json_html_and_svg(self, tmp_path):
         rooms = {
@@ -1240,7 +1259,7 @@ class TestTerrainColoringAndSerialization:
         assert "const coordUnit = Number(mapData.coord_unit) || 1;" in html
         assert "function getRoomSizePx(room)" in html
         assert "const rSize = getRoomSizePx(r);" in html
-        assert '"coord_unit": 2' in html
+        assert '"coord_unit":2' in html
 
         svg_path = tmp_path / "scaled.svg"
         SVGRenderer().render(graph, layout, svg_path)
@@ -1586,7 +1605,7 @@ class TestViewerAreaLevelsAndAdjacentColoring:
             diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
         )
         html_multi = generate_html_viewer(build_area_json(g_multi, l_multi))
-        assert '"area_levels": {' in html_multi
+        assert '"area_levels":{' in html_multi
         assert "const LEVEL_TIERS = {" in html_multi
         assert "function getRoomLevelTier(room)" in html_multi
         assert "function matchesPlayerLevel(room, lvl)" in html_multi
@@ -1637,3 +1656,157 @@ class TestViewerAreaLevelsAndAdjacentColoring:
         assert "exactHardCollisions" in html
         assert "-minDistToColoredHard" in html
         assert "-minDistToColoredSoft" in html
+
+
+class TestViewerPerformanceOptimizations:
+    """Verify Option A SVG rendering, event delegation, LOD, minimap caching, and compact JSON optimizations."""
+
+    def test_svg_viewer_removes_expensive_default_shadows_and_transitions(self):
+        room_box_match = re.search(r"\.room-box\s*\{([^}]*)\}", HTML_TEMPLATE)
+        assert room_box_match is not None
+        assert "drop-shadow" not in room_box_match.group(1)
+        assert "transition:" not in room_box_match.group(1)
+
+        mob_badge_match = re.search(r"\.mob-badge-bg\s*\{([^}]*)\}", HTML_TEMPLATE)
+        assert mob_badge_match is not None
+        assert "drop-shadow" not in mob_badge_match.group(1)
+
+        room_label_match = re.search(r"\.room-label\s*\{([^}]*)\}", HTML_TEMPLATE)
+        assert room_label_match is not None
+        assert "text-shadow" not in room_label_match.group(1)
+
+    def test_svg_viewer_raf_lod_delegation_and_minimap_cache(self):
+        assert "requestAnimationFrame(applyTransformNow)" in HTML_TEMPLATE
+        assert "will-change: transform;" in HTML_TEMPLATE
+        assert "#map-svg.zoom-far .room-label" in HTML_TEMPLATE
+        assert "#map-svg.zoom-mid .mob-badge-group" in HTML_TEMPLATE
+        assert "#map-svg.hide-mobs .mob-badge-group" in HTML_TEMPLATE
+        assert "#map-svg.is-interacting .room-group" in HTML_TEMPLATE
+        assert "document.createDocumentFragment()" in HTML_TEMPLATE
+        assert "const minimapBuffer = document.createElement('canvas');" in HTML_TEMPLATE
+        assert "miniCtx.drawImage(minimapBuffer, 0, 0);" in HTML_TEMPLATE
+        assert "canvasRoot.addEventListener('mouseover'" in HTML_TEMPLATE
+        assert "canvasRoot.addEventListener('click'" in HTML_TEMPLATE
+        assert "const exitsByRoom = new Map();" in HTML_TEMPLATE
+        assert "const exitInfoByLine = new WeakMap();" in HTML_TEMPLATE
+        assert "const roomRects = new Map();" in HTML_TEMPLATE
+
+    def test_generate_html_viewer_emits_compact_json(self, sample_rdb):
+        graph, layout = sample_rdb
+        html = generate_html_viewer(build_area_json(graph, layout))
+        match = re.search(
+            r"""<script\s+id=['"]romutil-data['"]\s+type=['"]application/json['"]>(.*?)</script>""",
+            html,
+            re.DOTALL,
+        )
+        assert match is not None
+        raw = match.group(1).strip()
+        assert "\n" not in raw
+        parsed = json.loads(raw)
+        assert len(parsed["rooms"]) == 3
+
+
+class TestWebGLRenderer:
+    """Unit and integration tests for the standalone WebGL2 3D map viewer renderer."""
+
+    def test_template_constant_and_loader_fallback(self):
+        assert isinstance(WEBGL_TEMPLATE, str)
+        assert len(WEBGL_TEMPLATE) > 1000
+        assert "<!DOCTYPE html>" in WEBGL_TEMPLATE
+        assert "__TITLE__" in WEBGL_TEMPLATE
+        assert "__JSON_DATA__" in WEBGL_TEMPLATE
+
+        with patch("importlib.resources.files", side_effect=Exception("Simulated resources failure")):
+            template = webgl_module._load_webgl_template()
+            assert isinstance(template, str)
+            assert "<!DOCTYPE html>" in template
+
+        with patch("importlib.resources.files", side_effect=Exception("Simulated resources failure")):
+            with patch("romutil.renderers.webgl.Path.is_file", return_value=False):
+                with pytest.raises(Exception, match="Simulated resources failure"):
+                    webgl_module._load_webgl_template()
+
+    def test_webgl_render_type_errors(self, sample_rdb, tmp_path):
+        graph, layout = sample_rdb
+        renderer = WebGLRenderer()
+        with pytest.raises(TypeError, match="Expected WorldGraph"):
+            renderer.render("not_a_graph", layout, tmp_path / "out_3d.html")  # type: ignore
+        with pytest.raises(TypeError, match="Expected SolvedLayout"):
+            renderer.render(graph, "not_a_layout", tmp_path / "out_3d.html")  # type: ignore
+        with pytest.raises(TypeError, match="output_path must be specified"):
+            renderer.render(graph, layout, None)  # type: ignore
+
+    def test_render_map_webgl_and_custom_options(self, sample_rdb, tmp_path):
+        graph, layout = sample_rdb
+        out = tmp_path / "nested" / "scene_3d.html"
+        result = render_map(
+            graph,
+            layout,
+            out,
+            fmt="webgl",
+            title="Custom 3D Scene",
+            bounds={"min_x": 0, "max_x": 5, "min_y": 0, "max_y": 5, "min_z": 0, "max_z": 2},
+        )
+        assert result == out
+        assert out.exists()
+        content = out.read_text(encoding="utf-8")
+        assert "<title>Custom 3D Scene</title>" in content
+        assert "Sample Area" in content
+        assert "Z:0..2" in content
+
+        # Verify offline invariant (no external scripts/stylesheets/URLs)
+        assert not re.findall(r"<script\b[^>]*\bsrc=", content, re.IGNORECASE)
+        assert not re.findall(r"<link\b[^>]*stylesheet", content, re.IGNORECASE)
+        assert not re.findall(r"""(?:src|href)=['"]https?://[^'">]+['"]""", content, re.IGNORECASE)
+
+        # Verify embedded compact JSON parses cleanly
+        match = re.search(
+            r"""<script\s+id=['"]romutil-data['"]\s+type=['"]application/json['"]>(.*?)</script>""",
+            content,
+            re.DOTALL,
+        )
+        assert match is not None
+        assert json.loads(match.group(1).strip())["bounds"]["max_z"] == 2
+
+    def test_webgl_features_shaders_and_escaping(self):
+        r = Room(vnum=1, name="Danger </script><script>alert(1)</script>", description="Test.")
+        g = WorldGraph(
+            rooms={1: r},
+            exits=(),
+            header=AreaHeader(filename="test.are", name="XSS Test", builder="B", vnum_min=1, vnum_max=1),
+        )
+        l = SolvedLayout(
+            coordinates={1: Coord3D(0, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        html = generate_webgl_viewer(build_area_json(g, l))
+        assert "</script><script>alert(1)" not in html
+        assert r"<\/script>" in html
+        assert '<canvas id="map-gl">' in html
+        assert '<canvas id="label-overlay">' in html
+        assert 'id="webgl-fallback"' in html
+        assert "#version 300 es" in html
+        assert "drawElementsInstanced" in html
+        assert 'id="z-scale-slider"' in html
+        assert 'id="btn-cam-iso"' in html
+        assert 'id="btn-cam-top"' in html
+        assert 'id="btn-cam-side"' in html
+        assert 'id="btn-proj-toggle"' in html
+        assert 'id="btn-hide-dimmed"' in html
+        assert "function pickScene(clientX, clientY)" in html
+        assert "function assignZoneColors()" in html
+        assert "function buildSpeedwalk(dirs)" in html
+        assert "function parseHashVnum()" in html
+        assert "webglReady" in html
+
+    def test_webgl_empty_graph(self, tmp_path):
+        graph = WorldGraph(rooms={}, exits=(), header=None)
+        layout = SolvedLayout(
+            coordinates={},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        out = tmp_path / "empty_3d.html"
+        result = export_webgl(build_area_json(graph, layout), out)
+        assert result == out
+        assert out.exists()
+        assert "ROM MUD Area" in out.read_text(encoding="utf-8")

@@ -1,0 +1,3306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>__TITLE__</title>
+  <style>
+    :root {
+      --bg-primary: #0f172a;
+      --bg-secondary: #1e293b;
+      --bg-card: #334155;
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0284c7;
+      --border-color: #475569;
+      --one-way: #ef4444;
+      --two-way: #64748b;
+      --path-color: #10b981;
+      --highlight: #fbbf24;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+    }
+
+    #app {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+    }
+
+    header.toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background-color: var(--bg-secondary);
+      border-bottom: 1px solid var(--border-color);
+      z-index: 20;
+      flex-wrap: wrap;
+    }
+
+    .brand-section { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .brand-section .title { font-size: 1.08rem; font-weight: 700; color: var(--accent); }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      background-color: var(--bg-card);
+      color: var(--text-muted);
+      border: 1px solid var(--border-color);
+      white-space: nowrap;
+    }
+
+    .badge-3d {
+      background-color: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .search-section {
+      display: flex;
+      align-items: center;
+      position: relative;
+      flex: 1;
+      max-width: 340px;
+      min-width: 180px;
+    }
+
+    .search-section input {
+      width: 100%;
+      padding: 6px 28px 6px 10px;
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      font-size: 0.86rem;
+      outline: none;
+    }
+
+    .search-section input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+    }
+
+    .clear-btn {
+      position: absolute;
+      right: 6px;
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 1rem;
+      padding: 2px 4px;
+      display: none;
+    }
+
+    .search-results-dropdown {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      right: 0;
+      background-color: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+      max-height: 320px;
+      overflow-y: auto;
+      z-index: 60;
+    }
+
+    .search-results-header {
+      padding: 6px 10px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-bottom: 1px solid var(--border-color);
+      background-color: rgba(15, 23, 42, 0.9);
+      position: sticky;
+      top: 0;
+    }
+
+    .search-result-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      cursor: pointer;
+      border-bottom: 1px solid rgba(71, 85, 105, 0.45);
+    }
+
+    .search-result-item:last-child { border-bottom: none; }
+    .search-result-item:hover, .search-result-item.active { background-color: var(--bg-card); }
+    .search-result-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+    .search-result-title { font-size: 0.83rem; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .search-result-sub { font-size: 0.71rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .search-result-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .search-type-badge { font-size: 0.66rem; font-weight: 700; text-transform: uppercase; padding: 2px 5px; border-radius: 4px; border: 1px solid var(--border-color); }
+    .search-type-badge.room { background-color: rgba(56, 189, 248, 0.15); color: var(--accent); border-color: rgba(56, 189, 248, 0.35); }
+    .search-type-badge.mob { background-color: rgba(220, 38, 38, 0.18); color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+
+    .btn-filters-toggle { display: none; }
+
+    .controls-section { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    button, select {
+      background-color: var(--bg-card);
+      color: var(--text-main);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      outline: none;
+    }
+
+    button:hover, select:hover { background-color: #3f4e63; border-color: var(--accent); }
+    button.btn-active { background-color: var(--accent); color: var(--bg-primary); border-color: var(--accent); font-weight: 700; }
+
+    .pill-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 2px 5px;
+    }
+
+    .pill-group-label {
+      font-size: 0.7rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      user-select: none;
+    }
+
+    .pill-list {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      overflow-x: auto;
+      max-width: 240px;
+    }
+
+    .zone-pill-list { max-width: 280px; }
+
+    .filter-pill {
+      background-color: var(--bg-card);
+      color: var(--text-muted);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 2px 7px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .filter-pill:hover { border-color: var(--accent); color: var(--text-main); }
+    .filter-pill.active { background-color: var(--accent); color: var(--bg-primary); border-color: var(--accent); font-weight: 700; }
+    .swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+
+    .main-workspace {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+
+    #viewport-container {
+      flex: 1;
+      height: 100%;
+      position: relative;
+      overflow: hidden;
+      background-color: var(--bg-primary);
+      cursor: grab;
+      user-select: none;
+      touch-action: none;
+    }
+
+    #viewport-container.dragging { cursor: grabbing; }
+    #viewport-container.pointer-hit { cursor: pointer; }
+
+    #map-gl, #label-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+
+    #label-overlay { pointer-events: none; }
+
+    #webgl-fallback {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background-color: rgba(15, 23, 42, 0.96);
+      z-index: 40;
+      padding: 24px;
+      text-align: center;
+    }
+
+    .fallback-box {
+      max-width: 460px;
+      background-color: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 20px;
+    }
+
+    .fallback-box h2 { color: var(--accent); margin-bottom: 8px; font-size: 1.15rem; }
+    .fallback-box p { color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; }
+
+    .hud-3d {
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      z-index: 16;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      background-color: rgba(15, 23, 42, 0.88);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 6px 8px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+    }
+
+    .hud-3d button { padding: 4px 8px; font-size: 0.74rem; }
+    .hud-divider { width: 1px; height: 20px; background-color: var(--border-color); }
+
+    .hud-slider-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .hud-slider-wrap input[type="range"] {
+      width: 74px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    #z-scale-val { color: var(--text-main); min-width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+
+    .floating-map-controls {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      z-index: 16;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .floating-map-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+      font-weight: 700;
+      background-color: rgba(30, 41, 59, 0.9);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    }
+
+    .hud-hint {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      z-index: 15;
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      background-color: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(71, 85, 105, 0.6);
+      border-radius: 6px;
+      padding: 4px 8px;
+      pointer-events: none;
+    }
+
+    #app.collapsed .hud-hint { right: 112px; }
+
+    .btn-sidebar-expand {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      z-index: 18;
+      background-color: var(--bg-secondary);
+      color: var(--text-main);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+      display: none;
+      align-items: center;
+    }
+
+    aside.sidebar {
+      width: 340px;
+      background-color: var(--bg-secondary);
+      border-left: 1px solid var(--border-color);
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      z-index: 10;
+      overflow-y: auto;
+      padding: 14px;
+      gap: 12px;
+    }
+
+    aside.sidebar.collapsed,
+    #app.collapsed aside.sidebar { display: none; }
+
+    .sidebar-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .sidebar-heading { font-size: 0.92rem; font-weight: 700; color: var(--accent); letter-spacing: 0.03em; }
+    .btn-collapse-sidebar { background: none; border-color: transparent; color: var(--text-muted); font-size: 1.2rem; padding: 1px 7px; }
+
+    .card {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 12px;
+    }
+
+    .card h3 {
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .tooltip-meta { font-size: 0.76rem; color: var(--text-muted); margin-top: 2px; }
+
+    .room-desc {
+      font-size: 0.82rem;
+      line-height: 1.45;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      max-height: 190px;
+      overflow-y: auto;
+      background-color: var(--bg-primary);
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-color);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      margin-top: 8px;
+    }
+
+    .room-route-actions { display: flex; gap: 6px; margin-top: 8px; }
+    .btn-route-action { flex: 1; font-size: 0.74rem; padding: 4px 8px; }
+
+    .exit-badge-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .exit-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 7px;
+      border-radius: 5px;
+      font-size: 0.73rem;
+      font-weight: 600;
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      cursor: pointer;
+      color: var(--text-main);
+    }
+
+    .exit-tag:hover { border-color: var(--accent); color: var(--accent); }
+    .exit-tag.one-way { border-color: var(--one-way); color: #fca5a5; }
+    .exit-tag.incoming-tag { border-color: #f87171; background-color: rgba(239, 68, 68, 0.12); }
+
+    .mob-item-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 9px;
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .mob-item-card:hover { border-color: var(--accent); }
+    .mob-item-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .mob-item-title { font-size: 0.78rem; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mob-item-sub { font-size: 0.69rem; color: var(--text-muted); }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.78rem;
+      padding: 4px 7px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .legend-item:hover { background-color: var(--bg-primary); border-color: var(--border-color); }
+    .legend-item.dimmed { opacity: 0.35; }
+    .legend-item.active { background-color: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.3); }
+    .legend-swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; flex-shrink: 0; }
+
+    .path-speedwalk-bar {
+      margin-top: 8px;
+      padding: 6px 8px;
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .path-speedwalk-meta { font-size: 0.68rem; text-transform: uppercase; font-weight: 700; color: var(--text-muted); }
+    .path-speedwalk-row { display: flex; align-items: center; gap: 6px; }
+    .path-speedwalk-text { flex: 1; font-size: 0.78rem; color: var(--path-color); word-break: break-all; }
+    .path-step-list { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; }
+    .path-step {
+      font-size: 0.76rem;
+      padding: 5px 8px;
+      background-color: var(--bg-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .path-step:hover { border-color: var(--path-color); }
+
+    #pathfind-card input[type="number"], #level-filter-input {
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+      border: 1px solid var(--border-color);
+      border-radius: 5px;
+      padding: 5px 8px;
+      font-size: 0.82rem;
+    }
+
+    .tooltip {
+      position: fixed;
+      display: none;
+      z-index: 80;
+      max-width: 300px;
+      background-color: rgba(15, 23, 42, 0.95);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 8px 10px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+      pointer-events: none;
+      font-size: 0.78rem;
+    }
+
+    .tooltip-title { font-weight: 700; color: var(--accent); margin-bottom: 2px; }
+
+    @media (hover: none) and (pointer: coarse) {
+      .tooltip { display: none !important; }
+    }
+
+    @media (max-width: 768px) {
+      header.toolbar { padding: 8px 10px; gap: 6px; }
+      .brand-section { width: 100%; }
+      .btn-filters-toggle { display: inline-flex; margin-left: auto; }
+      #stat-bounds, .hud-hint { display: none; }
+      .search-section { flex: 1 1 100%; max-width: 100%; }
+      #search-input, #pf-start, #pf-dst, #level-filter-input { font-size: 16px; }
+      .controls-section { display: none; }
+      #app.filters-open .controls-section { display: flex; width: 100%; max-height: 42dvh; overflow-y: auto; }
+      .pill-list, .zone-pill-list { max-width: 100%; }
+      .hud-3d { left: 8px; right: 8px; bottom: 8px; padding: 5px 6px; gap: 4px; }
+      aside.sidebar {
+        position: absolute;
+        left: 0; right: 0; bottom: 0;
+        width: 100%;
+        height: auto;
+        max-height: 55dvh;
+        border-left: none;
+        border-top: 1px solid var(--border-color);
+        border-radius: 14px 14px 0 0;
+        z-index: 25;
+      }
+      .floating-map-btn { width: 38px; height: 38px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header class="toolbar">
+      <div class="brand-section">
+        <span class="title">🧭 __AREA_NAME__</span>
+        <span class="badge badge-3d">WebGL2 3D</span>
+        <span class="badge">__AREA_FILE__</span>
+        <span class="badge" id="stat-rooms">__ROOM_COUNT__ Rooms</span>
+        <span class="badge" id="stat-bounds">Bounds: __MAX_X__&times;__MAX_Y__, Z:__MIN_Z__..__MAX_Z__</span>
+        <button type="button" id="btn-toggle-filters" class="btn-filters-toggle" aria-expanded="false">Filters</button>
+      </div>
+
+      <div class="search-section">
+        <input type="text" id="search-input" placeholder="Search rooms or mobs by name or VNUM..." autocomplete="off">
+        <button type="button" id="search-clear" class="clear-btn" aria-label="Clear search">&times;</button>
+        <div id="search-results" class="search-results-dropdown" role="listbox" aria-label="Search results" style="display: none;"></div>
+      </div>
+
+      <div class="controls-section">
+        <div class="pill-group" id="zone-selector" role="group" aria-label="Zone area filter" style="display: none;">
+          <span class="pill-group-label">Zone:</span>
+          <div class="pill-list zone-pill-list" id="zone-pill-list">
+            <button type="button" class="filter-pill active" id="btn-zone-all" data-area="all">All</button>
+          </div>
+        </div>
+        <div class="pill-group" id="floor-selector" role="group" aria-label="Elevation floor filter">
+          <span class="pill-group-label">Floor:</span>
+          <div class="pill-list" id="floor-pill-list">
+            <button type="button" class="filter-pill active" id="btn-floor-all" data-z="all">All</button>
+          </div>
+        </div>
+        <div class="pill-group" id="color-selector" role="group" aria-label="Room coloring mode">
+          <span class="pill-group-label">Color:</span>
+          <div class="pill-list">
+            <button type="button" class="filter-pill active" id="btn-color-floor" data-color-mode="floor" aria-pressed="true">Floor</button>
+            <button type="button" class="filter-pill" id="btn-color-mode" data-color-mode="zone" aria-pressed="false" style="display: none;">Zone</button>
+            <button type="button" class="filter-pill" id="btn-color-terrain" data-color-mode="terrain" aria-pressed="false">Terrain</button>
+            <button type="button" class="filter-pill" id="btn-color-level" data-color-mode="level" aria-pressed="false" style="display: none;">Level</button>
+          </div>
+        </div>
+        <button type="button" id="btn-toggle-mobs" class="btn-active" title="Toggle mob count dots">Mobs</button>
+        <button type="button" id="btn-pathfind" title="Shortest path finder">Pathfinder</button>
+        <button type="button" id="btn-toggle-sidebar" class="btn-active" title="Toggle inspector sidebar">Sidebar</button>
+      </div>
+    </header>
+
+    <div class="main-workspace">
+      <div id="viewport-container">
+        <canvas id="map-gl"></canvas>
+        <canvas id="label-overlay"></canvas>
+
+        <div id="webgl-fallback">
+          <div class="fallback-box">
+            <h2>WebGL2 Not Available</h2>
+            <p>This interactive 3D map viewer requires a browser with WebGL2 support. Enable hardware acceleration or open the 2D SVG HTML viewer instead.</p>
+          </div>
+        </div>
+
+        <div class="floating-map-controls" role="group" aria-label="Zoom controls">
+          <button type="button" id="btn-zoom-in" class="floating-map-btn" title="Zoom in" aria-label="Zoom in">+</button>
+          <button type="button" id="btn-zoom-out" class="floating-map-btn" title="Zoom out" aria-label="Zoom out">&minus;</button>
+          <button type="button" id="btn-float-reset" class="floating-map-btn" title="Reset camera (R)" aria-label="Reset camera">&#8982;</button>
+        </div>
+
+        <div class="hud-hint">Drag: orbit &bull; Right/Shift-drag: pan &bull; Scroll: zoom &bull; WASD/QE: move &bull; 1/2/3/R: view</div>
+
+        <div class="hud-3d" role="toolbar" aria-label="3D view controls">
+          <button type="button" id="btn-cam-iso" class="btn-active" title="Isometric 3D preset (1)">3D Iso</button>
+          <button type="button" id="btn-cam-top" title="Top-down preset (2)">Top</button>
+          <button type="button" id="btn-cam-side" title="Side elevation preset (3)">Side</button>
+          <button type="button" id="btn-cam-reset" title="Reset camera (R)">Reset</button>
+          <span class="hud-divider"></span>
+          <button type="button" id="btn-proj-toggle" title="Toggle Perspective / Orthographic projection">Persp</button>
+          <span class="hud-divider"></span>
+          <label class="hud-slider-wrap" for="z-scale-slider">
+            Z-Scale
+            <input type="range" id="z-scale-slider" min="0.4" max="5.0" step="0.1" value="1.8">
+            <span id="z-scale-val">1.8x</span>
+          </label>
+          <span class="hud-divider"></span>
+          <button type="button" id="btn-hide-dimmed" title="Completely hide filtered-out rooms instead of ghosting them">Hide Dimmed</button>
+          <button type="button" id="btn-toggle-labels" class="btn-active" title="Toggle 2D overlay labels">Labels</button>
+        </div>
+
+        <button type="button" id="btn-expand-sidebar" class="btn-sidebar-expand" aria-label="Open sidebar">&laquo; Sidebar</button>
+      </div>
+
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+          <span class="sidebar-heading">Inspector</span>
+          <button type="button" id="btn-collapse-sidebar" class="btn-collapse-sidebar" aria-label="Collapse sidebar" aria-expanded="true">&times;</button>
+        </div>
+
+        <div class="card" id="room-detail-card">
+          <h3 id="card-room-name">Select a Room</h3>
+          <div class="tooltip-meta" id="card-room-meta">Click any room box or exit line in 3D to inspect details.</div>
+          <div id="card-room-area-row" style="display: none; margin-top: 6px; font-size: 0.78rem;">
+            <span style="color: var(--text-muted); font-weight: 600; text-transform: uppercase; font-size: 0.7rem;">Area / Zone:</span>
+            <span id="card-room-area" style="font-weight: 600; margin-left: 4px;">-</span>
+          </div>
+          <div id="card-room-terrain-row" style="display: none; margin-top: 5px; font-size: 0.78rem;">
+            <span style="color: var(--text-muted); font-weight: 600; text-transform: uppercase; font-size: 0.7rem;">Terrain:</span>
+            <span id="card-room-terrain" style="display: inline-flex; align-items: center; gap: 5px; font-weight: 600; margin-left: 4px;">-</span>
+          </div>
+          <div class="room-route-actions" id="room-route-actions" style="display: none;">
+            <button type="button" id="btn-route-from-here" class="btn-route-action">Route From Here</button>
+            <button type="button" id="btn-route-to-here" class="btn-route-action">Route To Here</button>
+          </div>
+          <div id="card-room-desc" class="room-desc" style="display: none;"></div>
+          <div style="margin-top: 10px;">
+            <strong style="font-size: 0.74rem; color: var(--text-muted);">EXITS</strong>
+            <div class="exit-badge-list" id="card-room-exits"></div>
+          </div>
+          <div id="incoming-exits-section" style="margin-top: 10px; display: none;">
+            <strong style="font-size: 0.74rem; color: var(--text-muted);">INCOMING EXITS (ONE-WAY)</strong>
+            <div class="exit-badge-list" id="card-room-incoming"></div>
+          </div>
+          <div id="room-mobs-section" style="margin-top: 10px; display: none;">
+            <strong style="font-size: 0.74rem; color: var(--text-muted);">SPAWNING MOBS</strong>
+            <div id="card-room-mobs" style="margin-top: 6px; display: flex; flex-direction: column; gap: 5px;"></div>
+          </div>
+        </div>
+
+        <div class="card" id="card-mob-inspector" style="display: none;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <h3 id="mob-insp-name" style="margin: 0;">Mob Details</h3>
+            <button type="button" id="btn-close-mob-insp" style="padding: 2px 7px; font-size: 0.72rem;">Back</button>
+          </div>
+          <div class="tooltip-meta" id="mob-insp-meta">-</div>
+          <div id="mob-insp-desc" class="room-desc" style="display: none;"></div>
+          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px; font-size: 0.79rem;">
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Core Attributes</span>
+              <div id="mob-insp-core" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin-top: 4px;"></div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Combat &amp; Defense</span>
+              <div id="mob-insp-combat" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin-top: 4px;"></div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Traits &amp; Flags</span>
+              <div id="mob-insp-traits" style="margin-top: 3px; word-break: break-word;"></div>
+            </div>
+            <div id="mob-insp-special-section" style="display: none;">
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Special</span>
+              <div id="mob-insp-special" style="margin-top: 3px; color: #c084fc; font-weight: 600;"></div>
+            </div>
+            <div id="mob-insp-shop-section" style="display: none;">
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Shop</span>
+              <div id="mob-insp-shop" style="margin-top: 3px; background: rgba(15, 23, 42, 0.7); padding: 6px; border-radius: 5px; border: 1px solid var(--border-color);"></div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Equipment</span>
+              <div id="mob-insp-equip" class="exit-badge-list" style="flex-direction: column;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="card-edge-inspector" style="display: none;">
+          <h3>Exit / Edge Details</h3>
+          <div style="display: flex; flex-direction: column; gap: 8px; font-size: 0.82rem;">
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Source Room</span>
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 2px;">
+                <span id="edge-src-label" style="font-weight: 600;">-</span>
+                <button type="button" id="btn-jump-edge-src" style="padding: 2px 7px; font-size: 0.72rem;">Jump</button>
+              </div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Destination</span>
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 2px;">
+                <span id="edge-dst-label" style="font-weight: 600;">-</span>
+                <button type="button" id="btn-jump-edge-dst" style="padding: 2px 7px; font-size: 0.72rem;">Jump</button>
+              </div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Direction</span>
+              <div id="edge-direction-label" style="font-weight: 600;">-</div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Exit Type</span>
+              <div id="edge-type-label" style="font-weight: 600;">-</div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Geometry</span>
+              <div id="edge-geometry-label">-</div>
+            </div>
+            <div>
+              <span style="color: var(--text-muted); font-size: 0.7rem; text-transform: uppercase; font-weight: 600;">Elevation Transition</span>
+              <div id="edge-elevation-label">-</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="pathfind-card" style="display: none;">
+          <h3>Shortest Path</h3>
+          <div style="display: flex; flex-direction: column; gap: 6px;">
+            <input type="number" id="pf-start" placeholder="Start VNUM">
+            <input type="number" id="pf-dst" placeholder="Destination VNUM">
+            <div style="display: flex; gap: 6px;">
+              <button type="button" id="btn-calc-path" style="flex: 1; background-color: var(--path-color); color: #fff; border-color: var(--path-color);">Find Route</button>
+              <button type="button" id="btn-clear-path">Clear</button>
+            </div>
+          </div>
+          <div id="path-speedwalk-bar" class="path-speedwalk-bar" style="display: none;">
+            <div class="path-speedwalk-meta">Speedwalk</div>
+            <div class="path-speedwalk-row">
+              <code id="path-speedwalk-text" class="path-speedwalk-text"></code>
+              <button type="button" id="btn-copy-speedwalk" style="padding: 2px 7px; font-size: 0.72rem;">Copy</button>
+            </div>
+          </div>
+          <div class="path-step-list" id="path-steps"></div>
+        </div>
+
+        <div class="card" id="card-terrain-legend" style="display: none;">
+          <h3>Terrain Legend <button type="button" id="btn-terrain-legend-all" style="padding: 2px 7px; font-size: 0.72rem;">Toggle All</button></h3>
+          <div id="terrain-legend-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+        </div>
+
+        <div class="card" id="card-level-legend" style="display: none;">
+          <h3>Area Level Legend <button type="button" id="btn-level-legend-all" style="padding: 2px 7px; font-size: 0.72rem;">Toggle All</button></h3>
+          <div style="display: flex; align-items: center; gap: 5px; margin-bottom: 6px;">
+            <label for="level-filter-input" style="font-size: 0.72rem; color: var(--text-muted); font-weight: 600;">Lv:</label>
+            <input type="number" id="level-filter-input" min="1" max="200" placeholder="Any" style="flex: 1; min-width: 0;">
+            <button type="button" id="btn-level-filter-clear" style="padding: 3px 7px; font-size: 0.72rem;">Clear</button>
+          </div>
+          <div id="level-legend-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+        </div>
+
+        <div class="card" id="card-zone-legend" style="display: none;">
+          <h3>Zones / Areas <button type="button" id="btn-zone-legend-all" style="padding: 2px 7px; font-size: 0.72rem;">Toggle All</button></h3>
+          <div id="zone-legend-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+        </div>
+
+        <div class="card" id="card-elevation-legend">
+          <h3>Elevation Legend</h3>
+          <div id="legend-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="room-tooltip" class="tooltip">
+    <div class="tooltip-title" id="tt-name"></div>
+    <div class="tooltip-meta" id="tt-meta"></div>
+    <div style="font-size: 0.74rem; color: #cbd5e1; margin-top: 3px;" id="tt-exits"></div>
+  </div>
+
+  <script id="romutil-data" type="application/json">__JSON_DATA__</script>
+
+  <script>
+    (function() {
+      'use strict';
+
+      const mapData = JSON.parse(document.getElementById('romutil-data').textContent);
+      const rooms = mapData.rooms || [];
+      const bounds = mapData.bounds || { min_x: 0, max_x: 0, min_y: 0, max_y: 0, min_z: 0, max_z: 0 };
+      const coordUnit = Math.max(1, Number(mapData.coord_unit) || 1);
+      const unitStep = 1.0 / coordUnit;
+
+      const roomMap = new Map();
+      const roomIndexByVnum = new Map();
+      rooms.forEach((r, idx) => {
+        roomMap.set(r.vnum, r);
+        roomIndexByVnum.set(r.vnum, idx);
+      });
+
+      const mobilesMap = new Map();
+      if (mapData.mobiles) {
+        Object.values(mapData.mobiles).forEach(m => mobilesMap.set(m.vnum, m));
+      }
+
+      const WEAR_NAMES = {
+        0: 'Light', 1: 'Left Finger', 2: 'Right Finger', 3: 'Neck 1', 4: 'Neck 2',
+        5: 'Body', 6: 'Head', 7: 'Legs', 8: 'Feet', 9: 'Hands', 10: 'Arms',
+        11: 'Shield', 12: 'About Body', 13: 'Waist', 14: 'Left Wrist', 15: 'Right Wrist',
+        16: 'Wielded', 17: 'Held', 18: 'Floating', 19: 'Secondary'
+      };
+
+      const ONE_WAY_TOOLTIP = 'One-Way Exit: No reciprocal return path from the destination room.';
+      const WARNING_TOOLTIP = 'Geometric Relaxation / Boundary: Relaxed loop distance or external boundary stub.';
+
+      function escapeHtml(str) {
+        if (!str) return '';
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function hexToRgb01(hex) {
+        const clean = String(hex || '#64748b').replace('#', '');
+        if (clean.length !== 6) return [0.39, 0.45, 0.55];
+        return [
+          (parseInt(clean.slice(0, 2), 16) || 0) / 255,
+          (parseInt(clean.slice(2, 4), 16) || 0) / 255,
+          (parseInt(clean.slice(4, 6), 16) || 0) / 255,
+        ];
+      }
+
+      function parseHexRgb(hex) {
+        const clean = String(hex || '').replace('#', '');
+        if (clean.length !== 6) return [0, 0, 0];
+        return [
+          parseInt(clean.slice(0, 2), 16) || 0,
+          parseInt(clean.slice(2, 4), 16) || 0,
+          parseInt(clean.slice(4, 6), 16) || 0,
+        ];
+      }
+
+      function colorDistance(hexA, hexB) {
+        const [r1, g1, b1] = parseHexRgb(hexA);
+        const [r2, g2, b2] = parseHexRgb(hexB);
+        const rMean = (r1 + r2) / 2;
+        const dr = r1 - r2;
+        const dg = g1 - g2;
+        const db = b1 - b2;
+        return Math.sqrt((2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db);
+      }
+
+      function getAlignmentBadge(align) {
+        const val = parseInt(align, 10) || 0;
+        if (val >= 700) return '<span class="badge" style="background:#065f46;color:#a7f3d0;border-color:#059669;">Holy</span>';
+        if (val >= 350) return '<span class="badge" style="background:#064e3b;color:#6ee7b7;border-color:#10b981;">Good</span>';
+        if (val <= -700) return '<span class="badge" style="background:#7f1d1d;color:#fca5a5;border-color:#dc2626;">Fiendish</span>';
+        if (val <= -350) return '<span class="badge" style="background:#831843;color:#fbcfe8;border-color:#be185d;">Evil</span>';
+        return '<span class="badge" style="background:#334155;color:#cbd5e1;border-color:#64748b;">Neutral</span>';
+      }
+
+      const floorColors = [
+        '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6',
+        '#06b6d4', '#ec4899', '#84cc16', '#6366f1', '#14b8a6'
+      ];
+      function getRoomColor(z) {
+        return floorColors[Math.abs(z) % floorColors.length];
+      }
+
+      const distinctAreas = Array.from(
+        new Set(rooms.map(r => r.area_name).filter(name => Boolean(name && name.trim())))
+      ).sort();
+      const isMultiArea = distinctAreas.length > 1;
+
+      const zonePalette = [
+        '#0284c7', '#ea580c', '#059669', '#e11d48', '#7c3aed', '#d97706',
+        '#0891b2', '#c026d3', '#16a34a', '#2563eb', '#dc2626', '#65a30d',
+        '#db2777', '#4f46e5', '#0d9488', '#9333ea', '#a16207', '#475569',
+      ];
+
+      // DSATUR neighbor-differentiable zone palette assignment
+      const zoneColors = new Map();
+      (function assignZoneColors() {
+        const hardNeighbors = new Map();
+        const softNeighbors = new Map();
+        distinctAreas.forEach(a => {
+          hardNeighbors.set(a, new Set());
+          softNeighbors.set(a, new Set());
+        });
+        rooms.forEach(r => {
+          const sa = r.area_name;
+          if (!sa || !hardNeighbors.has(sa)) return;
+          (r.exits || []).forEach(ex => {
+            const dst = roomMap.get(ex.dst);
+            if (!dst || !dst.area_name || dst.area_name === sa || !hardNeighbors.has(dst.area_name)) return;
+            hardNeighbors.get(sa).add(dst.area_name);
+            hardNeighbors.get(dst.area_name).add(sa);
+          });
+        });
+        const areaBoxes = new Map();
+        const bboxPad = 4 * coordUnit;
+        rooms.forEach(r => {
+          if (!r.area_name || !hardNeighbors.has(r.area_name) || !r.coords) return;
+          const x = Number(r.coords.x) || 0;
+          const y = Number(r.coords.y) || 0;
+          const b = areaBoxes.get(r.area_name);
+          if (!b) areaBoxes.set(r.area_name, { minX: x, maxX: x, minY: y, maxY: y });
+          else {
+            if (x < b.minX) b.minX = x;
+            if (x > b.maxX) b.maxX = x;
+            if (y < b.minY) b.minY = y;
+            if (y > b.maxY) b.maxY = y;
+          }
+        });
+        for (let i = 0; i < distinctAreas.length; i++) {
+          const a1 = distinctAreas[i];
+          const b1 = areaBoxes.get(a1);
+          if (!b1) continue;
+          for (let j = i + 1; j < distinctAreas.length; j++) {
+            const a2 = distinctAreas[j];
+            const b2 = areaBoxes.get(a2);
+            if (!b2) continue;
+            const ox = (b1.minX - bboxPad) <= (b2.maxX + bboxPad) && (b2.minX - bboxPad) <= (b1.maxX + bboxPad);
+            const oy = (b1.minY - bboxPad) <= (b2.maxY + bboxPad) && (b2.minY - bboxPad) <= (b1.maxY + bboxPad);
+            if (ox && oy && !hardNeighbors.get(a1).has(a2)) {
+              softNeighbors.get(a1).add(a2);
+              softNeighbors.get(a2).add(a1);
+            }
+          }
+        }
+        const uncolored = new Set(distinctAreas);
+        const areaColorIdx = new Map();
+        const usage = new Array(zonePalette.length).fill(0);
+        while (uncolored.size > 0) {
+          let chosen = null;
+          let bestKey = null;
+          uncolored.forEach(a => {
+            const hs = hardNeighbors.get(a);
+            const ss = softNeighbors.get(a);
+            const hc = new Set();
+            const sc = new Set();
+            hs.forEach(nb => { if (areaColorIdx.has(nb)) hc.add(areaColorIdx.get(nb)); });
+            ss.forEach(nb => { if (areaColorIdx.has(nb)) sc.add(areaColorIdx.get(nb)); });
+            const key = [hc.size, hs.size, sc.size, ss.size];
+            if (chosen === null) { chosen = a; bestKey = key; }
+            else {
+              for (let k = 0; k < key.length; k++) {
+                if (key[k] !== bestKey[k]) {
+                  if (key[k] > bestKey[k]) { chosen = a; bestKey = key; }
+                  break;
+                }
+              }
+            }
+          });
+          const coloredHard = [];
+          const coloredSoft = [];
+          hardNeighbors.get(chosen).forEach(nb => { if (areaColorIdx.has(nb)) coloredHard.push(zonePalette[areaColorIdx.get(nb)]); });
+          softNeighbors.get(chosen).forEach(nb => { if (areaColorIdx.has(nb)) coloredSoft.push(zonePalette[areaColorIdx.get(nb)]); });
+          let bestIdx = 0;
+          let bestScore = null;
+          for (let p = 0; p < zonePalette.length; p++) {
+            const hex = zonePalette[p];
+            let exactHardCollisions = 0;
+            let minDistToColoredHard = coloredHard.length ? Infinity : 0;
+            for (let i = 0; i < coloredHard.length; i++) {
+              if (coloredHard[i] === hex) exactHardCollisions++;
+              const d = colorDistance(hex, coloredHard[i]);
+              if (d < minDistToColoredHard) minDistToColoredHard = d;
+            }
+            let minDistToColoredSoft = coloredSoft.length ? Infinity : 0;
+            for (let i = 0; i < coloredSoft.length; i++) {
+              const d = colorDistance(hex, coloredSoft[i]);
+              if (d < minDistToColoredSoft) minDistToColoredSoft = d;
+            }
+            const score = [exactHardCollisions, -minDistToColoredHard, -minDistToColoredSoft, usage[p], p];
+            if (bestScore === null) { bestScore = score; bestIdx = p; }
+            else {
+              for (let k = 0; k < score.length; k++) {
+                if (score[k] !== bestScore[k]) {
+                  if (score[k] < bestScore[k]) { bestScore = score; bestIdx = p; }
+                  break;
+                }
+              }
+            }
+          }
+          areaColorIdx.set(chosen, bestIdx);
+          usage[bestIdx]++;
+          zoneColors.set(chosen, zonePalette[bestIdx]);
+          uncolored.delete(chosen);
+        }
+      })();
+
+      function getZoneColor(areaName) {
+        return (areaName && zoneColors.get(areaName)) || '#64748b';
+      }
+
+      const TERRAIN_DEFS = {
+        inside:       { name: 'Inside',          color: '#6d28d9', height: 0.34 },
+        city:         { name: 'City',            color: '#64748b', height: 0.16 },
+        field:        { name: 'Field',           color: '#65a30d', height: 0.14 },
+        forest:       { name: 'Forest',          color: '#15803d', height: 0.24 },
+        hills:        { name: 'Hills',           color: '#a16207', height: 0.28 },
+        mountain:     { name: 'Mountain',        color: '#9a3412', height: 0.38 },
+        water_swim:   { name: 'Water (Swim)',    color: '#0891b2', height: 0.11 },
+        water_noswim: { name: 'Water (No Swim)', color: '#1d4ed8', height: 0.11 },
+        underwater:   { name: 'Underwater',      color: '#1e3a8a', height: 0.18 },
+        oceanfloor:   { name: 'Oceanfloor',      color: '#115e59', height: 0.15 },
+        air:          { name: 'Air',             color: '#0ea5e9', height: 0.14 },
+        desert:       { name: 'Desert',          color: '#d97706', height: 0.15 },
+        underground:  { name: 'Underground',     color: '#57534e', height: 0.30 },
+        lava:         { name: 'Lava',            color: '#dc2626', height: 0.16 },
+        swamp:        { name: 'Swamp',           color: '#3f6212', height: 0.14 },
+        ice:          { name: 'Ice',             color: '#4f46e5', height: 0.16 },
+        unused:       { name: 'Unused',          color: '#475569', height: 0.20 },
+        unknown:      { name: 'Unknown',         color: '#be185d', height: 0.22 },
+      };
+      const TERRAIN_ORDER = Object.keys(TERRAIN_DEFS);
+      const DEFAULT_SECTOR_TO_TERRAIN = {
+        0: 'inside', 1: 'city', 2: 'field', 3: 'forest', 4: 'hills', 5: 'mountain',
+        6: 'water_swim', 7: 'water_noswim', 8: 'unused', 9: 'air', 10: 'desert',
+      };
+
+      function getRoomSector(room) {
+        if (!room || room.sector === undefined || room.sector === null) return 0;
+        const p = Number(room.sector);
+        return Number.isFinite(p) ? p : 0;
+      }
+
+      function getRoomTerrainKey(room) {
+        if (room && room.terrain_type && String(room.terrain_type).trim()) {
+          const k = String(room.terrain_type).trim().toLowerCase();
+          if (TERRAIN_DEFS[k]) return k;
+        }
+        return DEFAULT_SECTOR_TO_TERRAIN[getRoomSector(room)] || 'unknown';
+      }
+
+      function getTerrainName(key, explicitLabel) {
+        if (explicitLabel && String(explicitLabel).trim()) return String(explicitLabel).trim();
+        return (TERRAIN_DEFS[key] && TERRAIN_DEFS[key].name) || 'Unknown';
+      }
+
+      function getTerrainColor(key) {
+        return (TERRAIN_DEFS[key] && TERRAIN_DEFS[key].color) || TERRAIN_DEFS.unknown.color;
+      }
+
+      function getTerrainHeight(key) {
+        return (TERRAIN_DEFS[key] && TERRAIN_DEFS[key].height) || 0.24;
+      }
+
+      const terrainCounts = new Map();
+      rooms.forEach(r => {
+        const k = getRoomTerrainKey(r);
+        terrainCounts.set(k, (terrainCounts.get(k) || 0) + 1);
+      });
+      const distinctTerrains = Array.from(terrainCounts.keys()).sort((a, b) => {
+        const ia = TERRAIN_ORDER.indexOf(a);
+        const ib = TERRAIN_ORDER.indexOf(b);
+        return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      });
+
+      function normalizeLevelInfo(raw) {
+        if (!raw) return null;
+        const rMin = raw.min_level !== undefined ? raw.min_level : raw.area_min_level;
+        const rMax = raw.max_level !== undefined ? raw.max_level : raw.area_max_level;
+        const lo = (rMin !== undefined && rMin !== null && Number.isFinite(Number(rMin))) ? Number(rMin) : null;
+        const hi = (rMax !== undefined && rMax !== null && Number.isFinite(Number(rMax))) ? Number(rMax) : null;
+        const rLabel = raw.label !== undefined ? raw.label : (raw.area_level_label !== undefined ? raw.area_level_label : raw.level_range_label);
+        let label = null;
+        if (rLabel !== undefined && rLabel !== null && String(rLabel).trim()) label = String(rLabel).trim();
+        else if (lo !== null && hi !== null) label = lo === hi ? String(lo) : (lo + '-' + hi);
+        if (lo === null && hi === null && label === null) return null;
+        return { min_level: lo, max_level: hi, label };
+      }
+
+      const areaLevelMap = new Map();
+      if (mapData.area_levels && typeof mapData.area_levels === 'object') {
+        Object.entries(mapData.area_levels).forEach(([name, info]) => {
+          const norm = normalizeLevelInfo(info);
+          if (norm) areaLevelMap.set(name, norm);
+        });
+      }
+      if (mapData.area && mapData.area.name && !areaLevelMap.has(mapData.area.name)) {
+        const hLvl = normalizeLevelInfo(mapData.area);
+        if (hLvl) areaLevelMap.set(mapData.area.name, hLvl);
+      }
+      rooms.forEach(r => {
+        if (r.area_name && !areaLevelMap.has(r.area_name)) {
+          const rLvl = normalizeLevelInfo(r);
+          if (rLvl) areaLevelMap.set(r.area_name, rLvl);
+        }
+      });
+
+      function getRoomLevelInfo(room) {
+        if (!room) return null;
+        return normalizeLevelInfo(room) || (room.area_name && areaLevelMap.get(room.area_name)) || normalizeLevelInfo(mapData.area);
+      }
+
+      const hasAreaLevels = rooms.some(r => Boolean(getRoomLevelInfo(r)));
+      const LEVEL_TIERS = {
+        all:      { name: 'All Levels', color: '#38bdf8' },
+        low:      { name: 'Lv 1-10',    color: '#22c55e' },
+        low_mid:  { name: 'Lv 11-20',   color: '#eab308' },
+        mid_high: { name: 'Lv 21-30',   color: '#f97316' },
+        high:     { name: 'Lv 31-45',   color: '#ef4444' },
+        endgame:  { name: 'Lv 46+',     color: '#a855f7' },
+        unrated:  { name: 'Unrated',    color: '#64748b' },
+      };
+      const LEVEL_TIER_ORDER = Object.keys(LEVEL_TIERS);
+
+      function getRoomLevelTier(room) {
+        const info = getRoomLevelInfo(room);
+        if (!info) return 'unrated';
+        if (info.min_level === null && info.max_level === null) {
+          return (info.label && info.label.toLowerCase() === 'all') ? 'all' : 'unrated';
+        }
+        const lo = info.min_level !== null ? info.min_level : info.max_level;
+        const hi = info.max_level !== null ? info.max_level : info.min_level;
+        const mid = (lo + hi) / 2;
+        if (mid <= 10) return 'low';
+        if (mid <= 20) return 'low_mid';
+        if (mid <= 30) return 'mid_high';
+        if (mid <= 45) return 'high';
+        return 'endgame';
+      }
+
+      function getLevelTierColor(key) {
+        return (LEVEL_TIERS[key] && LEVEL_TIERS[key].color) || LEVEL_TIERS.unrated.color;
+      }
+
+      function matchesPlayerLevel(room, lvl) {
+        if (lvl === null || lvl === undefined || !Number.isFinite(lvl)) return true;
+        const info = getRoomLevelInfo(room);
+        if (!info) return false;
+        if (info.min_level === null && info.max_level === null) return Boolean(info.label && info.label.toLowerCase() === 'all');
+        const lo = info.min_level !== null ? info.min_level : info.max_level;
+        const hi = info.max_level !== null ? info.max_level : info.min_level;
+        return lvl >= lo && lvl <= hi;
+      }
+
+      const levelCounts = new Map();
+      rooms.forEach(r => {
+        const t = getRoomLevelTier(r);
+        levelCounts.set(t, (levelCounts.get(t) || 0) + 1);
+      });
+      const distinctLevelTiers = LEVEL_TIER_ORDER.filter(t => (levelCounts.get(t) || 0) > 0);
+
+      // Precompute incoming one-way exits and unique renderable edges
+      const incomingOneWays = new Map();
+      rooms.forEach(r => incomingOneWays.set(r.vnum, []));
+
+      const renderEdges = [];
+      const edgeByRoom = new Map();
+      const edgeKeyMap = new Map();
+      const drawnBidi = new Set();
+
+      rooms.forEach(srcRoom => {
+        const srcZ = Number(srcRoom.coords.z) || 0;
+        const srcTerrain = getRoomTerrainKey(srcRoom);
+        const srcTier = getRoomLevelTier(srcRoom);
+        (srcRoom.exits || []).forEach(ex => {
+          const isInternal = roomMap.has(ex.dst);
+          if (isInternal) {
+            const dstRoom = roomMap.get(ex.dst);
+            let isOneWay = ex.one_way;
+            if (isOneWay === undefined) {
+              const opp = { north: 'south', south: 'north', east: 'west', west: 'east', up: 'down', down: 'up' }[ex.direction];
+              isOneWay = !(dstRoom.exits || []).some(re => re.direction === opp && re.dst === srcRoom.vnum);
+            }
+            if (isOneWay) {
+              incomingOneWays.get(ex.dst).push({
+                srcVnum: srcRoom.vnum, srcName: srcRoom.name, direction: ex.direction, distance: ex.distance || 1,
+              });
+            }
+            const key = isOneWay ? ('ow-' + srcRoom.vnum + '->' + ex.dst) : ([Math.min(srcRoom.vnum, ex.dst), Math.max(srcRoom.vnum, ex.dst)].join('<->'));
+            if (!isOneWay && drawnBidi.has(key)) return;
+            if (!isOneWay) drawnBidi.add(key);
+
+            const dstZ = Number(dstRoom.coords.z) || 0;
+            const edgeObj = {
+              id: renderEdges.length,
+              src: srcRoom.vnum,
+              dst: ex.dst,
+              srcRoom,
+              dstRoom,
+              srcName: srcRoom.name,
+              dstName: dstRoom.name,
+              direction: ex.direction || '',
+              distance: ex.distance || 1,
+              one_way: Boolean(isOneWay),
+              isStub: false,
+              isRelaxed: Boolean(ex.distance && ex.distance > 1),
+              isInterFloor: srcZ !== dstZ,
+              srcZ,
+              dstZ,
+              srcTerrain,
+              dstTerrain: getRoomTerrainKey(dstRoom),
+              srcTier,
+              dstTier: getRoomLevelTier(dstRoom),
+              ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0,
+              visible: true,
+            };
+            renderEdges.push(edgeObj);
+            if (!edgeByRoom.has(srcRoom.vnum)) edgeByRoom.set(srcRoom.vnum, []);
+            edgeByRoom.get(srcRoom.vnum).push(edgeObj);
+            if (!edgeByRoom.has(ex.dst)) edgeByRoom.set(ex.dst, []);
+            edgeByRoom.get(ex.dst).push(edgeObj);
+            edgeKeyMap.set(srcRoom.vnum + '->' + ex.dst, edgeObj);
+            if (!isOneWay) edgeKeyMap.set(ex.dst + '->' + srcRoom.vnum, edgeObj);
+          } else {
+            const edgeObj = {
+              id: renderEdges.length,
+              src: srcRoom.vnum,
+              dst: ex.dst,
+              srcRoom,
+              dstRoom: null,
+              srcName: srcRoom.name,
+              dstName: 'External Boundary (' + (ex.direction || '') + ')',
+              direction: ex.direction || '',
+              distance: ex.distance || 1,
+              one_way: true,
+              isStub: true,
+              isRelaxed: Boolean(ex.distance && ex.distance > 1),
+              isInterFloor: false,
+              srcZ,
+              dstZ: srcZ,
+              srcTerrain,
+              dstTerrain: null,
+              srcTier,
+              dstTier: null,
+              ax: 0, ay: 0, az: 0, bx: 0, by: 0, bz: 0,
+              visible: true,
+            };
+            renderEdges.push(edgeObj);
+            if (!edgeByRoom.has(srcRoom.vnum)) edgeByRoom.set(srcRoom.vnum, []);
+            edgeByRoom.get(srcRoom.vnum).push(edgeObj);
+          }
+        });
+      });
+
+      // World centering bounds
+      const midX = ((Number(bounds.min_x) || 0) + (Number(bounds.max_x) || 0)) * 0.5;
+      const midY = ((Number(bounds.min_y) || 0) + (Number(bounds.max_y) || 0)) * 0.5;
+      const midZ = ((Number(bounds.min_z) || 0) + (Number(bounds.max_z) || 0)) * 0.5;
+      const worldSpanX = Math.max(1, ((Number(bounds.max_x) || 0) - (Number(bounds.min_x) || 0)) * unitStep);
+      const worldSpanZ = Math.max(1, ((Number(bounds.max_y) || 0) - (Number(bounds.min_y) || 0)) * unitStep);
+
+      // Filter & UI state
+      const zValues = Array.from(new Set(rooms.map(r => Number(r.coords.z) || 0))).sort((a, b) => a - b);
+      const activeFloors = new Set(zValues);
+      const activeZones = new Set(distinctAreas);
+      const activeTerrains = new Set(distinctTerrains);
+      const activeLevelTiers = new Set(distinctLevelTiers);
+      let playerLevelFilter = null;
+      let colorMode = 'floor';
+      let zScale = 1.8;
+      let hideDimmed = false;
+      let showMobs = true;
+      let showLabels = true;
+      let highlightedZone = null;
+      let highlightedTerrain = null;
+      let highlightedLevelTier = null;
+      let selectedVnum = null;
+      let selectedEdgeId = null;
+      let hoveredRoomVnum = null;
+      let hoveredEdgeId = null;
+      let searchMatchedVnums = null;
+      let pathNodeSet = new Set();
+      let pathEdgeIdSet = new Set();
+      let connectedNeighborSet = new Set();
+      let selectedEndpointSet = new Set();
+      let selectedAttachedEdgeIds = new Set();
+
+      // DOM elements
+      const app = document.getElementById('app');
+      const sidebar = document.getElementById('sidebar');
+      const viewport = document.getElementById('viewport-container');
+      const glCanvas = document.getElementById('map-gl');
+      const overlayCanvas = document.getElementById('label-overlay');
+      const overlayCtx = overlayCanvas.getContext('2d');
+      const fallbackEl = document.getElementById('webgl-fallback');
+      const tooltip = document.getElementById('room-tooltip');
+
+      // Minimal 4x4 column-major matrix math helpers
+      function mat4Create() {
+        return new Float32Array(16);
+      }
+
+      function mat4Multiply(a, b) {
+        const out = mat4Create();
+        for (let c = 0; c < 4; c++) {
+          const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+          out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+          out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+          out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+          out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+        }
+        return out;
+      }
+
+      function mat4Perspective(fovRad, aspect, near, far) {
+        const out = mat4Create();
+        const f = 1.0 / Math.tan(fovRad * 0.5);
+        const nf = 1.0 / (near - far);
+        out[0] = f / aspect;
+        out[5] = f;
+        out[10] = (far + near) * nf;
+        out[11] = -1;
+        out[14] = 2 * far * near * nf;
+        return out;
+      }
+
+      function mat4Ortho(left, right, bottom, top, near, far) {
+        const out = mat4Create();
+        const lr = 1 / (left - right);
+        const bt = 1 / (bottom - top);
+        const nf = 1 / (near - far);
+        out[0] = -2 * lr;
+        out[5] = -2 * bt;
+        out[10] = 2 * nf;
+        out[12] = (left + right) * lr;
+        out[13] = (top + bottom) * bt;
+        out[14] = (far + near) * nf;
+        out[15] = 1;
+        return out;
+      }
+
+      function mat4LookAt(eye, target, up) {
+        const out = mat4Create();
+        let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+        let len = Math.hypot(zx, zy, zz) || 1;
+        zx /= len; zy /= len; zz /= len;
+        let xx = up[1] * zz - up[2] * zy;
+        let xy = up[2] * zx - up[0] * zz;
+        let xz = up[0] * zy - up[1] * zx;
+        len = Math.hypot(xx, xy, xz);
+        if (len < 1e-6) { xx = 1; xy = 0; xz = 0; }
+        else { xx /= len; xy /= len; xz /= len; }
+        const yx = zy * xz - zz * xy;
+        const yy = zz * xx - zx * xz;
+        const yz = zx * xy - zy * xx;
+        out[0] = xx; out[4] = xy; out[8]  = xz; out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+        out[1] = yx; out[5] = yy; out[9]  = yz; out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+        out[2] = zx; out[6] = zy; out[10] = zz; out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+        out[3] = 0;  out[7] = 0;  out[11] = 0;  out[15] = 1;
+        return out;
+      }
+
+      function mat4Invert(m) {
+        const inv = mat4Create();
+        const m00 = m[0], m01 = m[1], m02 = m[2], m03 = m[3];
+        const m10 = m[4], m11 = m[5], m12 = m[6], m13 = m[7];
+        const m20 = m[8], m21 = m[9], m22 = m[10], m23 = m[11];
+        const m30 = m[12], m31 = m[13], m32 = m[14], m33 = m[15];
+        const b00 = m00 * m11 - m01 * m10, b01 = m00 * m12 - m02 * m10, b02 = m00 * m13 - m03 * m10;
+        const b03 = m01 * m12 - m02 * m11, b04 = m01 * m13 - m03 * m11, b05 = m02 * m13 - m03 * m12;
+        const b06 = m20 * m31 - m21 * m30, b07 = m20 * m32 - m22 * m30, b08 = m20 * m33 - m23 * m30;
+        const b09 = m21 * m32 - m22 * m31, b10 = m21 * m33 - m23 * m31, b11 = m22 * m33 - m23 * m32;
+        let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+        if (!det) return null;
+        det = 1.0 / det;
+        inv[0]  = (m11 * b11 - m12 * b10 + m13 * b09) * det;
+        inv[1]  = (m02 * b10 - m01 * b11 - m03 * b09) * det;
+        inv[2]  = (m31 * b05 - m32 * b04 + m33 * b03) * det;
+        inv[3]  = (m22 * b04 - m21 * b05 - m23 * b03) * det;
+        inv[4]  = (m12 * b08 - m10 * b11 - m13 * b07) * det;
+        inv[5]  = (m00 * b11 - m02 * b08 + m03 * b07) * det;
+        inv[6]  = (m32 * b02 - m30 * b05 - m33 * b01) * det;
+        inv[7]  = (m20 * b05 - m22 * b02 + m23 * b01) * det;
+        inv[8]  = (m10 * b10 - m11 * b08 + m13 * b06) * det;
+        inv[9]  = (m01 * b08 - m00 * b10 - m03 * b06) * det;
+        inv[10] = (m30 * b04 - m31 * b02 + m33 * b00) * det;
+        inv[11] = (m21 * b02 - m20 * b04 - m23 * b00) * det;
+        inv[12] = (m11 * b07 - m10 * b09 - m12 * b06) * det;
+        inv[13] = (m00 * b09 - m01 * b07 + m02 * b06) * det;
+        inv[14] = (m31 * b01 - m30 * b03 - m32 * b00) * det;
+        inv[15] = (m20 * b03 - m21 * b01 + m22 * b00) * det;
+        return inv;
+      }
+
+      function transformPoint(m, x, y, z) {
+        const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        if (!w) return [0, 0, 0, 0];
+        return [
+          (m[0] * x + m[4] * y + m[8]  * z + m[12]) / w,
+          (m[1] * x + m[5] * y + m[9]  * z + m[13]) / w,
+          (m[2] * x + m[6] * y + m[10] * z + m[14]) / w,
+          w,
+        ];
+      }
+
+      // Per-room 3D geometry cache (rebuilt only when zScale changes)
+      const roomGeo = rooms.map(r => {
+        const tKey = getRoomTerrainKey(r);
+        const s = (Number(r.size) || 1) * unitStep * 0.68;
+        const h = getTerrainHeight(tKey);
+        return {
+          room: r,
+          vnum: r.vnum,
+          terrain: tKey,
+          levelTier: getRoomLevelTier(r),
+          wx: (Number(r.coords.x) - midX) * unitStep,
+          wy: (Number(r.coords.z) - midZ) * zScale,
+          wz: -(Number(r.coords.y) - midY) * unitStep,
+          sx: s,
+          sy: h,
+          sz: s,
+          visible: true,
+        };
+      });
+
+      function recomputeWorldY() {
+        for (let i = 0; i < roomGeo.length; i++) {
+          const g = roomGeo[i];
+          g.wy = (Number(g.room.coords.z) - midZ) * zScale;
+        }
+        const stubLen = Math.max(0.45, unitStep * 0.55);
+        for (let i = 0; i < renderEdges.length; i++) {
+          const e = renderEdges[i];
+          const gSrc = roomGeo[roomIndexByVnum.get(e.src)];
+          if (!gSrc) continue;
+          e.ax = gSrc.wx; e.ay = gSrc.wy; e.az = gSrc.wz;
+          if (!e.isStub) {
+            const gDst = roomGeo[roomIndexByVnum.get(e.dst)];
+            if (gDst) {
+              e.bx = gDst.wx; e.by = gDst.wy; e.bz = gDst.wz;
+            }
+          } else {
+            let dx = 0, dy = 0, dz = 0;
+            const d = e.direction;
+            if (d === 'north') dz = -stubLen;
+            else if (d === 'south') dz = stubLen;
+            else if (d === 'east') dx = stubLen;
+            else if (d === 'west') dx = -stubLen;
+            else if (d === 'up') dy = stubLen * Math.max(0.7, zScale * 0.45);
+            else if (d === 'down') dy = -stubLen * Math.max(0.7, zScale * 0.45);
+            e.bx = gSrc.wx + dx; e.by = gSrc.wy + dy; e.bz = gSrc.wz + dz;
+          }
+        }
+      }
+      recomputeWorldY();
+
+      // WebGL2 initialization
+      const gl = glCanvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+      const hasWebGL = Boolean(gl);
+      if (!hasWebGL) {
+        fallbackEl.style.display = 'flex';
+      }
+
+      glCanvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        fallbackEl.style.display = 'flex';
+      });
+
+      function compileShader(type, src) {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          console.error('WebGL2 shader compile error:', gl.getShaderInfoLog(sh));
+          return null;
+        }
+        return sh;
+      }
+
+      function createProgram(vsSrc, fsSrc) {
+        const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+        const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+        if (!vs || !fs) return null;
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          console.error('WebGL2 program link error:', gl.getProgramInfoLog(prog));
+          return null;
+        }
+        return prog;
+      }
+
+      // Shaders
+      const ROOM_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec2 a_uv;
+layout(location=3) in vec3 a_instPos;
+layout(location=4) in vec3 a_instScale;
+layout(location=5) in vec4 a_instColor;
+layout(location=6) in vec4 a_instBorder;
+uniform mat4 u_viewProj;
+uniform vec3 u_camPos;
+out vec3 v_norm;
+out vec2 v_uv;
+out vec4 v_color;
+out vec4 v_border;
+out float v_dist;
+void main() {
+  vec3 worldPos = a_pos * a_instScale + a_instPos;
+  v_norm = a_norm;
+  v_uv = a_uv;
+  v_color = a_instColor;
+  v_border = a_instBorder;
+  v_dist = length(worldPos - u_camPos);
+  gl_Position = u_viewProj * vec4(worldPos, 1.0);
+}`;
+
+      const ROOM_FS = `#version 300 es
+precision highp float;
+in vec3 v_norm;
+in vec2 v_uv;
+in vec4 v_color;
+in vec4 v_border;
+in float v_dist;
+uniform vec3 u_fogColor;
+uniform float u_fogStart;
+uniform float u_fogEnd;
+out vec4 fragColor;
+void main() {
+  vec3 n = normalize(v_norm);
+  vec3 keyDir = normalize(vec3(0.45, 0.85, 0.55));
+  float diff = max(dot(n, keyDir), 0.0);
+  float hemi = 0.52 + 0.24 * n.y;
+  float shade = clamp(hemi + 0.42 * diff, 0.35, 1.15);
+  vec3 base = v_color.rgb * shade;
+  float edge = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y));
+  float bw = mix(0.065, 0.13, v_border.a);
+  float bMask = 1.0 - smoothstep(bw * 0.65, bw, edge);
+  vec3 col = mix(base, v_border.rgb, bMask * mix(0.55, 0.96, v_border.a));
+  float fog = clamp((v_dist - u_fogStart) / max(1.0, u_fogEnd - u_fogStart), 0.0, 0.58);
+  col = mix(col, u_fogColor, fog * (1.0 - v_border.a * 0.8));
+  fragColor = vec4(col, v_color.a);
+}`;
+
+      const LINE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec4 a_color;
+uniform mat4 u_viewProj;
+out vec4 v_color;
+void main() {
+  v_color = a_color;
+  gl_Position = u_viewProj * vec4(a_pos, 1.0);
+}`;
+
+      const LINE_FS = `#version 300 es
+precision highp float;
+in vec4 v_color;
+out vec4 fragColor;
+void main() {
+  fragColor = v_color;
+}`;
+
+      const CONE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec3 a_instPos;
+layout(location=3) in vec3 a_instDir;
+layout(location=4) in vec4 a_instColor;
+uniform mat4 u_viewProj;
+uniform float u_coneScale;
+out vec3 v_norm;
+out vec4 v_color;
+void main() {
+  vec3 fwd = normalize(a_instDir);
+  vec3 upRef = abs(fwd.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+  vec3 right = normalize(cross(upRef, fwd));
+  vec3 up = cross(fwd, right);
+  vec3 p = a_pos * u_coneScale;
+  vec3 worldPos = a_instPos + right * p.x + up * p.y + fwd * p.z;
+  v_norm = normalize(right * a_norm.x + up * a_norm.y + fwd * a_norm.z);
+  v_color = a_instColor;
+  gl_Position = u_viewProj * vec4(worldPos, 1.0);
+}`;
+
+      const CONE_FS = `#version 300 es
+precision highp float;
+in vec3 v_norm;
+in vec4 v_color;
+out vec4 fragColor;
+void main() {
+  float shade = 0.65 + 0.35 * max(dot(normalize(v_norm), normalize(vec3(0.4, 0.85, 0.5))), 0.0);
+  fragColor = vec4(v_color.rgb * shade, v_color.a);
+}`;
+
+      // Unit cube geometry (24 verts, 36 indices, CCW outward winding on all faces)
+      const cubeVerts = new Float32Array([
+        // +Y top
+        -0.5, 0.5, 0.5, 0,1,0, 0,1,   0.5, 0.5, 0.5, 0,1,0, 1,1,   0.5, 0.5,-0.5, 0,1,0, 1,0,  -0.5, 0.5,-0.5, 0,1,0, 0,0,
+        // -Y bottom
+        -0.5,-0.5,-0.5, 0,-1,0, 0,1,  0.5,-0.5,-0.5, 0,-1,0, 1,1,  0.5,-0.5, 0.5, 0,-1,0, 1,0, -0.5,-0.5, 0.5, 0,-1,0, 0,0,
+        // +Z front
+        -0.5,-0.5, 0.5, 0,0,1, 0,0,   0.5,-0.5, 0.5, 0,0,1, 1,0,   0.5, 0.5, 0.5, 0,0,1, 1,1,  -0.5, 0.5, 0.5, 0,0,1, 0,1,
+        // -Z back
+         0.5,-0.5,-0.5, 0,0,-1, 0,0, -0.5,-0.5,-0.5, 0,0,-1, 1,0, -0.5, 0.5,-0.5, 0,0,-1, 1,1,  0.5, 0.5,-0.5, 0,0,-1, 0,1,
+        // +X right
+         0.5,-0.5, 0.5, 1,0,0, 0,0,   0.5,-0.5,-0.5, 1,0,0, 1,0,   0.5, 0.5,-0.5, 1,0,0, 1,1,   0.5, 0.5, 0.5, 1,0,0, 0,1,
+        // -X left
+        -0.5,-0.5,-0.5,-1,0,0, 0,0,  -0.5,-0.5, 0.5,-1,0,0, 1,0,  -0.5, 0.5, 0.5,-1,0,0, 1,1,  -0.5, 0.5,-0.5,-1,0,0, 0,1,
+      ]);
+      const cubeIndices = new Uint16Array([
+         0, 1, 2,  0, 2, 3,   4, 5, 6,  4, 6, 7,   8, 9,10,  8,10,11,
+        12,13,14, 12,14,15,  16,17,18, 16,18,19,  20,21,22, 20,22,23,
+      ]);
+
+      // 8-sided cone pointing along +Z
+      const coneVertsArr = [];
+      const coneIdxArr = [];
+      const coneSegs = 8;
+      for (let i = 0; i < coneSegs; i++) {
+        const a0 = (i / coneSegs) * Math.PI * 2;
+        const a1 = ((i + 1) / coneSegs) * Math.PI * 2;
+        const x0 = Math.cos(a0) * 0.5, y0 = Math.sin(a0) * 0.5;
+        const x1 = Math.cos(a1) * 0.5, y1 = Math.sin(a1) * 0.5;
+        const mx = Math.cos((a0 + a1) * 0.5), my = Math.sin((a0 + a1) * 0.5);
+        const base = i * 3;
+        coneVertsArr.push(
+          x0, y0, -0.5, mx, my, 0.4,
+          x1, y1, -0.5, mx, my, 0.4,
+          0, 0, 0.55, mx, my, 0.4
+        );
+        coneIdxArr.push(base, base + 1, base + 2);
+      }
+      const coneVerts = new Float32Array(coneVertsArr);
+      const coneIndices = new Uint16Array(coneIdxArr);
+
+      // WebGL objects & VAOs (isolated per program so attribute divisors never leak)
+      let webglReady = false;
+      let roomProg, lineProg, coneProg;
+      let roomLocs = {}, lineLocs = {}, coneLocs = {};
+      let roomVao, roomInstBuf, opaqueRoomCount = 0, ghostRoomCount = 0;
+      let lineVao, lineBuf, opaqueLineVertCount = 0, ghostLineVertCount = 0;
+      let hiLineVao, hiLineBuf, hiLineVertCount = 0;
+      let coneVao, coneInstBuf, coneCount = 0;
+      let gridVao, gridBuf, gridVertCount = 0;
+
+      if (hasWebGL) {
+        roomProg = createProgram(ROOM_VS, ROOM_FS);
+        lineProg = createProgram(LINE_VS, LINE_FS);
+        coneProg = createProgram(CONE_VS, CONE_FS);
+        webglReady = Boolean(roomProg && lineProg && coneProg);
+        if (!webglReady) {
+          fallbackEl.style.display = 'flex';
+        }
+      }
+
+      if (webglReady) {
+        roomLocs = {
+          vp: gl.getUniformLocation(roomProg, 'u_viewProj'),
+          cam: gl.getUniformLocation(roomProg, 'u_camPos'),
+          fogCol: gl.getUniformLocation(roomProg, 'u_fogColor'),
+          fogStart: gl.getUniformLocation(roomProg, 'u_fogStart'),
+          fogEnd: gl.getUniformLocation(roomProg, 'u_fogEnd'),
+        };
+        lineLocs = { vp: gl.getUniformLocation(lineProg, 'u_viewProj') };
+        coneLocs = {
+          vp: gl.getUniformLocation(coneProg, 'u_viewProj'),
+          scale: gl.getUniformLocation(coneProg, 'u_coneScale'),
+        };
+
+        // Rooms VAO
+        roomVao = gl.createVertexArray();
+        gl.bindVertexArray(roomVao);
+        const cubeVbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, cubeVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, cubeVerts, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+        const cubeEbo = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cubeEbo);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, cubeIndices, gl.STATIC_DRAW);
+
+        roomInstBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, roomInstBuf);
+        const instStride = 14 * 4;
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 3, gl.FLOAT, false, instStride, 0);
+        gl.vertexAttribDivisor(3, 1);
+        gl.enableVertexAttribArray(4);
+        gl.vertexAttribPointer(4, 3, gl.FLOAT, false, instStride, 12);
+        gl.vertexAttribDivisor(4, 1);
+        gl.enableVertexAttribArray(5);
+        gl.vertexAttribPointer(5, 4, gl.FLOAT, false, instStride, 24);
+        gl.vertexAttribDivisor(5, 1);
+        gl.enableVertexAttribArray(6);
+        gl.vertexAttribPointer(6, 4, gl.FLOAT, false, instStride, 40);
+        gl.vertexAttribDivisor(6, 1);
+
+        // Lines VAO
+        lineVao = gl.createVertexArray();
+        gl.bindVertexArray(lineVao);
+        lineBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+
+        // Highlight lines VAO
+        hiLineVao = gl.createVertexArray();
+        gl.bindVertexArray(hiLineVao);
+        hiLineBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, hiLineBuf);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+
+        // Cones VAO
+        coneVao = gl.createVertexArray();
+        gl.bindVertexArray(coneVao);
+        const coneVbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, coneVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, coneVerts, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+        const coneEbo = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, coneEbo);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, coneIndices, gl.STATIC_DRAW);
+
+        coneInstBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, coneInstBuf);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 40, 0);
+        gl.vertexAttribDivisor(2, 1);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 40, 12);
+        gl.vertexAttribDivisor(3, 1);
+        gl.enableVertexAttribArray(4);
+        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
+        gl.vertexAttribDivisor(4, 1);
+
+        // Grid VAO
+        gridVao = gl.createVertexArray();
+        gl.bindVertexArray(gridVao);
+        gridBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+
+        gl.bindVertexArray(null);
+      }
+
+      // Compute room fill & border colors based on mode and selection
+      function isRoomActive(g) {
+        const r = g.room;
+        if (searchMatchedVnums !== null && !searchMatchedVnums.has(r.vnum)) return false;
+        const floorVis = activeFloors.has(Number(r.coords.z) || 0);
+        const zoneVis = !isMultiArea || activeZones.has(r.area_name);
+        const terrainVis = colorMode !== 'terrain' || activeTerrains.has(g.terrain);
+        const levelVis = colorMode !== 'level' || (activeLevelTiers.has(g.levelTier) && matchesPlayerLevel(r, playerLevelFilter));
+        return floorVis && zoneVis && terrainVis && levelVis;
+      }
+
+      function getRoomFillHex(g) {
+        if (colorMode === 'terrain') return getTerrainColor(g.terrain);
+        if (colorMode === 'level') return getLevelTierColor(g.levelTier);
+        if (colorMode === 'zone' && isMultiArea) return getZoneColor(g.room.area_name);
+        return getRoomColor(Number(g.room.coords.z) || 0);
+      }
+
+      function getRoomBorderHex(g) {
+        const v = g.vnum;
+        if (v === selectedVnum) return ['#ffffff', 1.0];
+        if (pathNodeSet.has(v)) return ['#10b981', 0.98];
+        if (selectedEndpointSet.has(v)) return ['#f59e0b', 0.95];
+        if (v === hoveredRoomVnum) return ['#38bdf8', 0.95];
+        if (connectedNeighborSet.has(v)) return ['#38bdf8', 0.85];
+        if (searchMatchedVnums !== null && searchMatchedVnums.has(v)) return ['#fbbf24', 0.9];
+        if (highlightedZone && g.room.area_name === highlightedZone) return ['#38bdf8', 0.9];
+        if (highlightedTerrain && g.terrain === highlightedTerrain) return ['#38bdf8', 0.9];
+        if (highlightedLevelTier && g.levelTier === highlightedLevelTier) return ['#38bdf8', 0.9];
+        if (isMultiArea && colorMode === 'zone') return [getRoomColor(Number(g.room.coords.z) || 0), 0.15];
+        if (isMultiArea && g.room.area_name) return [getZoneColor(g.room.area_name), 0.12];
+        return ['#0f172a', 0.0];
+      }
+
+      function rebuildBuffers() {
+        if (!webglReady) return;
+        const opaqueArr = [];
+        const ghostArr = [];
+        const minActiveZ = zValues.find(z => activeFloors.has(z));
+
+        for (let i = 0; i < roomGeo.length; i++) {
+          const g = roomGeo[i];
+          const active = isRoomActive(g);
+          g.visible = active || !hideDimmed;
+          if (!active && hideDimmed) continue;
+          const fill = hexToRgb01(getRoomFillHex(g));
+          const [bHex, bStrength] = getRoomBorderHex(g);
+          const bCol = hexToRgb01(bHex);
+          const target = active ? opaqueArr : ghostArr;
+          const alpha = active ? 1.0 : 0.14;
+          target.push(
+            g.wx, g.wy, g.wz,
+            g.sx, g.sy, g.sz,
+            fill[0], fill[1], fill[2], alpha,
+            bCol[0], bCol[1], bCol[2], active ? bStrength : 0.0
+          );
+        }
+
+        opaqueRoomCount = opaqueArr.length / 14;
+        ghostRoomCount = ghostArr.length / 14;
+        const combinedRooms = new Float32Array(opaqueArr.length + ghostArr.length);
+        combinedRooms.set(opaqueArr, 0);
+        combinedRooms.set(ghostArr, opaqueArr.length);
+        gl.bindBuffer(gl.ARRAY_BUFFER, roomInstBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, combinedRooms, gl.DYNAMIC_DRAW);
+
+        // Edges & cones
+        const opLines = [];
+        const ghLines = [];
+        const hiLines = [];
+        const cones = [];
+
+        for (let i = 0; i < renderEdges.length; i++) {
+          const e = renderEdges[i];
+          const floorVis = activeFloors.has(e.srcZ) || activeFloors.has(e.dstZ);
+          const srcRoom = e.srcRoom;
+          const dstRoom = e.dstRoom;
+          const srcZoneVis = !isMultiArea || (srcRoom && activeZones.has(srcRoom.area_name));
+          const dstZoneVis = !isMultiArea || (dstRoom && activeZones.has(dstRoom.area_name));
+          const srcTerrVis = colorMode !== 'terrain' || (srcRoom && activeTerrains.has(e.srcTerrain));
+          const dstTerrVis = colorMode !== 'terrain' || (dstRoom && activeTerrains.has(e.dstTerrain));
+          const srcLvlVis = colorMode !== 'level' || (srcRoom && activeLevelTiers.has(e.srcTier) && matchesPlayerLevel(srcRoom, playerLevelFilter));
+          const dstLvlVis = colorMode !== 'level' || (dstRoom && activeLevelTiers.has(e.dstTier) && matchesPlayerLevel(dstRoom, playerLevelFilter));
+          let active = floorVis && (srcZoneVis || dstZoneVis) && (srcTerrVis || dstTerrVis) && (srcLvlVis || dstLvlVis);
+          if (searchMatchedVnums !== null) active = false;
+          e.visible = active || !hideDimmed;
+
+          const isSelected = e.id === selectedEdgeId;
+          const isPath = pathEdgeIdSet.has(e.id);
+          const isHovered = e.id === hoveredEdgeId;
+          const isAttached = selectedAttachedEdgeIds.has(e.id);
+
+          let c1, c2;
+          if (e.isInterFloor && !e.isStub) {
+            c1 = hexToRgb01(getRoomColor(e.srcZ));
+            c2 = hexToRgb01(getRoomColor(e.dstZ));
+          } else if (e.one_way || e.isStub) {
+            c1 = hexToRgb01('#ef4444');
+            c2 = c1;
+          } else {
+            c1 = hexToRgb01('#64748b');
+            c2 = c1;
+          }
+
+          if (isSelected || isPath || isHovered || isAttached) {
+            const hCol = isSelected ? hexToRgb01('#f59e0b') : (isPath ? hexToRgb01('#10b981') : hexToRgb01('#38bdf8'));
+            hiLines.push(e.ax, e.ay, e.az, hCol[0], hCol[1], hCol[2], 1.0);
+            hiLines.push(e.bx, e.by, e.bz, hCol[0], hCol[1], hCol[2], 1.0);
+            if (e.one_way || e.isStub) {
+              const dx = e.bx - e.ax, dy = e.by - e.ay, dz = e.bz - e.az;
+              if (Math.hypot(dx, dy, dz) > 1e-4) {
+                cones.push(e.ax + dx * 0.72, e.ay + dy * 0.72, e.az + dz * 0.72, dx, dy, dz, hCol[0], hCol[1], hCol[2], 1.0);
+              }
+            }
+          } else if (active) {
+            opLines.push(e.ax, e.ay, e.az, c1[0], c1[1], c1[2], 0.88);
+            opLines.push(e.bx, e.by, e.bz, c2[0], c2[1], c2[2], 0.88);
+            if (e.one_way || e.isStub) {
+              const dx = e.bx - e.ax, dy = e.by - e.ay, dz = e.bz - e.az;
+              if (Math.hypot(dx, dy, dz) > 1e-4) {
+                cones.push(e.ax + dx * 0.72, e.ay + dy * 0.72, e.az + dz * 0.72, dx, dy, dz, c2[0], c2[1], c2[2], 0.95);
+              }
+            }
+          } else if (!hideDimmed) {
+            ghLines.push(e.ax, e.ay, e.az, c1[0], c1[1], c1[2], 0.10);
+            ghLines.push(e.bx, e.by, e.bz, c2[0], c2[1], c2[2], 0.10);
+          }
+        }
+
+        opaqueLineVertCount = opLines.length / 7;
+        ghostLineVertCount = ghLines.length / 7;
+        const combinedLines = new Float32Array(opLines.length + ghLines.length);
+        combinedLines.set(opLines, 0);
+        combinedLines.set(ghLines, opLines.length);
+        gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, combinedLines, gl.DYNAMIC_DRAW);
+
+        hiLineVertCount = hiLines.length / 7;
+        gl.bindBuffer(gl.ARRAY_BUFFER, hiLineBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(hiLines), gl.DYNAMIC_DRAW);
+
+        coneCount = cones.length / 10;
+        gl.bindBuffer(gl.ARRAY_BUFFER, coneInstBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cones), gl.DYNAMIC_DRAW);
+
+        // Reference grid at lowest active floor elevation
+        const baseZ = minActiveZ !== undefined ? minActiveZ : midZ;
+        const gridY = (baseZ - midZ) * zScale - 0.32;
+        const halfSpan = Math.ceil(Math.max(worldSpanX, worldSpanZ) * 0.55) + 4;
+        const step = halfSpan > 80 ? 8 : (halfSpan > 35 ? 4 : (halfSpan > 16 ? 2 : 1));
+        const gVerts = [];
+        const gc = hexToRgb01('#1e293b');
+        for (let k = -halfSpan; k <= halfSpan; k += step) {
+          gVerts.push(k, gridY, -halfSpan, gc[0], gc[1], gc[2], 0.75);
+          gVerts.push(k, gridY,  halfSpan, gc[0], gc[1], gc[2], 0.75);
+          gVerts.push(-halfSpan, gridY, k, gc[0], gc[1], gc[2], 0.75);
+          gVerts.push( halfSpan, gridY, k, gc[0], gc[1], gc[2], 0.75);
+        }
+        gridVertCount = gVerts.length / 7;
+        gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gVerts), gl.DYNAMIC_DRAW);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      }
+
+      // Camera state & presets
+      let target = [0, 0, 0];
+      let yaw = 0.55;
+      let pitch = 0.72;
+      let distance = 25;
+      let projMode = 'perspective';
+      let currentViewProj = mat4Create();
+      let currentInvViewProj = mat4Create();
+      let currentEye = [0, 10, 20];
+      let buffersDirty = true;
+      let renderRafId = null;
+
+      function computeBoundsRadius() {
+        if (roomGeo.length === 0) return { center: [0, 0, 0], radius: 8 };
+        let minx = Infinity, maxx = -Infinity;
+        let miny = Infinity, maxy = -Infinity;
+        let minz = Infinity, maxz = -Infinity;
+        for (let i = 0; i < roomGeo.length; i++) {
+          const g = roomGeo[i];
+          if (g.wx < minx) minx = g.wx;
+          if (g.wx > maxx) maxx = g.wx;
+          if (g.wy < miny) miny = g.wy;
+          if (g.wy > maxy) maxy = g.wy;
+          if (g.wz < minz) minz = g.wz;
+          if (g.wz > maxz) maxz = g.wz;
+        }
+        const cx = (minx + maxx) * 0.5;
+        const cy = (miny + maxy) * 0.5;
+        const cz = (minz + maxz) * 0.5;
+        const r = Math.max(2, Math.hypot(maxx - minx, maxy - miny, maxz - minz) * 0.5);
+        return { center: [cx, cy, cz], radius: r };
+      }
+
+      function getMinMaxDist() {
+        const r = computeBoundsRadius().radius;
+        return [1.5, Math.max(140, r * 4.5)];
+      }
+
+      function setCameraPreset(preset) {
+        const { center, radius } = computeBoundsRadius();
+        target = center.slice();
+        if (preset === 'top') {
+          yaw = 0.0;
+          pitch = 1.50;
+          distance = Math.max(6, radius * 1.9);
+        } else if (preset === 'side') {
+          yaw = 0.0;
+          pitch = 0.08;
+          distance = Math.max(6, radius * 1.9);
+        } else {
+          yaw = 0.55;
+          pitch = 0.72;
+          distance = Math.max(6, radius * 1.75);
+        }
+        ['btn-cam-iso', 'btn-cam-top', 'btn-cam-side'].forEach(id => {
+          const b = document.getElementById(id);
+          if (b) b.classList.remove('btn-active');
+        });
+        const activeId = preset === 'top' ? 'btn-cam-top' : (preset === 'side' ? 'btn-cam-side' : 'btn-cam-iso');
+        const activeBtn = document.getElementById(activeId);
+        if (activeBtn) activeBtn.classList.add('btn-active');
+        requestRender();
+      }
+
+      function resetView() { setCameraPreset('iso'); }
+
+      function centerOnRoom(vnum) {
+        const idx = roomIndexByVnum.get(vnum);
+        if (idx === undefined) return;
+        const g = roomGeo[idx];
+        target = [g.wx, g.wy, g.wz];
+        distance = Math.min(distance, Math.max(8, computeBoundsRadius().radius * 0.55));
+        requestRender();
+      }
+
+      function updateCanvasSize() {
+        const rect = viewport.getBoundingClientRect();
+        const w = Math.max(1, Math.floor(rect.width || window.innerWidth));
+        const h = Math.max(1, Math.floor(rect.height || window.innerHeight));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const bw = Math.floor(w * dpr);
+        const bh = Math.floor(h * dpr);
+        if (glCanvas.width !== bw || glCanvas.height !== bh) {
+          glCanvas.width = bw;
+          glCanvas.height = bh;
+        }
+        if (overlayCanvas.width !== bw || overlayCanvas.height !== bh) {
+          overlayCanvas.width = bw;
+          overlayCanvas.height = bh;
+        }
+        return { w, h, dpr, bw, bh };
+      }
+
+      function requestRender(rebuild) {
+        if (rebuild) buffersDirty = true;
+        if (renderRafId !== null) return;
+        if (typeof requestAnimationFrame === 'function') {
+          renderRafId = requestAnimationFrame(renderFrame);
+        } else {
+          renderFrame();
+        }
+      }
+
+      // Compute area centroids for zoomed-out 2D overlay labels
+      const areaCentroids = new Map();
+      distinctAreas.forEach(a => areaCentroids.set(a, { sx: 0, sy: 0, sz: 0, count: 0 }));
+      function recomputeAreaCentroids() {
+        areaCentroids.forEach(c => { c.sx = 0; c.sy = 0; c.sz = 0; c.count = 0; });
+        for (let i = 0; i < roomGeo.length; i++) {
+          const g = roomGeo[i];
+          if (!g.room.area_name || !isRoomActive(g)) continue;
+          const c = areaCentroids.get(g.room.area_name);
+          if (!c) continue;
+          c.sx += g.wx; c.sy += g.wy; c.sz += g.wz; c.count++;
+        }
+      }
+
+      function renderOverlay(w, h, dpr) {
+        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        overlayCtx.clearRect(0, 0, w, h);
+
+        if (showLabels) {
+          const placed = [];
+          function tryPlaceBox(x, y, bw, bh) {
+            const pad = 4;
+            for (let i = 0; i < placed.length; i++) {
+              const p = placed[i];
+              if (x < p.x + p.w + pad && x + bw + pad > p.x && y < p.y + p.h + pad && y + bh + pad > p.y) return false;
+            }
+            placed.push({ x, y, w: bw, h: bh });
+            return true;
+          }
+
+          function projectToScreen(wx, wy, wz) {
+            const p = transformPoint(currentViewProj, wx, wy, wz);
+            if (p[3] <= 0.0 || p[2] < -1 || p[2] > 1) return null;
+            const sx = (p[0] * 0.5 + 0.5) * w;
+            const sy = (-p[1] * 0.5 + 0.5) * h;
+            if (sx < -40 || sx > w + 40 || sy < -30 || sy > h + 30) return null;
+            return [sx, sy, Math.hypot(wx - currentEye[0], wy - currentEye[1], wz - currentEye[2])];
+          }
+
+          overlayCtx.textBaseline = 'middle';
+          overlayCtx.textAlign = 'center';
+
+          // Reserve selected / hovered room label bounds first, draw them last so nothing occludes them
+          const priorityPills = [];
+          const pillVnums = [];
+          if (selectedVnum !== null && selectedVnum !== undefined) pillVnums.push(selectedVnum);
+          if (hoveredRoomVnum !== null && hoveredRoomVnum !== undefined && hoveredRoomVnum !== selectedVnum) pillVnums.push(hoveredRoomVnum);
+          pillVnums.forEach(v => {
+            const idx = roomIndexByVnum.get(v);
+            if (idx === undefined) return;
+            const g = roomGeo[idx];
+            if (!g.visible) return;
+            const sp = projectToScreen(g.wx, g.wy + g.sy * 0.85, g.wz);
+            if (!sp) return;
+            const label = '[' + v + '] ' + (g.room.name || '');
+            overlayCtx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            const tw = Math.min(220, overlayCtx.measureText(label).width) + 12;
+            const bx = sp[0] - tw / 2, by = sp[1] - 18;
+            tryPlaceBox(bx, by, tw, 18);
+            priorityPills.push({ v, label, sx: sp[0], bx, by, tw });
+          });
+
+          // Zoomed out on multi-area: zone/area centroid pills
+          const showZonePills = isMultiArea && distance > 24;
+          if (showZonePills) {
+            recomputeAreaCentroids();
+            overlayCtx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            areaCentroids.forEach((c, name) => {
+              if (c.count === 0) return;
+              const sp = projectToScreen(c.sx / c.count, c.sy / c.count + 0.55, c.sz / c.count);
+              if (!sp) return;
+              const tw = overlayCtx.measureText(name).width + 12;
+              const bx = sp[0] - tw / 2, by = sp[1] - 9;
+              if (!tryPlaceBox(bx, by, tw, 18)) return;
+              overlayCtx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+              overlayCtx.strokeStyle = getZoneColor(name);
+              overlayCtx.lineWidth = 1.5;
+              overlayCtx.fillRect(bx, by, tw, 18);
+              overlayCtx.strokeRect(bx, by, tw, 18);
+              overlayCtx.fillStyle = '#f8fafc';
+              overlayCtx.fillText(name, sp[0], sp[1]);
+            });
+          } else {
+            // Zoomed in: nearest ~120 active room VNUM labels & mob dots
+            const cands = [];
+            for (let i = 0; i < roomGeo.length; i++) {
+              const g = roomGeo[i];
+              if (!isRoomActive(g)) continue;
+              const sp = projectToScreen(g.wx, g.wy + g.sy * 0.6, g.wz);
+              if (!sp) continue;
+              cands.push({ g, sx: sp[0], sy: sp[1], dist: sp[2] });
+            }
+            cands.sort((a, b) => a.dist - b.dist);
+            const limit = Math.min(120, cands.length);
+            overlayCtx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+            for (let i = 0; i < limit; i++) {
+              const c = cands[i];
+              if (c.dist > 55 && !pathNodeSet.has(c.g.vnum)) break;
+              const txt = String(c.g.vnum);
+              const tw = overlayCtx.measureText(txt).width + 6;
+              if (tryPlaceBox(c.sx - tw / 2, c.sy - 6, tw, 12)) {
+                overlayCtx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+                overlayCtx.fillRect(c.sx - tw / 2, c.sy - 6, tw, 12);
+                overlayCtx.fillStyle = '#f8fafc';
+                overlayCtx.fillText(txt, c.sx, c.sy);
+              }
+              if (showMobs && c.g.room.mobs && c.g.room.mobs.length > 0 && c.dist < 38) {
+                const total = c.g.room.mobs.reduce((acc, m) => acc + (m.count || 1), 0);
+                const mx = c.sx + tw / 2 + 5, my = c.sy - 6;
+                overlayCtx.beginPath();
+                overlayCtx.arc(mx, my, 6, 0, Math.PI * 2);
+                overlayCtx.fillStyle = '#dc2626';
+                overlayCtx.fill();
+                overlayCtx.strokeStyle = '#ffffff';
+                overlayCtx.lineWidth = 1;
+                overlayCtx.stroke();
+                overlayCtx.fillStyle = '#ffffff';
+                overlayCtx.font = 'bold 8px sans-serif';
+                overlayCtx.fillText(total > 99 ? '99+' : String(total), mx, my);
+                overlayCtx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+              }
+            }
+          }
+
+          overlayCtx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          for (let i = 0; i < priorityPills.length; i++) {
+            const p = priorityPills[i];
+            overlayCtx.fillStyle = p.v === selectedVnum ? 'rgba(2, 132, 199, 0.94)' : 'rgba(15, 23, 42, 0.92)';
+            overlayCtx.strokeStyle = p.v === selectedVnum ? '#ffffff' : '#38bdf8';
+            overlayCtx.lineWidth = 1.2;
+            overlayCtx.fillRect(p.bx, p.by, p.tw, 18);
+            overlayCtx.strokeRect(p.bx, p.by, p.tw, 18);
+            overlayCtx.fillStyle = '#f8fafc';
+            overlayCtx.fillText(p.label, p.sx, p.by + 9, 208);
+          }
+        }
+
+        // Live 3D Compass Triad in bottom-left above HUD
+        const cx = 42, cy = h - 78, len = 22;
+        overlayCtx.beginPath();
+        overlayCtx.arc(cx, cy, 30, 0, Math.PI * 2);
+        overlayCtx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+        overlayCtx.fill();
+        overlayCtx.strokeStyle = 'rgba(71, 85, 105, 0.8)';
+        overlayCtx.lineWidth = 1;
+        overlayCtx.stroke();
+
+        const viewOnly = mat4LookAt(currentEye, target, [0, 1, 0]);
+        const axes = [
+          { v: [1, 0, 0], col: '#f87171', label: 'E' },
+          { v: [0, 0, -1], col: '#38bdf8', label: 'N' },
+          { v: [0, 1, 0], col: '#34d399', label: 'U' },
+        ];
+        overlayCtx.font = 'bold 10px sans-serif';
+        overlayCtx.textAlign = 'center';
+        overlayCtx.textBaseline = 'middle';
+        axes.forEach(ax => {
+          const sx = viewOnly[0] * ax.v[0] + viewOnly[4] * ax.v[1] + viewOnly[8] * ax.v[2];
+          const sy = viewOnly[1] * ax.v[0] + viewOnly[5] * ax.v[1] + viewOnly[9] * ax.v[2];
+          const ex = cx + sx * len;
+          const ey = cy - sy * len;
+          overlayCtx.beginPath();
+          overlayCtx.moveTo(cx, cy);
+          overlayCtx.lineTo(ex, ey);
+          overlayCtx.strokeStyle = ax.col;
+          overlayCtx.lineWidth = 2;
+          overlayCtx.stroke();
+          overlayCtx.fillStyle = ax.col;
+          overlayCtx.fillText(ax.label, cx + sx * (len + 8), cy - sy * (len + 8));
+        });
+      }
+
+      function renderFrame() {
+        renderRafId = null;
+        const { w, h, dpr, bw, bh } = updateCanvasSize();
+
+        if (buffersDirty && webglReady) {
+          rebuildBuffers();
+          buffersDirty = false;
+        }
+
+        const cp = Math.cos(pitch);
+        currentEye = [
+          target[0] + distance * cp * Math.sin(yaw),
+          target[1] + distance * Math.sin(pitch),
+          target[2] + distance * cp * Math.cos(yaw),
+        ];
+        const view = mat4LookAt(currentEye, target, [0, 1, 0]);
+        const aspect = w / h;
+        const fov = 0.78;
+        const far = Math.max(400, distance * 8 + computeBoundsRadius().radius * 4);
+        let proj;
+        if (projMode === 'orthographic') {
+          const halfH = Math.max(1.5, distance * Math.tan(fov * 0.5));
+          const halfW = halfH * aspect;
+          proj = mat4Ortho(-halfW, halfW, -halfH, halfH, 0.1, far);
+        } else {
+          proj = mat4Perspective(fov, aspect, 0.2, far);
+        }
+        currentViewProj = mat4Multiply(proj, view);
+        currentInvViewProj = mat4Invert(currentViewProj) || mat4Create();
+
+        if (webglReady) {
+          gl.viewport(0, 0, bw, bh);
+          gl.clearColor(0.059, 0.090, 0.165, 1.0); // #0f172a
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          gl.enable(gl.CULL_FACE);
+
+          // Reference grid
+          if (gridVertCount > 0) {
+            gl.disable(gl.BLEND);
+            gl.depthMask(true);
+            gl.useProgram(lineProg);
+            gl.uniformMatrix4fv(lineLocs.vp, false, currentViewProj);
+            gl.bindVertexArray(gridVao);
+            gl.drawArrays(gl.LINES, 0, gridVertCount);
+          }
+
+          // Pass 1: opaque exit lines & rooms
+          gl.disable(gl.BLEND);
+          gl.depthMask(true);
+          if (opaqueLineVertCount > 0) {
+            gl.useProgram(lineProg);
+            gl.uniformMatrix4fv(lineLocs.vp, false, currentViewProj);
+            gl.bindVertexArray(lineVao);
+            gl.drawArrays(gl.LINES, 0, opaqueLineVertCount);
+          }
+
+          const boundsRad = computeBoundsRadius().radius;
+          if (opaqueRoomCount > 0) {
+            gl.useProgram(roomProg);
+            gl.uniformMatrix4fv(roomLocs.vp, false, currentViewProj);
+            gl.uniform3fv(roomLocs.cam, currentEye);
+            gl.uniform3f(roomLocs.fogCol, 0.059, 0.090, 0.165);
+            gl.uniform1f(roomLocs.fogStart, Math.max(40, boundsRad * 1.4));
+            gl.uniform1f(roomLocs.fogEnd, Math.max(120, boundsRad * 3.8));
+            gl.bindVertexArray(roomVao);
+            gl.drawElementsInstanced(gl.TRIANGLES, cubeIndices.length, gl.UNSIGNED_SHORT, 0, opaqueRoomCount);
+          }
+
+          // Highlighted / selected / path edges
+          if (hiLineVertCount > 0) {
+            gl.useProgram(lineProg);
+            gl.uniformMatrix4fv(lineLocs.vp, false, currentViewProj);
+            gl.bindVertexArray(hiLineVao);
+            gl.drawArrays(gl.LINES, 0, hiLineVertCount);
+          }
+
+          // One-way arrow cones
+          if (coneCount > 0) {
+            gl.useProgram(coneProg);
+            gl.uniformMatrix4fv(coneLocs.vp, false, currentViewProj);
+            gl.uniform1f(coneLocs.scale, Math.max(0.18, unitStep * 0.24));
+            gl.bindVertexArray(coneVao);
+            gl.drawElementsInstanced(gl.TRIANGLES, coneIndices.length, gl.UNSIGNED_SHORT, 0, coneCount);
+          }
+
+          // Pass 2: transparent dimmed ghost rooms & lines
+          if (!hideDimmed && (ghostRoomCount > 0 || ghostLineVertCount > 0)) {
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+            gl.depthMask(false);
+            if (ghostLineVertCount > 0) {
+              gl.useProgram(lineProg);
+              gl.uniformMatrix4fv(lineLocs.vp, false, currentViewProj);
+              gl.bindVertexArray(lineVao);
+              gl.drawArrays(gl.LINES, opaqueLineVertCount, ghostLineVertCount);
+            }
+            if (ghostRoomCount > 0) {
+              gl.useProgram(roomProg);
+              gl.uniformMatrix4fv(roomLocs.vp, false, currentViewProj);
+              gl.uniform3fv(roomLocs.cam, currentEye);
+              gl.uniform3f(roomLocs.fogCol, 0.059, 0.090, 0.165);
+              gl.uniform1f(roomLocs.fogStart, Math.max(40, boundsRad * 1.4));
+              gl.uniform1f(roomLocs.fogEnd, Math.max(120, boundsRad * 3.8));
+              gl.bindVertexArray(roomVao);
+              gl.bindBuffer(gl.ARRAY_BUFFER, roomInstBuf);
+              const baseOff = opaqueRoomCount * 14 * 4;
+              gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 56, baseOff);
+              gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 56, baseOff + 12);
+              gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 56, baseOff + 24);
+              gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 56, baseOff + 40);
+              gl.drawElementsInstanced(gl.TRIANGLES, cubeIndices.length, gl.UNSIGNED_SHORT, 0, ghostRoomCount);
+              gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 56, 0);
+              gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 56, 12);
+              gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 56, 24);
+              gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 56, 40);
+            }
+            gl.depthMask(true);
+            gl.disable(gl.BLEND);
+          }
+
+          gl.bindVertexArray(null);
+        }
+
+        renderOverlay(w, h, dpr);
+      }
+
+      // Fast CPU Ray-AABB + Ray-Segment picking
+      function buildRay(clientX, clientY) {
+        const rect = viewport.getBoundingClientRect();
+        const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+        const ny = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+        const pNear = transformPoint(currentInvViewProj, nx, ny, -1);
+        const pFar = transformPoint(currentInvViewProj, nx, ny, 1);
+        const dx = pFar[0] - pNear[0], dy = pFar[1] - pNear[1], dz = pFar[2] - pNear[2];
+        const len = Math.hypot(dx, dy, dz) || 1;
+        return { ro: [pNear[0], pNear[1], pNear[2]], rd: [dx / len, dy / len, dz / len], rect };
+      }
+
+      function pickScene(clientX, clientY) {
+        const { ro, rd, rect } = buildRay(clientX, clientY);
+        let bestRoom = null;
+        let bestT = Infinity;
+
+        for (let i = 0; i < roomGeo.length; i++) {
+          const g = roomGeo[i];
+          if (!g.visible) continue;
+          const hx = g.sx * 0.5, hy = g.sy * 0.5, hz = g.sz * 0.5;
+          let tmin = -Infinity, tmax = Infinity;
+          const axes = [
+            [ro[0], rd[0], g.wx - hx, g.wx + hx],
+            [ro[1], rd[1], g.wy - hy, g.wy + hy],
+            [ro[2], rd[2], g.wz - hz, g.wz + hz],
+          ];
+          let hit = true;
+          for (let a = 0; a < 3; a++) {
+            const [o, d, bmin, bmax] = axes[a];
+            if (Math.abs(d) < 1e-8) {
+              if (o < bmin || o > bmax) { hit = false; break; }
+            } else {
+              let t1 = (bmin - o) / d;
+              let t2 = (bmax - o) / d;
+              if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+              if (t1 > tmin) tmin = t1;
+              if (t2 < tmax) tmax = t2;
+              if (tmin > tmax) { hit = false; break; }
+            }
+          }
+          if (hit && tmax > 0) {
+            const t = tmin > 0 ? tmin : tmax;
+            if (t < bestT) { bestT = t; bestRoom = g.room; }
+          }
+        }
+        if (bestRoom) return { type: 'room', room: bestRoom };
+
+        // Ray-to-segment fallback for exit lines
+        let bestEdge = null;
+        let bestScore = Infinity;
+        const pxToWorld = (2 * Math.tan(0.39) / Math.max(1, rect.height));
+        for (let i = 0; i < renderEdges.length; i++) {
+          const e = renderEdges[i];
+          if (!e.visible) continue;
+          const ux = e.bx - e.ax, uy = e.by - e.ay, uz = e.bz - e.az;
+          const wx = ro[0] - e.ax, wy = ro[1] - e.ay, wz = ro[2] - e.az;
+          const a = rd[0] * rd[0] + rd[1] * rd[1] + rd[2] * rd[2];
+          const b = rd[0] * ux + rd[1] * uy + rd[2] * uz;
+          const c = ux * ux + uy * uy + uz * uz;
+          const d = rd[0] * wx + rd[1] * wy + rd[2] * wz;
+          const f = ux * wx + uy * wy + uz * wz;
+          const denom = a * c - b * b;
+          let sc, tc;
+          if (denom < 1e-6) { sc = 0; tc = c > 1e-6 ? f / c : 0; }
+          else { sc = (b * f - c * d) / denom; tc = (a * f - b * d) / denom; }
+          if (tc < 0) tc = 0;
+          else if (tc > 1) tc = 1;
+          sc = (b * tc - d) / a;
+          if (sc <= 0) continue;
+          const cx1 = ro[0] + rd[0] * sc, cy1 = ro[1] + rd[1] * sc, cz1 = ro[2] + rd[2] * sc;
+          const cx2 = e.ax + ux * tc, cy2 = e.ay + uy * tc, cz2 = e.az + uz * tc;
+          const dist = Math.hypot(cx1 - cx2, cy1 - cy2, cz1 - cz2);
+          const tol = projMode === 'orthographic' ? Math.max(0.18, (2 * Math.max(1.5, distance * Math.tan(0.39)) / Math.max(1, rect.height)) * 7) : Math.max(0.18, sc * pxToWorld * 7);
+          if (dist <= tol && sc < bestScore) { bestScore = sc; bestEdge = e; }
+        }
+        if (bestEdge) return { type: 'edge', edge: bestEdge };
+        return null;
+      }
+
+      // Tooltips
+      let isTouchInteraction = false;
+      function positionTooltip(e) {
+        if (isTouchInteraction || !e) return;
+        const r = tooltip.getBoundingClientRect();
+        const tw = r.width || 220, th = r.height || 90;
+        tooltip.style.left = Math.min(Math.max(8, e.clientX + 14), Math.max(8, window.innerWidth - tw - 8)) + 'px';
+        tooltip.style.top = Math.min(Math.max(8, e.clientY + 14), Math.max(8, window.innerHeight - th - 8)) + 'px';
+      }
+      function hideTooltip() { tooltip.style.display = 'none'; }
+      function showRoomTooltip(room, e) {
+        if (isTouchInteraction) return;
+        document.getElementById('tt-name').textContent = '[' + room.vnum + '] ' + room.name + (room.area_name ? ' | ' + room.area_name : '');
+        const tKey = getRoomTerrainKey(room);
+        document.getElementById('tt-meta').textContent = 'Floor Z: ' + room.coords.z + ' | Terrain: ' + getTerrainName(tKey, room.terrain) + ' | (' + room.coords.x + ', ' + room.coords.y + ', ' + room.coords.z + ')';
+        const exList = (room.exits || []).map(ex => ex.direction + ' -> ' + ex.dst + (ex.one_way ? ' (1-way)' : ''));
+        document.getElementById('tt-exits').textContent = exList.length ? 'Exits: ' + exList.join(', ') : 'No exits';
+        tooltip.style.display = 'block';
+        positionTooltip(e);
+      }
+      function showEdgeTooltip(edge, e) {
+        if (isTouchInteraction) return;
+        document.getElementById('tt-name').textContent = (edge.one_way ? 'One-Way Exit: ' : 'Two-Way Exit: ') + '[' + edge.src + '] -> [' + edge.dst + ']';
+        document.getElementById('tt-meta').textContent = 'Direction: ' + edge.direction.toUpperCase() + ' | Dist: ' + edge.distance + (edge.srcZ !== edge.dstZ ? ' | Z=' + edge.srcZ + '->' + edge.dstZ : '');
+        let html = '';
+        if (edge.one_way) html += '<div style="color:#fca5a5;">' + ONE_WAY_TOOLTIP + '</div>';
+        if (edge.isStub || edge.isRelaxed) html += '<div style="color:#fcd34d;">' + WARNING_TOOLTIP + '</div>';
+        document.getElementById('tt-exits').innerHTML = html || 'Navigable connection.';
+        tooltip.style.display = 'block';
+        positionTooltip(e);
+      }
+
+      // Selection & Inspector
+      function isMobileViewport() { return window.innerWidth <= 768; }
+      function parseHashVnum() {
+        const match = (window.location.hash || '').match(/(?:^|[#&])(?:vnum|room)=(-?\d+)(?:&|$)/i);
+        if (!match) return null;
+        const p = parseInt(match[1], 10);
+        return Number.isFinite(p) ? p : null;
+      }
+      function updateUrlHash(vnum) {
+        if (typeof history === 'undefined' || !history.replaceState) return;
+        try {
+          if (vnum === null || vnum === undefined) {
+            if (window.location.hash) history.replaceState(null, '', window.location.pathname + window.location.search);
+          } else {
+            history.replaceState(null, '', '#vnum=' + vnum);
+          }
+        } catch (err) {}
+      }
+
+      function clearSelectionState() {
+        connectedNeighborSet.clear();
+        selectedEndpointSet.clear();
+        selectedAttachedEdgeIds.clear();
+      }
+
+      function selectEdge(edge) {
+        selectedVnum = null;
+        selectedEdgeId = edge.id;
+        clearSelectionState();
+        selectedEndpointSet.add(edge.src);
+        if (!edge.isStub && roomMap.has(edge.dst)) selectedEndpointSet.add(edge.dst);
+
+        document.getElementById('card-mob-inspector').style.display = 'none';
+        document.getElementById('room-detail-card').style.display = 'none';
+        document.getElementById('card-edge-inspector').style.display = 'block';
+        document.getElementById('edge-src-label').textContent = '[' + edge.src + '] ' + edge.srcName;
+        document.getElementById('btn-jump-edge-src').onclick = () => { centerOnRoom(edge.src); selectRoom(edge.src); };
+        document.getElementById('edge-dst-label').textContent = edge.isStub ? ('External Boundary (' + edge.direction + ')') : ('[' + edge.dst + '] ' + edge.dstName);
+        const btnDst = document.getElementById('btn-jump-edge-dst');
+        btnDst.style.display = edge.isStub ? 'none' : 'inline-block';
+        btnDst.onclick = () => { if (roomMap.has(edge.dst)) { centerOnRoom(edge.dst); selectRoom(edge.dst); } };
+        document.getElementById('edge-direction-label').textContent = edge.direction.toUpperCase();
+        document.getElementById('edge-type-label').textContent = edge.isStub ? 'External Stub' : (edge.one_way ? 'One-Way Directed' : 'Two-Way Bidirectional');
+        document.getElementById('edge-geometry-label').textContent = 'Distance: ' + edge.distance + (edge.isRelaxed ? ' (Relaxed / Cut)' : ' (Standard)');
+        document.getElementById('edge-elevation-label').textContent = edge.srcZ === edge.dstZ ? ('Same floor (Z = ' + edge.srcZ + ')') : ('Inter-Floor (Z=' + edge.srcZ + ' -> Z=' + edge.dstZ + ')');
+        if (isMobileViewport()) setSidebarCollapsed(false);
+        requestRender(true);
+      }
+
+      function selectRoom(vnum, options) {
+        const room = roomMap.get(vnum);
+        if (!room) return;
+        selectedVnum = vnum;
+        selectedEdgeId = null;
+        clearSelectionState();
+        const attached = edgeByRoom.get(vnum) || [];
+        attached.forEach(e => {
+          selectedAttachedEdgeIds.add(e.id);
+          const nb = e.src === vnum ? e.dst : e.src;
+          if (roomMap.has(nb)) connectedNeighborSet.add(nb);
+        });
+
+        document.getElementById('card-mob-inspector').style.display = 'none';
+        document.getElementById('card-edge-inspector').style.display = 'none';
+        document.getElementById('room-detail-card').style.display = 'block';
+        document.getElementById('card-room-name').textContent = '[' + room.vnum + '] ' + room.name + (room.area_name ? ' | ' + room.area_name : '');
+        document.getElementById('card-room-meta').textContent = 'Coords: (' + room.coords.x + ', ' + room.coords.y + ', ' + room.coords.z + ') | Floor Z = ' + room.coords.z;
+
+        const areaRow = document.getElementById('card-room-area-row');
+        const areaElem = document.getElementById('card-room-area');
+        const lvlInfo = getRoomLevelInfo(room);
+        const lvlText = lvlInfo ? (lvlInfo.label || ((lvlInfo.min_level ?? '') + '-' + (lvlInfo.max_level ?? ''))) : '';
+        if (room.area_name || lvlText) {
+          areaElem.textContent = (room.area_name || '') + (room.area_file ? ' (' + room.area_file + ')' : '') + (lvlText ? ' [' + lvlText + ']' : '');
+          areaRow.style.display = 'block';
+        } else {
+          areaRow.style.display = 'none';
+        }
+
+        const tKey = getRoomTerrainKey(room);
+        const terrainRow = document.getElementById('card-room-terrain-row');
+        document.getElementById('card-room-terrain').innerHTML =
+          '<span class="legend-swatch" style="width:10px;height:10px;background:' + getTerrainColor(tKey) + ';"></span>' +
+          '<span>' + escapeHtml(getTerrainName(tKey, room.terrain) + ' (sector ' + getRoomSector(room) + ')') + '</span>';
+        terrainRow.style.display = 'block';
+
+        const descElem = document.getElementById('card-room-desc');
+        descElem.style.display = 'block';
+        descElem.textContent = room.description || room.desc || 'No description available.';
+        document.getElementById('room-route-actions').style.display = 'flex';
+
+        const exitsElem = document.getElementById('card-room-exits');
+        exitsElem.innerHTML = '';
+        if (!room.exits || room.exits.length === 0) {
+          exitsElem.innerHTML = '<span style="font-size:0.74rem;color:var(--text-muted);font-style:italic;">No exits</span>';
+        } else {
+          room.exits.forEach(ex => {
+            const tag = document.createElement('div');
+            tag.className = 'exit-tag' + (ex.one_way ? ' one-way' : '');
+            tag.textContent = ex.direction.toUpperCase() + ' -> ' + ex.dst + (ex.one_way ? ' (1-way)' : '');
+            tag.addEventListener('click', () => {
+              if (roomMap.has(ex.dst)) { centerOnRoom(ex.dst); selectRoom(ex.dst); }
+            });
+            exitsElem.appendChild(tag);
+          });
+        }
+
+        const incElem = document.getElementById('card-room-incoming');
+        const incSec = document.getElementById('incoming-exits-section');
+        incElem.innerHTML = '';
+        const inc = incomingOneWays.get(vnum) || [];
+        if (inc.length === 0) {
+          incSec.style.display = 'none';
+        } else {
+          inc.forEach(it => {
+            const tag = document.createElement('div');
+            tag.className = 'exit-tag incoming-tag one-way';
+            tag.textContent = it.direction.toUpperCase() + ' from [' + it.srcVnum + '] ' + it.srcName;
+            tag.addEventListener('click', () => { centerOnRoom(it.srcVnum); selectRoom(it.srcVnum); });
+            incElem.appendChild(tag);
+          });
+          incSec.style.display = 'block';
+        }
+
+        const mobsSec = document.getElementById('room-mobs-section');
+        const mobsElem = document.getElementById('card-room-mobs');
+        mobsElem.innerHTML = '';
+        if (!room.mobs || room.mobs.length === 0) {
+          mobsSec.style.display = 'none';
+        } else {
+          room.mobs.forEach(m => {
+            const md = mobilesMap.get(m.vnum) || (mapData.mobiles ? mapData.mobiles[String(m.vnum)] : null);
+            const card = document.createElement('div');
+            card.className = 'mob-item-card';
+            card.innerHTML =
+              '<div class="mob-item-left"><div class="mob-item-title">' + escapeHtml(((m.count && m.count > 1) ? m.count + 'x ' : '') + (md ? (md.short_desc || md.name) : 'Mob #' + m.vnum)) +
+              '</div><div class="mob-item-sub">' + (md ? 'Lvl ' + md.level : 'Lvl ?') + ' | VNUM ' + m.vnum + '</div></div>' +
+              getAlignmentBadge(md ? md.alignment : 0);
+            card.addEventListener('click', () => showMobDetails(m.vnum));
+            mobsElem.appendChild(card);
+          });
+          mobsSec.style.display = 'block';
+        }
+
+        if (!options || options.updateHash !== false) updateUrlHash(vnum);
+        if (isMobileViewport() && (!options || options.autoExpand !== false)) setSidebarCollapsed(false);
+        requestRender(true);
+      }
+
+      function showMobDetails(mobVnum) {
+        const md = mobilesMap.get(mobVnum) || (mapData.mobiles ? mapData.mobiles[String(mobVnum)] : null);
+        if (!md) return;
+        document.getElementById('room-detail-card').style.display = 'none';
+        document.getElementById('card-edge-inspector').style.display = 'none';
+        document.getElementById('card-mob-inspector').style.display = 'block';
+        document.getElementById('mob-insp-name').textContent = '[' + md.vnum + '] ' + (md.short_desc || md.name);
+        document.getElementById('mob-insp-meta').textContent = 'Keyword: ' + (md.name || '-') + ' | Race: ' + (md.race || 'unknown') + ' | Sex: ' + (md.sex || 'unknown');
+        const descEl = document.getElementById('mob-insp-desc');
+        if (md.long_desc && md.long_desc.trim()) { descEl.textContent = md.long_desc; descEl.style.display = 'block'; }
+        else descEl.style.display = 'none';
+        document.getElementById('mob-insp-core').innerHTML =
+          '<div><span style="color:var(--text-muted)">Level:</span> <strong>' + md.level + '</strong></div>' +
+          '<div><span style="color:var(--text-muted)">Wealth:</span> <strong>' + (md.wealth || 0) + '</strong></div>' +
+          '<div style="grid-column:span 2;">Alignment: ' + getAlignmentBadge(md.alignment) + '</div>';
+        document.getElementById('mob-insp-combat').innerHTML =
+          '<div><span style="color:var(--text-muted)">Hit:</span> <strong>' + escapeHtml(md.hit || '-') + '</strong></div>' +
+          '<div><span style="color:var(--text-muted)">Dmg:</span> <strong>' + escapeHtml(md.damage || '-') + '</strong></div>' +
+          '<div><span style="color:var(--text-muted)">AC P/B:</span> <strong>' + (md.ac_pierce ?? 0) + '/' + (md.ac_bash ?? 0) + '</strong></div>' +
+          '<div><span style="color:var(--text-muted)">AC S/E:</span> <strong>' + (md.ac_slash ?? 0) + '/' + (md.ac_exotic ?? 0) + '</strong></div>';
+        const act = Array.isArray(md.act_flags) ? md.act_flags.join(', ') : String(md.act_flags || '');
+        const aff = Array.isArray(md.affected_by) ? md.affected_by.join(', ') : String(md.affected_by || '');
+        document.getElementById('mob-insp-traits').textContent = [act && ('Act: ' + act), aff && ('Aff: ' + aff)].filter(Boolean).join(' | ') || 'None';
+        const spSec = document.getElementById('mob-insp-special-section');
+        if (md.special) { document.getElementById('mob-insp-special').textContent = md.special; spSec.style.display = 'block'; }
+        else spSec.style.display = 'none';
+        const shSec = document.getElementById('mob-insp-shop-section');
+        if (md.shop) {
+          document.getElementById('mob-insp-shop').textContent = 'Buy ' + md.shop.profit_buy + '% | Sell ' + md.shop.profit_sell + '% | ' + md.shop.open_hour + ':00-' + md.shop.close_hour + ':00';
+          shSec.style.display = 'block';
+        } else shSec.style.display = 'none';
+        const eqEl = document.getElementById('mob-insp-equip');
+        eqEl.innerHTML = '';
+        (md.equipment || []).forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'exit-tag';
+          row.style.cursor = 'default';
+          row.style.justifyContent = 'space-between';
+          const loc = typeof item.wear_loc === 'number' && item.wear_loc >= 0 ? (WEAR_NAMES[item.wear_loc] || 'Slot ' + item.wear_loc) : String(item.wear_loc || 'Inventory');
+          row.innerHTML = '<span>' + escapeHtml(item.short_desc) + '</span><span class="badge">' + escapeHtml(loc) + '</span>';
+          eqEl.appendChild(row);
+        });
+        if (!(md.equipment || []).length) eqEl.innerHTML = '<span style="font-size:0.74rem;color:var(--text-muted);font-style:italic;">None</span>';
+        if (isMobileViewport()) setSidebarCollapsed(false);
+      }
+      document.getElementById('btn-close-mob-insp').addEventListener('click', () => {
+        document.getElementById('card-mob-inspector').style.display = 'none';
+        document.getElementById('room-detail-card').style.display = 'block';
+      });
+
+      function deselectAll() {
+        selectedVnum = null;
+        selectedEdgeId = null;
+        clearSelectionState();
+        document.getElementById('card-mob-inspector').style.display = 'none';
+        document.getElementById('card-edge-inspector').style.display = 'none';
+        document.getElementById('room-detail-card').style.display = 'block';
+        document.getElementById('room-route-actions').style.display = 'none';
+        document.getElementById('card-room-name').textContent = 'Select a Room';
+        document.getElementById('card-room-meta').textContent = 'Click any room box or exit line in 3D to inspect details.';
+        document.getElementById('card-room-area-row').style.display = 'none';
+        document.getElementById('card-room-terrain-row').style.display = 'none';
+        document.getElementById('card-room-desc').style.display = 'none';
+        document.getElementById('card-room-exits').innerHTML = '';
+        document.getElementById('incoming-exits-section').style.display = 'none';
+        document.getElementById('room-mobs-section').style.display = 'none';
+        updateUrlHash(null);
+        requestRender(true);
+      }
+
+      // Sidebar & filters wiring
+      function setSidebarCollapsed(collapsed) {
+        sidebar.classList.toggle('collapsed', collapsed);
+        app.classList.toggle('collapsed', collapsed);
+        document.getElementById('btn-expand-sidebar').style.display = collapsed ? 'flex' : 'none';
+        document.getElementById('btn-collapse-sidebar').setAttribute('aria-expanded', String(!collapsed));
+        document.getElementById('btn-toggle-sidebar').classList.toggle('btn-active', !collapsed);
+        requestRender();
+      }
+      document.getElementById('btn-collapse-sidebar').addEventListener('click', () => setSidebarCollapsed(true));
+      document.getElementById('btn-expand-sidebar').addEventListener('click', () => setSidebarCollapsed(false));
+      document.getElementById('btn-toggle-sidebar').addEventListener('click', () => setSidebarCollapsed(!sidebar.classList.contains('collapsed')));
+
+      document.getElementById('btn-toggle-filters').addEventListener('click', (ev) => {
+        const open = !app.classList.contains('filters-open');
+        app.classList.toggle('filters-open', open);
+        ev.currentTarget.classList.toggle('btn-active', open);
+        ev.currentTarget.setAttribute('aria-expanded', String(open));
+      });
+
+      function syncFilterUI() {
+        document.getElementById('btn-floor-all').classList.toggle('active', activeFloors.size === zValues.length);
+        document.getElementById('btn-zone-all').classList.toggle('active', activeZones.size === distinctAreas.length);
+        document.querySelectorAll('.filter-pill[data-z]').forEach(p => {
+          if (p.dataset.z !== 'all') p.classList.toggle('active', activeFloors.has(parseInt(p.dataset.z, 10)));
+        });
+        document.querySelectorAll('#legend-list .legend-item').forEach(it => {
+          const on = activeFloors.has(parseInt(it.dataset.z, 10));
+          it.classList.toggle('active', on); it.classList.toggle('dimmed', !on);
+        });
+        document.querySelectorAll('.filter-pill[data-area]').forEach(p => {
+          if (p.dataset.area !== 'all') p.classList.toggle('active', activeZones.has(p.dataset.area));
+        });
+        document.querySelectorAll('#zone-legend-list .legend-item').forEach(it => {
+          const on = activeZones.has(it.dataset.area);
+          it.classList.toggle('active', on); it.classList.toggle('dimmed', !on);
+        });
+        document.querySelectorAll('#terrain-legend-list .legend-item').forEach(it => {
+          const on = activeTerrains.has(it.dataset.terrain);
+          it.classList.toggle('active', on); it.classList.toggle('dimmed', !on);
+        });
+        document.querySelectorAll('#level-legend-list .legend-item').forEach(it => {
+          const on = activeLevelTiers.has(it.dataset.levelTier);
+          it.classList.toggle('active', on); it.classList.toggle('dimmed', !on);
+        });
+        requestRender(true);
+      }
+
+      // Populate floor, zone, terrain, and level pills/legends
+      const floorPillList = document.getElementById('floor-pill-list');
+      const legendList = document.getElementById('legend-list');
+      zValues.forEach(z => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'filter-pill active';
+        pill.dataset.z = String(z);
+        pill.innerHTML = '<span class="swatch" style="background:' + getRoomColor(z) + ';"></span>Z=' + z;
+        pill.addEventListener('click', () => {
+          if (activeFloors.has(z)) activeFloors.delete(z); else activeFloors.add(z);
+          syncFilterUI();
+        });
+        floorPillList.appendChild(pill);
+
+        const leg = document.createElement('div');
+        leg.className = 'legend-item active';
+        leg.dataset.z = String(z);
+        leg.innerHTML = '<span class="legend-swatch" style="background:' + getRoomColor(z) + ';"></span><span>Floor Z = ' + z + '</span>';
+        leg.addEventListener('click', () => {
+          if (activeFloors.has(z)) activeFloors.delete(z); else activeFloors.add(z);
+          syncFilterUI();
+        });
+        legendList.appendChild(leg);
+      });
+      document.getElementById('btn-floor-all').addEventListener('click', () => {
+        if (activeFloors.size === zValues.length) activeFloors.clear(); else zValues.forEach(z => activeFloors.add(z));
+        syncFilterUI();
+      });
+
+      if (isMultiArea) {
+        document.getElementById('zone-selector').style.display = 'inline-flex';
+        document.getElementById('card-zone-legend').style.display = 'block';
+        document.getElementById('btn-color-mode').style.display = 'inline-flex';
+        const zpList = document.getElementById('zone-pill-list');
+        const zlList = document.getElementById('zone-legend-list');
+        const zCounts = new Map();
+        rooms.forEach(r => { if (r.area_name) zCounts.set(r.area_name, (zCounts.get(r.area_name) || 0) + 1); });
+        distinctAreas.forEach(a => {
+          const col = getZoneColor(a);
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'filter-pill active';
+          pill.dataset.area = a;
+          pill.innerHTML = '<span class="swatch" style="background:' + col + ';"></span>' + escapeHtml(a);
+          pill.addEventListener('click', () => { if (activeZones.has(a)) activeZones.delete(a); else activeZones.add(a); syncFilterUI(); });
+          zpList.appendChild(pill);
+
+          const leg = document.createElement('div');
+          leg.className = 'legend-item active';
+          leg.dataset.area = a;
+          leg.innerHTML = '<span class="legend-swatch" style="background:' + col + ';"></span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(a) + '</span><span style="font-size:0.7rem;color:var(--text-muted);">' + (zCounts.get(a) || 0) + '</span>';
+          leg.addEventListener('click', () => { if (activeZones.has(a)) activeZones.delete(a); else activeZones.add(a); syncFilterUI(); });
+          leg.addEventListener('mouseenter', () => { highlightedZone = a; requestRender(true); });
+          leg.addEventListener('mouseleave', () => { highlightedZone = null; requestRender(true); });
+          zlList.appendChild(leg);
+        });
+        const toggleZones = () => {
+          if (activeZones.size === distinctAreas.length) activeZones.clear(); else distinctAreas.forEach(a => activeZones.add(a));
+          syncFilterUI();
+        };
+        document.getElementById('btn-zone-all').addEventListener('click', toggleZones);
+        document.getElementById('btn-zone-legend-all').addEventListener('click', toggleZones);
+      }
+
+      const tlList = document.getElementById('terrain-legend-list');
+      distinctTerrains.forEach(k => {
+        const leg = document.createElement('div');
+        leg.className = 'legend-item active';
+        leg.dataset.terrain = k;
+        leg.innerHTML = '<span class="legend-swatch" style="background:' + getTerrainColor(k) + ';"></span><span style="flex:1;">' + escapeHtml(getTerrainName(k)) + '</span><span style="font-size:0.7rem;color:var(--text-muted);">' + (terrainCounts.get(k) || 0) + '</span>';
+        leg.addEventListener('click', () => { if (activeTerrains.has(k)) activeTerrains.delete(k); else activeTerrains.add(k); syncFilterUI(); });
+        leg.addEventListener('mouseenter', () => { highlightedTerrain = k; requestRender(true); });
+        leg.addEventListener('mouseleave', () => { highlightedTerrain = null; requestRender(true); });
+        tlList.appendChild(leg);
+      });
+      document.getElementById('btn-terrain-legend-all').addEventListener('click', () => {
+        if (activeTerrains.size === distinctTerrains.length) activeTerrains.clear(); else distinctTerrains.forEach(t => activeTerrains.add(t));
+        syncFilterUI();
+      });
+
+      if (hasAreaLevels) {
+        document.getElementById('btn-color-level').style.display = 'inline-flex';
+        const llList = document.getElementById('level-legend-list');
+        distinctLevelTiers.forEach(t => {
+          const def = LEVEL_TIERS[t];
+          const leg = document.createElement('div');
+          leg.className = 'legend-item active';
+          leg.dataset.levelTier = t;
+          leg.innerHTML = '<span class="legend-swatch" style="background:' + def.color + ';"></span><span style="flex:1;">' + escapeHtml(def.name) + '</span><span style="font-size:0.7rem;color:var(--text-muted);">' + (levelCounts.get(t) || 0) + '</span>';
+          leg.addEventListener('click', () => { if (activeLevelTiers.has(t)) activeLevelTiers.delete(t); else activeLevelTiers.add(t); syncFilterUI(); });
+          leg.addEventListener('mouseenter', () => { highlightedLevelTier = t; requestRender(true); });
+          leg.addEventListener('mouseleave', () => { highlightedLevelTier = null; requestRender(true); });
+          llList.appendChild(leg);
+        });
+        document.getElementById('btn-level-legend-all').addEventListener('click', () => {
+          if (activeLevelTiers.size === distinctLevelTiers.length) activeLevelTiers.clear(); else distinctLevelTiers.forEach(t => activeLevelTiers.add(t));
+          syncFilterUI();
+        });
+        const lvlIn = document.getElementById('level-filter-input');
+        lvlIn.addEventListener('input', () => {
+          const v = parseInt(lvlIn.value.trim(), 10);
+          playerLevelFilter = Number.isFinite(v) ? v : null;
+          syncFilterUI();
+        });
+        document.getElementById('btn-level-filter-clear').addEventListener('click', () => {
+          lvlIn.value = ''; playerLevelFilter = null; syncFilterUI();
+        });
+      }
+
+      function setColorMode(mode) {
+        if (mode === 'zone' && !isMultiArea) mode = 'floor';
+        if (mode === 'level' && !hasAreaLevels) mode = 'floor';
+        colorMode = mode;
+        [['btn-color-floor', 'floor'], ['btn-color-mode', 'zone'], ['btn-color-terrain', 'terrain'], ['btn-color-level', 'level']].forEach(([id, m]) => {
+          const b = document.getElementById(id);
+          b.classList.toggle('active', mode === m);
+          b.setAttribute('aria-pressed', String(mode === m));
+        });
+        document.getElementById('card-terrain-legend').style.display = mode === 'terrain' ? 'block' : 'none';
+        document.getElementById('card-level-legend').style.display = mode === 'level' ? 'block' : 'none';
+        if (mode !== 'terrain') { distinctTerrains.forEach(t => activeTerrains.add(t)); highlightedTerrain = null; }
+        if (mode !== 'level') { distinctLevelTiers.forEach(t => activeLevelTiers.add(t)); playerLevelFilter = null; highlightedLevelTier = null; }
+        syncFilterUI();
+      }
+      document.getElementById('btn-color-floor').addEventListener('click', () => setColorMode('floor'));
+      document.getElementById('btn-color-mode').addEventListener('click', () => setColorMode('zone'));
+      document.getElementById('btn-color-terrain').addEventListener('click', () => setColorMode('terrain'));
+      document.getElementById('btn-color-level').addEventListener('click', () => setColorMode('level'));
+
+      // 3D HUD Controls
+      document.getElementById('btn-cam-iso').addEventListener('click', () => setCameraPreset('iso'));
+      document.getElementById('btn-cam-top').addEventListener('click', () => setCameraPreset('top'));
+      document.getElementById('btn-cam-side').addEventListener('click', () => setCameraPreset('side'));
+      document.getElementById('btn-cam-reset').addEventListener('click', resetView);
+      document.getElementById('btn-float-reset').addEventListener('click', resetView);
+
+      document.getElementById('btn-proj-toggle').addEventListener('click', (ev) => {
+        projMode = projMode === 'perspective' ? 'orthographic' : 'perspective';
+        ev.currentTarget.textContent = projMode === 'perspective' ? 'Persp' : 'Ortho';
+        ev.currentTarget.classList.toggle('btn-active', projMode === 'orthographic');
+        requestRender();
+      });
+
+      const zSlider = document.getElementById('z-scale-slider');
+      const zValEl = document.getElementById('z-scale-val');
+      zSlider.addEventListener('input', () => {
+        zScale = parseFloat(zSlider.value) || 1.8;
+        zValEl.textContent = zScale.toFixed(1) + 'x';
+        recomputeWorldY();
+        requestRender(true);
+      });
+
+      document.getElementById('btn-hide-dimmed').addEventListener('click', (ev) => {
+        hideDimmed = !hideDimmed;
+        ev.currentTarget.classList.toggle('btn-active', hideDimmed);
+        requestRender(true);
+      });
+
+      document.getElementById('btn-toggle-labels').addEventListener('click', (ev) => {
+        showLabels = !showLabels;
+        ev.currentTarget.classList.toggle('btn-active', showLabels);
+        ev.currentTarget.textContent = showLabels ? 'Labels' : 'Labels Off';
+        requestRender();
+      });
+
+      document.getElementById('btn-toggle-mobs').addEventListener('click', (ev) => {
+        showMobs = !showMobs;
+        ev.currentTarget.classList.toggle('btn-active', showMobs);
+        requestRender();
+      });
+
+      function zoomBy(factor) {
+        const [minD, maxD] = getMinMaxDist();
+        distance = Math.min(maxD, Math.max(minD, distance * factor));
+        requestRender();
+      }
+      document.getElementById('btn-zoom-in').addEventListener('click', () => zoomBy(0.78));
+      document.getElementById('btn-zoom-out').addEventListener('click', () => zoomBy(1.28));
+
+      // Pointer & Touch Orbit/Pan/Zoom + Pick
+      let dragMode = null; // 'orbit' | 'pan'
+      let dragMoved = false;
+      let lastX = 0, lastY = 0;
+      let activePinchDist = 0, activeMidX = 0, activeMidY = 0;
+
+      function panByPixels(dx, dy) {
+        const h = Math.max(1, viewport.getBoundingClientRect().height || 600);
+        const worldPerPx = (2 * distance * Math.tan(0.39)) / h;
+        const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+        const ux = -Math.sin(yaw) * Math.sin(pitch);
+        const uy = Math.cos(pitch);
+        const uz = -Math.cos(yaw) * Math.sin(pitch);
+        target[0] += (-dx * rx + dy * ux) * worldPerPx;
+        target[1] += (dy * uy) * worldPerPx;
+        target[2] += (-dx * rz + dy * uz) * worldPerPx;
+        requestRender();
+      }
+
+      glCanvas.addEventListener('contextmenu', e => e.preventDefault());
+      glCanvas.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') { isTouchInteraction = true; hideTooltip(); return; }
+        isTouchInteraction = false;
+        dragMoved = false;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        dragMode = (e.button === 2 || e.button === 1 || e.shiftKey) ? 'pan' : 'orbit';
+        viewport.classList.add('dragging');
+        if (glCanvas.setPointerCapture) glCanvas.setPointerCapture(e.pointerId);
+      });
+
+      glCanvas.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch') return;
+        isTouchInteraction = false;
+        if (dragMode) {
+          const dx = e.clientX - lastX, dy = e.clientY - lastY;
+          if (Math.abs(dx) > 2 || Math.abs(dy) > 2) dragMoved = true;
+          lastX = e.clientX; lastY = e.clientY;
+          if (dragMode === 'orbit') {
+            yaw -= dx * 0.007;
+            pitch = Math.max(-1.45, Math.min(1.52, pitch + dy * 0.007));
+            requestRender();
+          } else {
+            panByPixels(dx, dy);
+          }
+          hideTooltip();
+          return;
+        }
+        const hit = pickScene(e.clientX, e.clientY);
+        const prevHR = hoveredRoomVnum, prevHE = hoveredEdgeId;
+        hoveredRoomVnum = hit && hit.type === 'room' ? hit.room.vnum : null;
+        hoveredEdgeId = hit && hit.type === 'edge' ? hit.edge.id : null;
+        viewport.classList.toggle('pointer-hit', Boolean(hit));
+        if (hit && hit.type === 'room') showRoomTooltip(hit.room, e);
+        else if (hit && hit.type === 'edge') showEdgeTooltip(hit.edge, e);
+        else hideTooltip();
+        if (prevHR !== hoveredRoomVnum || prevHE !== hoveredEdgeId) requestRender(true);
+      });
+
+      glCanvas.addEventListener('pointerup', (e) => {
+        if (e.pointerType === 'touch') return;
+        const wasDrag = dragMoved;
+        dragMode = null;
+        viewport.classList.remove('dragging');
+        if (!wasDrag && e.button === 0) {
+          const hit = pickScene(e.clientX, e.clientY);
+          if (hit && hit.type === 'room') selectRoom(hit.room.vnum);
+          else if (hit && hit.type === 'edge') selectEdge(hit.edge);
+          else deselectAll();
+        }
+      });
+
+      glCanvas.addEventListener('pointerleave', () => {
+        if (!dragMode && (hoveredRoomVnum !== null || hoveredEdgeId !== null)) {
+          hoveredRoomVnum = null;
+          hoveredEdgeId = null;
+          hideTooltip();
+          requestRender(true);
+        }
+      });
+
+      glCanvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const modeScale = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? 400 : 1);
+        const clamped = Math.max(-180, Math.min(180, e.deltaY * modeScale));
+        zoomBy(Math.pow(1.0018, clamped));
+      }, { passive: false });
+
+      glCanvas.addEventListener('touchstart', (e) => {
+        isTouchInteraction = true;
+        hideTooltip();
+        if (e.touches.length === 1) {
+          dragMode = 'orbit'; dragMoved = false;
+          lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+        } else if (e.touches.length === 2) {
+          dragMode = 'pinch'; dragMoved = true;
+          const t0 = e.touches[0], t1 = e.touches[1];
+          activePinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+          activeMidX = (t0.clientX + t1.clientX) * 0.5;
+          activeMidY = (t0.clientY + t1.clientY) * 0.5;
+        }
+      }, { passive: false });
+
+      glCanvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (e.touches.length === 1 && dragMode === 'orbit') {
+          const dx = e.touches[0].clientX - lastX, dy = e.touches[0].clientY - lastY;
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragMoved = true;
+          lastX = e.touches[0].clientX; lastY = e.touches[0].clientY;
+          yaw -= dx * 0.008;
+          pitch = Math.max(-1.45, Math.min(1.52, pitch + dy * 0.008));
+          requestRender();
+        } else if (e.touches.length === 2 && dragMode === 'pinch') {
+          const t0 = e.touches[0], t1 = e.touches[1];
+          const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+          const mx = (t0.clientX + t1.clientX) * 0.5, my = (t0.clientY + t1.clientY) * 0.5;
+          if (activePinchDist > 0 && dist > 0) zoomBy(activePinchDist / dist);
+          panByPixels(mx - activeMidX, my - activeMidY);
+          activePinchDist = dist; activeMidX = mx; activeMidY = my;
+        }
+      }, { passive: false });
+
+      glCanvas.addEventListener('touchend', (e) => {
+        if (e.touches.length === 0) {
+          if (!dragMoved && dragMode === 'orbit') {
+            const hit = pickScene(lastX, lastY);
+            if (hit && hit.type === 'room') selectRoom(hit.room.vnum);
+            else if (hit && hit.type === 'edge') selectEdge(hit.edge);
+            else deselectAll();
+          }
+          dragMode = null;
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        const k = e.key.toLowerCase();
+        const panStep = Math.max(0.6, distance * 0.06);
+        const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+        const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+        if (k === 'w' || k === 'arrowup') { target[0] += fx * panStep; target[2] += fz * panStep; requestRender(); }
+        else if (k === 's' || k === 'arrowdown') { target[0] -= fx * panStep; target[2] -= fz * panStep; requestRender(); }
+        else if (k === 'a' || k === 'arrowleft') { target[0] -= rx * panStep; target[2] -= rz * panStep; requestRender(); }
+        else if (k === 'd' || k === 'arrowright') { target[0] += rx * panStep; target[2] += rz * panStep; requestRender(); }
+        else if (k === 'q') { target[1] -= panStep * 0.6; requestRender(); }
+        else if (k === 'e') { target[1] += panStep * 0.6; requestRender(); }
+        else if (k === 'r') resetView();
+        else if (k === '1') setCameraPreset('iso');
+        else if (k === '2') setCameraPreset('top');
+        else if (k === '3') setCameraPreset('side');
+      });
+
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => requestRender()).observe(viewport);
+      }
+      window.addEventListener('resize', () => requestRender());
+
+      // Search & autocomplete
+      const searchInput = document.getElementById('search-input');
+      const searchClear = document.getElementById('search-clear');
+      const searchResults = document.getElementById('search-results');
+      let searchItems = [];
+      let searchIdx = -1;
+
+      function closeSearch() { searchResults.style.display = 'none'; searchIdx = -1; }
+      function activateSearch(item) {
+        if (!item) return;
+        if (item.type === 'room') { centerOnRoom(item.vnum); selectRoom(item.vnum); }
+        else { centerOnRoom(item.roomVnum); selectRoom(item.roomVnum); showMobDetails(item.mobVnum); }
+        closeSearch();
+      }
+      function updateSearchActive() {
+        searchResults.querySelectorAll('.search-result-item').forEach((row, i) => {
+          row.classList.toggle('active', i === searchIdx);
+          row.setAttribute('aria-selected', String(i === searchIdx));
+        });
+      }
+
+      searchInput.addEventListener('input', () => {
+        const raw = searchInput.value.trim();
+        const q = raw.toLowerCase();
+        searchClear.style.display = q ? 'block' : 'none';
+        if (!q) {
+          searchMatchedVnums = null;
+          searchItems = [];
+          searchResults.innerHTML = '';
+          closeSearch();
+          requestRender(true);
+          return;
+        }
+        const matched = new Set();
+        const all = [];
+        rooms.forEach(r => {
+          const vs = String(r.vnum);
+          const rn = (r.name || '').toLowerCase();
+          const ra = (r.area_name || '').toLowerCase();
+          if (vs.includes(q) || rn.includes(q) || ra.includes(q)) {
+            matched.add(r.vnum);
+            all.push({ type: 'room', vnum: r.vnum, score: vs === q ? 0 : ((vs.startsWith(q) || rn.startsWith(q)) ? 1 : 2), room: r });
+          }
+          (r.mobs || []).forEach(m => {
+            const md = mobilesMap.get(m.vnum) || (mapData.mobiles ? mapData.mobiles[String(m.vnum)] : null);
+            const ms = String(m.vnum);
+            const sh = md && md.short_desc ? md.short_desc.toLowerCase() : '';
+            const mn = md && md.name ? md.name.toLowerCase() : '';
+            if (ms.includes(q) || sh.includes(q) || mn.includes(q)) {
+              matched.add(r.vnum);
+              all.push({ type: 'mob', roomVnum: r.vnum, mobVnum: m.vnum, score: ms === q ? 0 : ((ms.startsWith(q) || sh.startsWith(q)) ? 1 : 2), room: r, mob: md });
+            }
+          });
+        });
+        all.sort((a, b) => a.score - b.score || (a.type === b.type ? 0 : (a.type === 'room' ? -1 : 1)));
+        searchMatchedVnums = matched;
+        searchItems = all.slice(0, 25);
+        searchResults.innerHTML = '';
+        const hdr = document.createElement('div');
+        hdr.className = 'search-results-header';
+        hdr.textContent = all.length + ' match' + (all.length === 1 ? '' : 'es');
+        searchResults.appendChild(hdr);
+        searchItems.forEach((item, i) => {
+          const row = document.createElement('div');
+          row.className = 'search-result-item';
+          row.setAttribute('role', 'option');
+          if (item.type === 'room') {
+            row.innerHTML = '<div class="search-result-main"><div class="search-result-title">' + escapeHtml(item.room.name) + '</div><div class="search-result-sub">' + escapeHtml((item.room.area_name ? item.room.area_name + ' | ' : '') + 'Z=' + item.room.coords.z) + '</div></div><div class="search-result-badges"><span class="search-type-badge room">Room</span><span class="badge">' + item.vnum + '</span></div>';
+          } else {
+            const lbl = item.mob ? (item.mob.short_desc || item.mob.name) : 'Mob #' + item.mobVnum;
+            row.innerHTML = '<div class="search-result-main"><div class="search-result-title">' + escapeHtml(lbl) + '</div><div class="search-result-sub">Spawns in [' + item.roomVnum + '] ' + escapeHtml(item.room.name) + '</div></div><div class="search-result-badges"><span class="search-type-badge mob">Mob</span><span class="badge">' + item.mobVnum + '</span></div>';
+          }
+          row.addEventListener('click', (ev) => { ev.stopPropagation(); activateSearch(item); });
+          row.addEventListener('mouseenter', () => { searchIdx = i; updateSearchActive(); });
+          searchResults.appendChild(row);
+        });
+        searchResults.style.display = 'block';
+        if (searchItems.length > 0 && (q.length > 2 || !isNaN(q))) {
+          centerOnRoom(searchItems[0].type === 'room' ? searchItems[0].vnum : searchItems[0].roomVnum);
+        }
+        requestRender(true);
+      });
+
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' && searchItems.length) { e.preventDefault(); searchIdx = Math.min(searchIdx + 1, searchItems.length - 1); updateSearchActive(); }
+        else if (e.key === 'ArrowUp' && searchItems.length) { e.preventDefault(); searchIdx = Math.max(searchIdx - 1, 0); updateSearchActive(); }
+        else if (e.key === 'Enter' && searchItems.length) { e.preventDefault(); activateSearch(searchItems[searchIdx >= 0 ? searchIdx : 0]); }
+        else if (e.key === 'Escape') { closeSearch(); }
+      });
+      searchClear.addEventListener('click', () => { searchInput.value = ''; searchInput.dispatchEvent(new Event('input')); });
+      document.addEventListener('click', (e) => { if (!e.target || !e.target.closest || !e.target.closest('.search-section')) closeSearch(); });
+
+      // Pathfinder (BFS) & Speedwalk
+      const pathfindCard = document.getElementById('pathfind-card');
+      const btnPathfind = document.getElementById('btn-pathfind');
+      const speedwalkBar = document.getElementById('path-speedwalk-bar');
+      const speedwalkText = document.getElementById('path-speedwalk-text');
+      const btnCopySw = document.getElementById('btn-copy-speedwalk');
+
+      function buildSpeedwalk(dirs) {
+        const abbr = { north:'n', east:'e', south:'s', west:'w', up:'u', down:'d', northeast:'ne', northwest:'nw', southeast:'se', southwest:'sw', n:'n', e:'e', s:'s', w:'w', u:'u', d:'d', ne:'ne', nw:'nw', se:'se', sw:'sw' };
+        const toks = dirs.map(d => abbr[String(d || '').toLowerCase()] || String(d || '').toLowerCase()).filter(Boolean);
+        if (!toks.length) return '';
+        let out = '', cur = toks[0], count = 1;
+        for (let i = 1; i < toks.length; i++) {
+          if (toks[i] === cur) count++;
+          else { out += (count > 1 ? count : '') + cur; cur = toks[i]; count = 1; }
+        }
+        return out + (count > 1 ? count : '') + cur;
+      }
+
+      function clearPathHighlight() {
+        pathNodeSet.clear();
+        pathEdgeIdSet.clear();
+        document.getElementById('path-steps').innerHTML = '';
+        speedwalkBar.style.display = 'none';
+        speedwalkText.textContent = '';
+        requestRender(true);
+      }
+
+      function openPathfinder() {
+        pathfindCard.style.display = 'block';
+        btnPathfind.classList.add('btn-active');
+        if (sidebar.classList.contains('collapsed')) setSidebarCollapsed(false);
+      }
+
+      function calculateShortestPath() {
+        clearPathHighlight();
+        const start = parseInt(document.getElementById('pf-start').value, 10);
+        const dst = parseInt(document.getElementById('pf-dst').value, 10);
+        const stepsEl = document.getElementById('path-steps');
+        if (!roomMap.has(start) || !roomMap.has(dst)) {
+          stepsEl.innerHTML = '<div style="color:#ef4444;font-size:0.78rem;">Enter valid start and destination VNUMs.</div>';
+          return;
+        }
+        const queue = [[start]];
+        const visited = new Set([start]);
+        let found = null;
+        while (queue.length > 0) {
+          const p = queue.shift();
+          const node = p[p.length - 1];
+          if (node === dst) { found = p; break; }
+          const r = roomMap.get(node);
+          for (const ex of (r.exits || [])) {
+            if (roomMap.has(ex.dst) && !visited.has(ex.dst)) {
+              visited.add(ex.dst);
+              queue.push([...p, ex.dst]);
+            }
+          }
+        }
+        if (!found) {
+          stepsEl.innerHTML = '<div style="color:#ef4444;font-size:0.78rem;">No navigable path found.</div>';
+          return;
+        }
+        const dirs = [];
+        found.forEach((v, idx) => {
+          pathNodeSet.add(v);
+          if (idx < found.length - 1) {
+            const nxt = found[idx + 1];
+            const ex = (roomMap.get(v).exits || []).find(e => e.dst === nxt);
+            const rawDir = ex ? ex.direction : 'move';
+            dirs.push(rawDir);
+            const edge = edgeKeyMap.get(v + '->' + nxt) || edgeKeyMap.get(nxt + '->' + v);
+            if (edge) pathEdgeIdSet.add(edge.id);
+            const div = document.createElement('div');
+            div.className = 'path-step';
+            div.innerHTML = '<strong>Step ' + (idx + 1) + ':</strong> ' + escapeHtml(rawDir.toUpperCase()) + ' &rarr; [' + nxt + '] ' + escapeHtml((roomMap.get(nxt) || {}).name || '');
+            div.addEventListener('click', () => { centerOnRoom(nxt); selectRoom(nxt); });
+            stepsEl.appendChild(div);
+          }
+        });
+        if (found.length > 1) {
+          speedwalkText.textContent = buildSpeedwalk(dirs);
+          speedwalkBar.style.display = 'flex';
+        }
+        requestRender(true);
+      }
+
+      btnPathfind.addEventListener('click', () => {
+        if (pathfindCard.style.display !== 'none') {
+          pathfindCard.style.display = 'none';
+          btnPathfind.classList.remove('btn-active');
+        } else openPathfinder();
+      });
+      document.getElementById('btn-calc-path').addEventListener('click', calculateShortestPath);
+      document.getElementById('btn-clear-path').addEventListener('click', clearPathHighlight);
+      document.getElementById('btn-route-from-here').addEventListener('click', () => {
+        if (selectedVnum === null) return;
+        document.getElementById('pf-start').value = selectedVnum;
+        openPathfinder();
+        if (roomMap.has(parseInt(document.getElementById('pf-dst').value, 10))) calculateShortestPath();
+      });
+      document.getElementById('btn-route-to-here').addEventListener('click', () => {
+        if (selectedVnum === null) return;
+        document.getElementById('pf-dst').value = selectedVnum;
+        openPathfinder();
+        if (roomMap.has(parseInt(document.getElementById('pf-start').value, 10))) calculateShortestPath();
+      });
+      btnCopySw.addEventListener('click', () => {
+        const text = speedwalkText.textContent || '';
+        if (!text) return;
+        const done = () => { btnCopySw.textContent = 'Copied!'; setTimeout(() => { btnCopySw.textContent = 'Copy'; }, 1400); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done).catch(done);
+        else done();
+      });
+
+      window.addEventListener('hashchange', () => {
+        const hv = parseHashVnum();
+        if (hv !== null && roomMap.has(hv)) { centerOnRoom(hv); selectRoom(hv, { updateHash: false }); }
+        else if (!window.location.hash) deselectAll();
+      });
+
+      // Boot
+      if (isMultiArea) setColorMode('zone');
+      resetView();
+      const initV = parseHashVnum();
+      if (initV !== null && roomMap.has(initV)) {
+        setSidebarCollapsed(false);
+        centerOnRoom(initV);
+        selectRoom(initV, { updateHash: false });
+      } else if (isMobileViewport()) {
+        setSidebarCollapsed(true);
+      } else if (rooms.length > 0) {
+        selectRoom(rooms[0].vnum, { updateHash: false, autoExpand: false });
+      }
+      requestRender(true);
+    })();
+  </script>
+</body>
+</html>

@@ -142,6 +142,32 @@ class TestCliPipelineEndToEnd:
         assert exc.value.code == 0
         assert (tmp_path / "rom24_timeout.json").exists()
 
+    def test_cli_webgl_format_outputs(self, tmp_path: Path) -> None:
+        """Verify CLI webgl format emits <base>_3d.html, respects explicit .html, and combines with html/svg."""
+        fixture_path = DIALECTS_DIR / "rom24.are"
+
+        base_default = str(tmp_path / "rom24_webgl")
+        with pytest.raises(SystemExit) as exc:
+            main([fixture_path], outbase=base_default, fmt="webgl")
+        assert exc.value.code == 0
+        out_3d = tmp_path / "rom24_webgl_3d.html"
+        assert out_3d.exists()
+        assert '<canvas id="map-gl">' in out_3d.read_text(encoding="utf-8")
+
+        explicit_html = str(tmp_path / "custom_scene.html")
+        with pytest.raises(SystemExit) as exc:
+            main([fixture_path], outbase=explicit_html, fmt="webgl")
+        assert exc.value.code == 0
+        assert (tmp_path / "custom_scene.html").exists()
+
+        combo_base = str(tmp_path / "rom24_combo")
+        with pytest.raises(SystemExit) as exc:
+            main([fixture_path], outbase=combo_base, fmt="html,svg,webgl")
+        assert exc.value.code == 0
+        assert (tmp_path / "rom24_combo.html").exists()
+        assert (tmp_path / "rom24_combo.svg").exists()
+        assert (tmp_path / "rom24_combo_3d.html").exists()
+
 
 class TestSolvedLayoutCoordinates:
     """Verify production solver SolvedLayout geometry, non-overlapping constraints, and validity."""

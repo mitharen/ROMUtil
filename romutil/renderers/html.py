@@ -49,7 +49,7 @@ def generate_html_viewer(data: Dict[str, Any], title: Optional[str] = None) -> s
     max_y = bounds.get("max_y", 0)
 
     # Escape JSON safely for embedding in HTML script tag
-    safe_json = json.dumps(data, indent=2, ensure_ascii=False).replace("</", "<\\/")
+    safe_json = json.dumps(data, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
 
     content = HTML_TEMPLATE
     content = content.replace("__TITLE__", doc_title)

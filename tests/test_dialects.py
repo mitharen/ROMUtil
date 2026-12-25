@@ -1334,9 +1334,9 @@ S
         assert by_vnum[700]["terrain_type"] == "lava" and by_vnum[700]["terrain"] == "Lava"
 
         html = generate_html_viewer(payload)
-        assert '"terrain_type": "air"' in html
-        assert '"terrain_type": "underwater"' in html
-        assert '"terrain_type": "lava"' in html
+        assert '"terrain_type":"air"' in html
+        assert '"terrain_type":"underwater"' in html
+        assert '"terrain_type":"lava"' in html
 
 
 class TestAreaLevelRangeExtraction:

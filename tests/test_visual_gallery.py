@@ -91,6 +91,55 @@ def validate_html_viewer_content(content: str) -> dict:
     return data
 
 
+def validate_webgl_viewer_file(html_path: Path) -> dict:
+    """Validates structure and zero-dependency invariant of a WebGL2 3D viewer file."""
+    if not html_path.exists():
+        raise FileNotFoundError(f"WebGL viewer file not found: {html_path}")
+    return validate_webgl_viewer_content(html_path.read_text(encoding="utf-8"))
+
+
+def validate_webgl_viewer_content(content: str) -> dict:
+    """Validates structure and zero-dependency invariant of WebGL2 3D HTML viewer content."""
+    if "<!DOCTYPE html>" not in content and "<!doctype html>" not in content:
+        raise ValueError("Missing <!DOCTYPE html> declaration")
+    if "<html" not in content or "</html>" not in content:
+        raise ValueError("Malformed HTML: missing <html> tags")
+
+    for tag in re.findall(r"<script\b[^>]*>", content, re.IGNORECASE):
+        if "src=" in tag.lower():
+            raise ValueError(f"Forbidden external script tag: {tag}")
+
+    for tag in re.findall(r"<link\b[^>]*>", content, re.IGNORECASE):
+        if "stylesheet" in tag.lower():
+            raise ValueError(f"Forbidden external stylesheet tag: {tag}")
+
+    external_urls = re.findall(r"""(?:src|href)=['"]https?://[^'">]+['"]""", content, re.IGNORECASE)
+    if external_urls:
+        raise ValueError(f"Forbidden external resource URLs found: {external_urls}")
+
+    if not re.search(r"""<canvas\b[^>]*id=['"]map-gl['"]""", content):
+        raise ValueError("Missing WebGL2 canvas element (#map-gl) in 3D viewer")
+    if not re.search(r"""<canvas\b[^>]*id=['"]label-overlay['"]""", content):
+        raise ValueError("Missing label overlay canvas (#label-overlay) in 3D viewer")
+
+    match = re.search(
+        r"""<script\s+id=['"]romutil-data['"]\s+type=['"]application/json['"]>(.*?)</script>""",
+        content,
+        re.DOTALL,
+    )
+    if not match:
+        raise ValueError("Missing embedded romutil-data JSON script tag")
+
+    data = json.loads(match.group(1).strip())
+    if not isinstance(data, dict):
+        raise ValueError("Embedded JSON payload is not a dictionary")
+    for key in ("area", "bounds", "rooms"):
+        if key not in data:
+            raise ValueError(f"Missing required key '{key}' in embedded JSON payload")
+
+    return data
+
+
 # ---------------------------------------------------------------------------
 # Test Suites
 # ---------------------------------------------------------------------------
@@ -289,17 +338,22 @@ class TestGalleryAssetsGeneration:
 
         # Case 2: Asset files exist -> verify valid <a href= links, solve times, and 'N/A' is absent
         (tmp_path / "smurf.html").write_text("<!DOCTYPE html><html><body>viewer</body></html>", encoding="utf-8")
+        (tmp_path / "smurf_3d.html").write_text("<!DOCTYPE html><html><body>3d</body></html>", encoding="utf-8")
         (tmp_path / "smurf0.svg").write_text("<svg></svg>", encoding="utf-8")
         (tmp_path / "midgaard_region.html").write_text("<!DOCTYPE html><html><body>viewer</body></html>", encoding="utf-8")
+        (tmp_path / "midgaard_region_3d.html").write_text("<!DOCTYPE html><html><body>3d</body></html>", encoding="utf-8")
         (tmp_path / "midgaard_region0.svg").write_text("<svg></svg>", encoding="utf-8")
         generate_index_html(dummy_rendered, tmp_path)
         content_present = index_file.read_text(encoding="utf-8")
         assert "<th>Solve Time</th>" in content_present
+        assert "<th>3D Viewer</th>" in content_present
         assert "<td><code>1.23s</code></td>" in content_present
         assert "<td><code>45.67s</code></td>" in content_present
         assert '<a href="smurf.html">Interactive Viewer</a>' in content_present
+        assert '<a href="smurf_3d.html">3D Viewer</a>' in content_present
         assert '<a href="smurf0.svg">SVG Map</a>' in content_present
         assert '<a href="midgaard_region.html">Interactive Viewer</a>' in content_present
+        assert '<a href="midgaard_region_3d.html">3D Viewer</a>' in content_present
         assert '<a href="midgaard_region0.svg">SVG Map</a>' in content_present
         assert "N/A" not in content_present
 
@@ -367,8 +421,10 @@ class TestGalleryAssetsGeneration:
         assert isinstance(elapsed, float)
         assert elapsed >= 0.0
         assert (tmp_path / "smurf.html").exists()
+        assert (tmp_path / "smurf_3d.html").exists()
         assert (tmp_path / "smurf.svg").exists()
         validate_html_viewer_file(tmp_path / "smurf.html")
+        validate_webgl_viewer_file(tmp_path / "smurf_3d.html")
         validate_svg_file(tmp_path / "smurf.svg")
 
     def test_render_area_failure_raises(self, tmp_path):
@@ -400,7 +456,7 @@ class TestGalleryAssetsGeneration:
             cmd = mock_run.call_args[0][0]
             assert "--format" in cmd
             fmt_idx = cmd.index("--format")
-            assert cmd[fmt_idx + 1] == "html,svg"
+            assert cmd[fmt_idx + 1] == "html,svg,webgl"
             # Default solver_timeout is None, omitting --solver-timeout to allow CLI dynamic scaling
             assert "--solver-timeout" not in cmd
 
@@ -428,7 +484,7 @@ class TestGalleryAssetsGeneration:
             assert "--circle-dir" in cmd
             assert "--format" in cmd
             fmt_idx = cmd.index("--format")
-            assert cmd[fmt_idx + 1] == "html,svg"
+            assert cmd[fmt_idx + 1] == "html,svg,webgl"
             assert "--solver-timeout" in cmd
             timeout_idx = cmd.index("--solver-timeout")
             assert cmd[timeout_idx + 1] == "42"
@@ -461,7 +517,7 @@ class TestGalleryAssetsGeneration:
             assert "-outbase" in cmd
             assert "--format" in cmd
             fmt_idx = cmd.index("--format")
-            assert cmd[fmt_idx + 1] == "html,svg"
+            assert cmd[fmt_idx + 1] == "html,svg,webgl"
             assert "--solver-timeout" in cmd
             timeout_idx = cmd.index("--solver-timeout")
             assert cmd[timeout_idx + 1] == "90"
@@ -472,12 +528,15 @@ class TestGalleryAssetsGeneration:
         mobfact_path = REPO_ROOT / "tests" / "fixtures" / "areas" / "mobfact.are"
         render_area("test_composite", [grave_path, mobfact_path], is_dir=False, outdir=tmp_path, solver_timeout=15)
         assert (tmp_path / "test_composite.html").exists()
+        assert (tmp_path / "test_composite_3d.html").exists()
         assert (tmp_path / "test_composite.svg").exists()
         html_data = validate_html_viewer_file(tmp_path / "test_composite.html")
+        webgl_data = validate_webgl_viewer_file(tmp_path / "test_composite_3d.html")
         validate_svg_file(tmp_path / "test_composite.svg")
         room_vnums = {r["vnum"] for r in html_data["rooms"]}
         assert any(3600 <= v <= 3699 for v in room_vnums), "Graveyard rooms missing"
         assert any(9400 <= v <= 9499 for v in room_vnums), "Mob Factory rooms missing"
+        assert {r["vnum"] for r in webgl_data["rooms"]} == room_vnums
 
     def test_composite_viewer_multi_area_provenance_and_inspector(self, tmp_path):
         """Verify multi-area provenance serialization, zone controls, and inspector attribution."""
@@ -1058,8 +1117,10 @@ class TestGalleryAssetsGeneration:
         from scripts.build_pages import generate_index_html
 
         (tmp_path / "midgaard.html").write_text("<!DOCTYPE html><html><body>viewer</body></html>", encoding="utf-8")
+        (tmp_path / "midgaard_3d.html").write_text("<!DOCTYPE html><html><body>3d</body></html>", encoding="utf-8")
         (tmp_path / "midgaard.svg").write_text("<svg></svg>", encoding="utf-8")
         (tmp_path / "school.html").write_text("<!DOCTYPE html><html><body>viewer</body></html>", encoding="utf-8")
+        (tmp_path / "school_3d.html").write_text("<!DOCTYPE html><html><body>3d</body></html>", encoding="utf-8")
         (tmp_path / "school0.svg").write_text("<svg></svg>", encoding="utf-8")
 
         rendered = [
@@ -1070,6 +1131,8 @@ class TestGalleryAssetsGeneration:
 
         content = (tmp_path / "index.html").read_text(encoding="utf-8")
         assert "N/A" not in content
+        assert '<a href="midgaard_3d.html">3D Viewer</a>' in content
+        assert '<a href="school_3d.html">3D Viewer</a>' in content
 
         # Dark slate theme palette matching viewer.html
         for hex_color in ("#0f172a", "#1e293b", "#334155", "#f8fafc", "#94a3b8", "#38bdf8", "#475569"):
