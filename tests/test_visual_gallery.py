@@ -180,18 +180,21 @@ class TestGalleryAssetsGeneration:
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
         from scripts.build_pages import resolve_candidate_areas, generate_index_html
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 9
+        assert len(candidates) == 12
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
             "astral",
             "darkhaven_region",
             "darkhaven_region_hints",
             "galaxy",
+            "gallery",
             "midgaard_region",
             "midgaard_region_hints",
             "midgaard_region_scaled",
+            "newgate",
             "nirvana",
             "school",
+            "unholy",
         }
 
         expected_region_files = [
@@ -245,13 +248,8 @@ class TestGalleryAssetsGeneration:
             assert path.is_file()
             assert not is_dir
 
-        # Verify SmaugFUSS composite showcase entries resolve strictly from tests/fixtures/smaug
+        # Verify SmaugFUSS standalone and composite showcase entries resolve strictly from tests/fixtures/smaug
         smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
-        assert not [c for c in candidates if c[0] == "SmaugFUSS"]
-
-        smaug_comp = [c for c in candidates if c[0] == "SmaugFUSS / Composite"]
-        assert len(smaug_comp) == 2
-        smaug_by_name = {c[1]: c for c in smaug_comp}
         expected_smaug_files = [
             "newdark.are",
             "midennir.are",
@@ -259,7 +257,30 @@ class TestGalleryAssetsGeneration:
             "grave.are",
             "pixie.are",
             "sewer.are",
+            "chapel.are",
+            "dwarven.are",
+            "daycare.are",
+            "grove.are",
+            "redferne.are",
+            "srefuge.are",
+            "manor.are",
+            "newacad.are",
+            "export.are",
         ]
+        smaug_single = [c for c in candidates if c[0] == "SmaugFUSS"]
+        assert len(smaug_single) == 3
+        assert {c[1] for c in smaug_single} == {"gallery", "newgate", "unholy"}
+        assert {c[2].name for c in smaug_single}.isdisjoint(expected_smaug_files)
+        for cat, name, path, is_dir in smaug_single:
+            assert isinstance(path, Path)
+            assert path.parent == smaug_dir and path.is_file()
+            assert not is_dir
+
+        smaug_comp = [c for c in candidates if c[0] == "SmaugFUSS / Composite"]
+        assert len(smaug_comp) == 2
+        smaug_by_name = {c[1]: c for c in smaug_comp}
+        for excluded in ("astral.are", "gallery.are", "unholy.are", "newgate.are", "plains.are", "limbo.are"):
+            assert excluded not in expected_smaug_files
         for slug, expected_rels in (
             ("darkhaven_region", ()),
             (
@@ -406,6 +427,7 @@ class TestGalleryAssetsGeneration:
             assert cat in (
                 "ROM 2.4 / QuickMUD",
                 "ROM 2.4 / Composite",
+                "SmaugFUSS",
                 "SmaugFUSS / Composite",
             )
             if isinstance(path, list):
@@ -1398,26 +1420,59 @@ class TestSmaugFussShowcaseIntegration:
         from romutil.parser import parse_file
         from romutil.renderers import render_map
         from romutil.types import LayoutOptions, WorldGraph
+        from scripts.build_pages import SMAUG_SHOWCASE_AREAS, _DARKHAVEN_REGION_FILES
 
         smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
-        filenames = (
-            "newdark.are",
-            "midennir.are",
-            "haon.are",
-            "grave.are",
-            "pixie.are",
-            "sewer.are",
-        )
+        expected_region_counts = {
+            "newdark.are": 257,
+            "midennir.are": 91,
+            "haon.are": 74,
+            "grave.are": 33,
+            "pixie.are": 30,
+            "sewer.are": 180,
+            "chapel.are": 69,
+            "dwarven.are": 50,
+            "daycare.are": 43,
+            "grove.are": 31,
+            "redferne.are": 17,
+            "srefuge.are": 100,
+            "manor.are": 100,
+            "newacad.are": 131,
+            "export.are": 90,
+        }
+        assert len(_DARKHAVEN_REGION_FILES) == 15
+        assert set(_DARKHAVEN_REGION_FILES) == set(expected_region_counts)
+
         parsed = []
-        for fname in filenames:
+        for fname in _DARKHAVEN_REGION_FILES:
             area_path = smaug_dir / fname
             assert area_path.is_file(), f"Missing bundled SmaugFUSS fixture: {fname}"
             area = parse_file(str(area_path))
             assert area.dialect == AreaDialect.SMAUG
+            assert len(area.rooms) == expected_region_counts[fname], (
+                f"{fname} has {len(area.rooms)} rooms, expected {expected_region_counts[fname]}"
+            )
             parsed.append(area)
 
         merged = merge_areas(parsed, title="darkhaven_region")
-        assert len(merged.rooms) == 665
+        assert len(merged.rooms) == 1296
+
+        expected_standalone_counts = {
+            "gallery.are": 89,
+            "unholy.are": 72,
+            "newgate.are": 25,
+        }
+        assert set(SMAUG_SHOWCASE_AREAS) == set(expected_standalone_counts)
+        parsed_standalone = {}
+        for fname in SMAUG_SHOWCASE_AREAS:
+            area_path = smaug_dir / fname
+            assert area_path.is_file(), f"Missing bundled SmaugFUSS standalone fixture: {fname}"
+            area = parse_file(str(area_path))
+            assert area.dialect == AreaDialect.SMAUG
+            assert len(area.rooms) == expected_standalone_counts[fname], (
+                f"{fname} has {len(area.rooms)} rooms, expected {expected_standalone_counts[fname]}"
+            )
+            parsed_standalone[fname] = area
 
         newdark_graph = WorldGraph.from_area_data(parsed[0])
         assert len(newdark_graph.rooms) == 257
@@ -1453,3 +1508,18 @@ class TestSmaugFussShowcaseIntegration:
         validate_html_viewer_file(html_out)
         validate_webgl_viewer_file(webgl_out)
         validate_svg_file(svg_out)
+
+        newgate_graph = WorldGraph.from_area_data(parsed_standalone["newgate.are"])
+        newgate_layout = solver.solve(newgate_graph, LayoutOptions(timeout_seconds=15))
+        assert len(newgate_layout.coordinates) == 25
+        ng_coords = list(newgate_layout.coordinates.values())
+        assert len(set(ng_coords)) == len(ng_coords)
+        ng_html = tmp_path / "newgate.html"
+        ng_webgl = tmp_path / "newgate_3d.html"
+        ng_svg = tmp_path / "newgate.svg"
+        render_map(newgate_graph, newgate_layout, ng_html, fmt="html")
+        render_map(newgate_graph, newgate_layout, ng_webgl, fmt="webgl")
+        render_map(newgate_graph, newgate_layout, ng_svg, fmt="svg")
+        validate_html_viewer_file(ng_html)
+        validate_webgl_viewer_file(ng_webgl)
+        validate_svg_file(ng_svg)

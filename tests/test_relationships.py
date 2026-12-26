@@ -2378,9 +2378,10 @@ class TestDarkhavenRegionRelationshipsCatalog:
 
     def test_darkhaven_region_relationships_valid_and_non_degrading(self) -> None:
         rels = load_relationships(EXAMPLES_REL_DIR / "darkhaven_region.json")
-        assert len(rels) == 23
+        assert len(rels) == 38
 
         wg = self._load_darkhaven_world_graph()
+        assert len(wg.rooms) == 1296
         horizontal_dirs = {
             int(Direction.north),
             int(Direction.east),
@@ -2410,8 +2411,11 @@ class TestDarkhavenRegionRelationshipsCatalog:
         hinted_simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
             LayoutGraph.from_world_graph(wg, rels)
         )
-        assert len(base_simp.severed_chords) == 10
-        assert len(hinted_simp.severed_chords) <= len(base_simp.severed_chords)
+        base_pairs = {(sc.src, sc.dst) for sc in base_simp.severed_chords}
+        hint_pairs = {(sc.src, sc.dst) for sc in hinted_simp.severed_chords}
+        assert len(base_pairs) == 91
+        assert base_pairs - hint_pairs == set()
+        assert hint_pairs - base_pairs == {(1529, 1585)}
 
     @pytest.mark.slow
     def test_darkhaven_region_hints_solve_clean_and_satisfy_all_constraints(self) -> None:
@@ -2422,11 +2426,11 @@ class TestDarkhavenRegionRelationshipsCatalog:
             wg,
             LayoutOptions(timeout_seconds=60, relationships=rels, surface_separation=True),
         )
-        assert len(sol.coordinates) == 665
+        assert len(sol.coordinates) == 1296
         assert_zero_coordinate_collisions(sol)
         c = sol.coordinates
 
-        # Verify all 23 relationships are satisfied.
+        # Verify all 38 relationships are satisfied.
         for rel in rels:
             c1, c2 = c[rel.src], c[rel.dst]
             if rel.kind is RelationshipKind.SPATIAL_LINK:
@@ -2470,6 +2474,18 @@ class TestDarkhavenRegionRelationshipsCatalog:
         assert c[21297].z < c[21275].z
         assert c[21146].y < c[21069].y and c[21146].z == c[21069].z
         assert c[21340].y > c[21339].y and c[21340].z == c[21339].z
+        assert c[3405].y < c[3604].y and c[3405].x == c[3604].x
+        assert c[6500].z < c[3502].z
+        assert c[6503].z > c[6502].z > c[6501].z
+        assert c[8908].z < c[8905].z
+        assert c[7903].x > c[7910].x
+        assert c[7912].z > c[7900].z
+        assert c[1547].x > c[1546].x and c[1547].z == c[1546].z
+        assert c[2467].z > c[2492].z
+        assert c[9875].x > c[21020].x
+        assert c[9881].x < c[21015].x
+        assert c[9893].y < c[21048].y
+        assert c[10300].z < c[21280].z
 
         def _orient(ax: int, ay: int, bx: int, by: int, cx: int, cy: int) -> int:
             return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
