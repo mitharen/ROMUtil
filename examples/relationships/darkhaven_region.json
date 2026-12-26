@@ -178,6 +178,118 @@
       "dst": 7231,
       "slope": "down",
       "note": "sewer: #7230 ('The damp sewer') states 'Both to the east and west the pipe seems to run down' leading west to #7231 ('The strange sewer')."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 3604,
+      "dst": 3405,
+      "direction": "south",
+      "bidirectional": true,
+      "note": "grave/chapel: In front of the Chapel (#3604) states 'the chapel entrance is to the south', restoring the reciprocal south exit matching chapel Inside the Chapel (#3405 -> north -> #3604)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3458,
+      "dst": 3472,
+      "slope": "down",
+      "note": "chapel: One-way south exit from The Catacombs (#3458) drops/falls down into The Short Way to Hell ... (#3472; 'You fall ... Slowly you are cooking as you fall further')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 3502,
+      "dst": 6500,
+      "slope": "down",
+      "note": "midennir/dwarven: The Cross Roads on the Hilltop (#3502) descends northeast to The Path to the Dwarven Village (#6500; 'You walk in the hill's shadow down an ever-widening path... The hill rises above you to the southwest')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6501,
+      "dst": 6502,
+      "slope": "up",
+      "note": "dwarven: Path nearing the Mountain (#6501; 'near the base a rugged mountain') climbs north onto Path up the Mountain (#6502)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 6502,
+      "dst": 6503,
+      "slope": "up",
+      "note": "dwarven: Path up the Mountain (#6502; 'halfway point up the mountain') climbs north to Top of the Mountain (#6503; 'path leads down the mountainside')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8905,
+      "dst": 8908,
+      "slope": "down",
+      "note": "grove: The sacred glade (#8905) states 'to the south a wide, sunny field slopes down to a sparkling lake', descending south into The sunny field (#8908)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8907,
+      "dst": 8908,
+      "slope": "down",
+      "note": "grove: The holy grove (#8907) states 'To the east, You can see a wide, open field, sloping gently down towards a bright, glittering lake', descending east into The sunny field (#8908)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 8919,
+      "dst": 8908,
+      "slope": "down",
+      "note": "grove: The terrace (#8919) states 'To the west, there is a splendid view over the field down over the lake', stepping down west into The sunny field (#8908)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 7910,
+      "dst": 7903,
+      "direction": "east",
+      "bidirectional": true,
+      "note": "redferne: Isolated The Artifact room of Naris (#7903) lies directly east behind the hidden steel safe door of The Treasure room (#7910)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 7912,
+      "dst": 7900,
+      "direction": "down",
+      "bidirectional": true,
+      "note": "redferne: The Balcony of Redferne's Residence (#7912) looks directly down onto Outside Redferne's residence (#7900; 'Down below you can see the entrance of this magnificent building')."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 1546,
+      "dst": 1547,
+      "direction": "east",
+      "bidirectional": true,
+      "note": "srefuge: West bridge end (#1546, A bridge over the river, above #1544 'eastern edge of a small hill') spans east across the magically obscured missing section to east bridge end (#1547, above #1549 'western edge of a small hill'), matching bridge trolls #1545/#1546 and golden disk mptransfers; reconnects both riverbanks at surface elevation and intentionally severs the broken down/down trapdoor #1529 -> #1585."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 2492,
+      "dst": 2467,
+      "slope": "up",
+      "note": "manor: A small path in the forest (#2492; 'Ahead of you is a gently sloping hill') ascends north onto A Gentle Hill (#2467; 'the ground slopes up into a hill')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 9875,
+      "dst": 21020,
+      "relation": "east_of",
+      "min_distance": 1,
+      "note": "export/newdark: Gemma's office (#9875, westernmost ground-floor room of Dragon Exports) states 'Both windows are on the western wall, facing out to Vertic Avenue of the town of Darkhaven', keeping Dragon Exports east of Vertic Avenue (#21020)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 9881,
+      "dst": 21015,
+      "relation": "west_of",
+      "min_distance": 1,
+      "note": "export/newdark: End of the hallway (#9881, easternmost ground-floor room of Dragon Exports) remains inside Darkhaven's SE city block west of Hawk Street (#21015)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 9893,
+      "dst": 21048,
+      "relation": "south_of",
+      "min_distance": 1,
+      "note": "export/newdark: Top of the staircase (#9893, northernmost ground-floor room of Dragon Exports) remains inside Darkhaven's SE city block south of Market Street (#21048)."
     }
   ]
 }

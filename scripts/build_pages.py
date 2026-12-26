@@ -99,6 +99,21 @@ _DARKHAVEN_REGION_FILES = (
     "grave.are",
     "pixie.are",
     "sewer.are",
+    "chapel.are",
+    "dwarven.are",
+    "daycare.are",
+    "grove.are",
+    "redferne.are",
+    "srefuge.are",
+    "manor.are",
+    "newacad.are",
+    "export.are",
+)
+
+SMAUG_SHOWCASE_AREAS = (
+    "gallery.are",
+    "unholy.are",
+    "newgate.are",
 )
 
 SMAUG_COMPOSITE_SHOWCASE_AREAS = (
@@ -233,9 +248,13 @@ def resolve_candidate_areas() -> list[CandidateArea]:
                     )
                 )
 
-    # Discover SmaugFUSS composite showcase areas strictly from tests/fixtures/smaug
+    # Discover SmaugFUSS standalone and composite showcase areas strictly from tests/fixtures/smaug
     smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
     if smaug_dir.is_dir():
+        for name in SMAUG_SHOWCASE_AREAS:
+            area_file = smaug_dir / name
+            if area_file.is_file():
+                candidates.append(CandidateArea("SmaugFUSS", area_file.stem, area_file, False))
         for item in SMAUG_COMPOSITE_SHOWCASE_AREAS:
             cat = item[0]
             comp_name = item[1]
