@@ -20,18 +20,10 @@ log = logging.getLogger("build_pages")
 
 # Curated authentic showcase areas bundled in tests/fixtures/areas/
 SHOWCASE_AREAS = (
-    "arachnos.are",
     "astral.are",
-    "chapel.are",
     "galaxy.are",
-    "midgaard.are",
-    "moria.are",
-    "newthalos.are",
     "nirvana.are",
     "school.are",
-    "sewer.are",
-    "shire.are",
-    "thalos.are",
 )
 
 _MIDGAARD_REGION_FILES = (
@@ -100,8 +92,6 @@ COMPOSITE_SHOWCASE_AREAS = (
     ),
 )
 
-SMAUG_SHOWCASE_AREAS = ("newdark.are",)
-
 _DARKHAVEN_REGION_FILES = (
     "newdark.are",
     "midennir.are",
@@ -116,6 +106,14 @@ SMAUG_COMPOSITE_SHOWCASE_AREAS = (
         "SmaugFUSS / Composite",
         "darkhaven_region",
         _DARKHAVEN_REGION_FILES,
+    ),
+    (
+        "SmaugFUSS / Composite",
+        "darkhaven_region_hints",
+        _DARKHAVEN_REGION_FILES,
+        None,
+        None,
+        ("examples/relationships/darkhaven_region.json",),
     ),
 )
 
@@ -235,13 +233,9 @@ def resolve_candidate_areas() -> list[CandidateArea]:
                     )
                 )
 
-    # Discover SmaugFUSS single and composite showcase areas strictly from tests/fixtures/smaug
+    # Discover SmaugFUSS composite showcase areas strictly from tests/fixtures/smaug
     smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
     if smaug_dir.is_dir():
-        for name in SMAUG_SHOWCASE_AREAS:
-            area_file = smaug_dir / name
-            if area_file.is_file():
-                candidates.append(CandidateArea("SmaugFUSS", area_file.stem, area_file, False))
         for item in SMAUG_COMPOSITE_SHOWCASE_AREAS:
             cat = item[0]
             comp_name = item[1]

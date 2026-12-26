@@ -374,9 +374,29 @@ def _promote_axis_constraint_bridges(
             p_src = _path_to(lca, c.src)
             p_dst = _path_to(lca, c.dst)
 
-            if (len(p_src) >= 2 and _is_helpful(p_src[1], src_sign)) or (
-                len(p_dst) >= 2 and _is_helpful(p_dst[1], dst_sign)
-            ):
+            def _is_child_contended(child: SolveTreeNode, target: int) -> bool:
+                c_rooms = sub_map[id(child)]
+                for other in ordered:
+                    if other.axis != c.axis:
+                        continue
+                    if (other.src in c_rooms) == (other.dst in c_rooms):
+                        continue
+                    inside_ep = other.src if other.src in c_rooms else other.dst
+                    if inside_ep != target:
+                        return True
+                return False
+
+            src_uncontended = (
+                len(p_src) >= 2
+                and _is_helpful(p_src[1], src_sign)
+                and not _is_child_contended(p_src[1], c.src)
+            )
+            dst_uncontended = (
+                len(p_dst) >= 2
+                and _is_helpful(p_dst[1], dst_sign)
+                and not _is_child_contended(p_dst[1], c.dst)
+            )
+            if src_uncontended or dst_uncontended:
                 continue
 
             def _outside_bridge_endpoints(root: SolveTreeNode, skip_id: str) -> set[int]:

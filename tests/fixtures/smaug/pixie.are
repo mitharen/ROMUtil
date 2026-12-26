@@ -22,7 +22,7 @@ eyes - which very nearly match his yellowish-brown teeth, which he looks to
 be interested in matching with your neck, skull and other parts.  The
 undisputed ruler of this forest, he is arrogant in his disdain of
 your presence.
- 
+
 ~
 Race       bear~
 Class      warrior~
@@ -68,7 +68,7 @@ Long       A minute air sprite darts about upon the currents of clear air.
 Desc       You find it difficult to get a good look as the creature flies quickly
 by, streaming what you could swear to be the pixie dust of myth behind
 it as it bobs and darts about.
- 
+
 ~
 Race       pixie~
 Class      warrior~
@@ -114,7 +114,7 @@ Desc       This little (relatively) quasit appears to have taken over a small ca
 within the pixie forest.  His leathery grey skin, horns, bony frame and
 spiked tail mark him as a minor demon, perhaps here of his own accord,
 or perhaps to keep a watchful eye on the forest's creatures...
- 
+
 ~
 Race       magical~
 Class      warrior~
@@ -158,7 +158,7 @@ Long       A water pixie frolics and dances along the water.
 ~
 Desc       A lithe water sprite dances upon the surface here, enjoying your presence
 with a delightful laugh... oblivious to the danger you present.
- 
+
 ~
 Race       pixie~
 Class      warrior~
@@ -315,7 +315,7 @@ Stats    1 0 0 0 0
 Vnum     2070
 Name     A small clearing~
 Sector   field~
-Desc     You stand near the southwestern edge of a grassy clearing.  A slight 
+Desc     You stand near the southwestern edge of a grassy clearing.  A slight
 breeze blows from the north, bending the blades of dark green grass
 towards you.  The clearing continues to the east and to the north.
 ~
@@ -373,7 +373,7 @@ Vnum     2072
 Name     A small clearing~
 Sector   field~
 Desc     You stand near the northwestern edge of the grassy clearing, a small
-gust of wind from the north ruffles your clothing.  The clearing 
+gust of wind from the north ruffles your clothing.  The clearing
 continues to the east and to the south.
 ~
 #EXIT
@@ -403,7 +403,7 @@ leads on to the south and west.
 #EXIT
 Direction north~
 ToRoom    2075
-Desc      A path 
+Desc      A path
 ~
 #ENDEXIT
 
@@ -528,7 +528,7 @@ Vnum     2077
 Name     A path through the forest~
 Sector   forest~
 Desc     The dirt path through this forest continues to the east and south.  The
-footprint of a large animal can be made out where the creature once 
+footprint of a large animal can be made out where the creature once
 stepped in some mud which has now dried.
 ~
 #EXIT
@@ -558,7 +558,7 @@ are normally quite docile in this neck of the woods.
 Vnum     2078
 Name     An intersection in the path~
 Sector   forest~
-Desc     The forest path splits off to the north here.  The original trail 
+Desc     The forest path splits off to the north here.  The original trail
 leads to the east and west.
 ~
 #EXIT

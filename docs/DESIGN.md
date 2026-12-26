@@ -136,7 +136,7 @@ ROMUtil/
 │   │   └── viewer_3d.html       # Standalone WebGL2 3D map viewer template
 │   └── types.py                 # Core immutable data contracts (WorldGraph, SolvedLayout, Coord3D)
 ├── examples/                    # Reference inputs and supplemental relationship definitions
-│   └── relationships/           # Sample external relationship JSON specs (e.g. midgaard.json, moria.json, midgaard_region.json)
+│   └── relationships/           # Sample external relationship JSON specs (e.g. midgaard.json, moria.json, midgaard_region.json, darkhaven_region.json)
 ├── pyproject.toml               # PEP 621 package metadata & configuration
 ├── uv.lock                      # Pinned dependency lockfile managed by uv
 └── tests/                       # Comprehensive unit and integration test suite

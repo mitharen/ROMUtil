@@ -1,0 +1,183 @@
+{
+  "relationships": [
+    {
+      "kind": "spatial_link",
+      "src": 21069,
+      "dst": 21146,
+      "direction": "south",
+      "bidirectional": true,
+      "note": "newdark: The Darkhaven Inn (#21069) leads south beyond a door barred by the innkeeper ('To the south beyond a door barred by the innkeeper are the rooms') into the guest hallway (#21146, 'Behind a large door to the north is the inn's entrance hall'), gated by innkeeper #21025 mptransfer."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21161,
+      "dst": 21027,
+      "relation": "east_of",
+      "min_distance": 1,
+      "note": "newdark: Westernmost Darkhaven Inn room (#21161) remains inside the city walls east of Falcon Road (#21027)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21154,
+      "dst": 21042,
+      "relation": "west_of",
+      "min_distance": 1,
+      "note": "newdark: Easternmost Darkhaven Inn room (#21154) remains west of Vertic Avenue (#21042)."
+    },
+    {
+      "kind": "spatial_link",
+      "src": 21339,
+      "dst": 21340,
+      "direction": "north",
+      "bidirectional": true,
+      "note": "newdark: Isolated Petshop Stables (#21340) is the rear storage room immediately north behind Companions and Mounts (#21339; 'you can hear the sounds of horses coming from a large storage area in the back of the shop. A door to the south leads back out onto the busy Law Avenue')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21194,
+      "dst": 21004,
+      "relation": "south_of",
+      "min_distance": 1,
+      "note": "newdark: The Cathedral Altar (#21194) sits inside Darkhaven south of Justice Road (#21034; 'In the forest to the south you can hear strange chants to Thoric')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21433,
+      "dst": 21032,
+      "relation": "east_of",
+      "min_distance": 1,
+      "note": "newdark: The Plank of Musing (#21433, westernmost Augurers room) sits inside Darkhaven east of Falcon Road (#21029/#21031; 'To the east is Darkhaven's church' / 'spires and stained glass windows of the cathedral')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21176,
+      "dst": 21003,
+      "relation": "west_of",
+      "min_distance": 1,
+      "note": "newdark: Before the Altar to Evil (#21176, easternmost Cathedral/Clerics room) sits west of Vertic Avenue (#21001/#21003; 'A wall surrounding the cathedral rises to the west')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21186,
+      "dst": 21040,
+      "relation": "north_of",
+      "min_distance": 1,
+      "note": "newdark: A Clearing in the Forest (#21186, surrounding the cathedral) sits north of Horizon Road (#21040)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21240,
+      "dst": 21004,
+      "relation": "south_of",
+      "min_distance": 1,
+      "note": "newdark: Armor Dump (#21240, northernmost Guild of Warriors room) sits inside Darkhaven south of Justice Road (#21005; 'passing through the trees to the south'; #21200 'within the city of Darkhaven')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21210,
+      "dst": 21008,
+      "relation": "west_of",
+      "min_distance": 1,
+      "note": "newdark: The Clearing of Comrades (#21210, easternmost Guild of Rangers room) sits inside Darkhaven west of Hawk Street (#21011; 'a forest surrounded by a short wall is to the west')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21212,
+      "dst": 21012,
+      "relation": "north_of",
+      "min_distance": 1,
+      "note": "newdark: A Silent Building (#21212, southernmost Guild of Rangers room) sits north of Horizon Road (#21012)."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 21275,
+      "dst": 21297,
+      "slope": "down",
+      "note": "newdark: The Darkhaven Marina (#21275) beach descends south down onto On the Darkhaven River (#21297), cradled below steep hills per #21080 and #21123."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21303,
+      "dst": 21296,
+      "relation": "same_x",
+      "min_distance": 0,
+      "note": "newdark: Under the Crumbling Bridge (#21303) aligns east-west directly beneath Crossing the Precarious Bridge (#21296)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21303,
+      "dst": 21296,
+      "relation": "same_y",
+      "min_distance": 0,
+      "note": "newdark: Under the Crumbling Bridge (#21303) aligns north-south directly beneath Crossing the Precarious Bridge (#21296)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21303,
+      "dst": 21296,
+      "relation": "below",
+      "min_distance": 1,
+      "note": "newdark: Under the Crumbling Bridge (#21303) flows beneath Crossing the Precarious Bridge (#21296)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21301,
+      "dst": 21075,
+      "relation": "same_x",
+      "min_distance": 0,
+      "note": "newdark/midennir: Under the Southern Bridge (#21301) aligns due south of Outside the Southern Gate (#21075) beneath On a Long, Rusted Bridge (#3504)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21301,
+      "dst": 21075,
+      "relation": "south_of",
+      "min_distance": 3,
+      "note": "newdark/midennir: Under the Southern Bridge (#21301) flows south of Outside the Southern Gate (#21075) and the northern embankment crag (#3590) under the bridge span (#3504)."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21301,
+      "dst": 3590,
+      "relation": "south_of",
+      "min_distance": 1,
+      "note": "newdark/midennir: Under the Southern Bridge (#21301) flows immediately south of Beneath a rusted bridge (#3590; 'the nearby rush of what sounds like a large river can be heard, though you can't seem to see it from here')."
+    },
+    {
+      "kind": "axis_constraint",
+      "src": 21301,
+      "dst": 3554,
+      "relation": "north_of",
+      "min_distance": 1,
+      "note": "newdark/midennir: Under the Southern Bridge (#21301) flows north of Green Winter Ale Brewery (#3554) beneath the Green Gobble Inn south of the bridge."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7215,
+      "dst": 7216,
+      "slope": "down",
+      "note": "sewer: #7215 ('The half-wet drain.') states 'south however the drain runs down into some water', descending into underwater #7216 ('Under water in the sewer.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7217,
+      "dst": 7216,
+      "slope": "down",
+      "note": "sewer: #7217 ('The half-dry drain.') states 'To the north the drain runs a little bit downwards into some water', descending into underwater #7216 ('Under water in the sewer.')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7229,
+      "dst": 7230,
+      "slope": "up",
+      "note": "sewer: #7229 ('The strange sewer') states 'West the drain runs slightly upwards', corroborated by #7230 ('Both to the east and west the pipe seems to run down')."
+    },
+    {
+      "kind": "exit_slope",
+      "src": 7230,
+      "dst": 7231,
+      "slope": "down",
+      "note": "sewer: #7230 ('The damp sewer') states 'Both to the east and west the pipe seems to run down' leading west to #7231 ('The strange sewer')."
+    }
+  ]
+}

@@ -180,67 +180,19 @@ class TestGalleryAssetsGeneration:
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
         from scripts.build_pages import resolve_candidate_areas, generate_index_html
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 17
+        assert len(candidates) == 9
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
-            "arachnos",
             "astral",
-            "chapel",
             "darkhaven_region",
+            "darkhaven_region_hints",
             "galaxy",
-            "midgaard",
             "midgaard_region",
             "midgaard_region_hints",
             "midgaard_region_scaled",
-            "moria",
-            "newdark",
-            "newthalos",
             "nirvana",
             "school",
-            "sewer",
-            "shire",
-            "thalos",
         }
-
-        # Verify individual showcase zones
-        single_candidates = [c for c in candidates if c[0] == "ROM 2.4 / QuickMUD"]
-        assert len(single_candidates) == 12
-        for cat, name, path, is_dir in single_candidates:
-            assert isinstance(path, Path)
-            assert path.is_file()
-            assert not is_dir
-
-        # Verify SmaugFUSS single and composite showcase entries resolve from tests/fixtures/smaug
-        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
-        smaug_single = [c for c in candidates if c[0] == "SmaugFUSS"]
-        assert len(smaug_single) == 1
-        assert smaug_single[0][1] == "newdark"
-        assert smaug_single[0][2] == smaug_dir / "newdark.are"
-        assert smaug_single[0][2].is_file()
-        assert not smaug_single[0][3]
-
-        smaug_comp = [c for c in candidates if c[0] == "SmaugFUSS / Composite"]
-        assert len(smaug_comp) == 1
-        assert smaug_comp[0][1] == "darkhaven_region"
-        assert isinstance(smaug_comp[0][2], list)
-        assert [p.name for p in smaug_comp[0][2]] == [
-            "newdark.are",
-            "midennir.are",
-            "haon.are",
-            "grave.are",
-            "pixie.are",
-            "sewer.are",
-        ]
-        assert all(p.parent == smaug_dir and p.is_file() for p in smaug_comp[0][2])
-        assert not smaug_comp[0][3]
-
-        # Verify composite showcase clusters
-        comp_candidates = [c for c in candidates if c[0] == "ROM 2.4 / Composite"]
-        assert len(comp_candidates) == 3
-        comp_by_name = {c[1]: c for c in comp_candidates}
-        assert "midgaard_region" in comp_by_name
-        assert "midgaard_region_hints" in comp_by_name
-        assert "midgaard_region_scaled" in comp_by_name
 
         expected_region_files = [
             "midgaard.are",
@@ -283,6 +235,53 @@ class TestGalleryAssetsGeneration:
             "hitower.are",
             "draconia.are",
         ]
+
+        # Verify individual showcase zones exclude areas covered by midgaard_region
+        single_candidates = [c for c in candidates if c[0] == "ROM 2.4 / QuickMUD"]
+        assert len(single_candidates) == 4
+        assert {c[2].name for c in single_candidates}.isdisjoint(expected_region_files)
+        for cat, name, path, is_dir in single_candidates:
+            assert isinstance(path, Path)
+            assert path.is_file()
+            assert not is_dir
+
+        # Verify SmaugFUSS composite showcase entries resolve strictly from tests/fixtures/smaug
+        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        assert not [c for c in candidates if c[0] == "SmaugFUSS"]
+
+        smaug_comp = [c for c in candidates if c[0] == "SmaugFUSS / Composite"]
+        assert len(smaug_comp) == 2
+        smaug_by_name = {c[1]: c for c in smaug_comp}
+        expected_smaug_files = [
+            "newdark.are",
+            "midennir.are",
+            "haon.are",
+            "grave.are",
+            "pixie.are",
+            "sewer.are",
+        ]
+        for slug, expected_rels in (
+            ("darkhaven_region", ()),
+            (
+                "darkhaven_region_hints",
+                (REPO_ROOT / "examples/relationships/darkhaven_region.json",),
+            ),
+        ):
+            entry = smaug_by_name[slug]
+            assert isinstance(entry[2], list)
+            assert [p.name for p in entry[2]] == expected_smaug_files
+            assert all(p.parent == smaug_dir and p.is_file() for p in entry[2])
+            assert not entry[3]
+            assert entry.relationships == expected_rels
+            assert all(p.is_file() for p in entry.relationships)
+
+        # Verify composite showcase clusters
+        comp_candidates = [c for c in candidates if c[0] == "ROM 2.4 / Composite"]
+        assert len(comp_candidates) == 3
+        comp_by_name = {c[1]: c for c in comp_candidates}
+        assert "midgaard_region" in comp_by_name
+        assert "midgaard_region_hints" in comp_by_name
+        assert "midgaard_region_scaled" in comp_by_name
         for slug, expected_scales, expected_rels in (
             ("midgaard_region", None, ()),
             (
@@ -407,7 +406,6 @@ class TestGalleryAssetsGeneration:
             assert cat in (
                 "ROM 2.4 / QuickMUD",
                 "ROM 2.4 / Composite",
-                "SmaugFUSS",
                 "SmaugFUSS / Composite",
             )
             if isinstance(path, list):
@@ -438,12 +436,12 @@ class TestGalleryAssetsGeneration:
         from scripts.build_pages import resolve_candidate_areas
         custom_dir = tmp_path / "custom_qm"
         custom_dir.mkdir()
-        thalos_src = REPO_ROOT / "tests" / "fixtures" / "areas" / "thalos.are"
-        (custom_dir / "thalos.are").write_text(thalos_src.read_text(encoding="utf-8"), encoding="utf-8")
+        school_src = REPO_ROOT / "tests" / "fixtures" / "areas" / "school.are"
+        (custom_dir / "school.are").write_text(school_src.read_text(encoding="utf-8"), encoding="utf-8")
 
         monkeypatch.setenv("QUICKMUD_AREA_DIR", str(custom_dir))
         candidates = resolve_candidate_areas()
-        assert any(c[1] == "thalos" and c[2].parent == custom_dir for c in candidates)
+        assert any(c[1] == "school" and c[2].parent == custom_dir for c in candidates)
 
     def test_render_area_success(self, tmp_path):
         from scripts.build_pages import render_area

@@ -872,7 +872,7 @@ ExDesc       Dusty and patchworked, this ancient tome has seen much use over the
 The corners are dog-eared and the edges careworn. The fine vellum sheets
 showing the cracks and creases of age and abuse. As you finger through the
 pages, you immediately see a PREFACE and a TABLE of CONTENTS.
- 
+
 A careworn image of an ancient badger is embossed upon the surface of the
 cover.
 ~
@@ -884,21 +884,21 @@ ExDesc       This book is intended to be a guide to adding programs <a.k.a. prog
 to rooms, objects, and mobs. While mainly intended for builders who
 are unfamiliar with progs, those of you who have dabbled will also
 benefit from reading this book.
- 
+
 This book is not a replacement for the help files found on 5500 and 4k.
 Instead, it is an adjunct to those help files. This book gives you an
 good understanding of how progs work, how to create them, what to do,
 what not to do, what you can and cannot do with progs. the help files,
 meanwhile, will offer the more immediate, specific information you need
 while creating your progs.
- 
-If you've ever done any programming before, no matter the language, then 
+
+If you've ever done any programming before, no matter the language, then
 you'll be able to pick up the knack of writing progs quite well. If you
 haven't programmed before, no worries, it's easy enough to pick up.
- 
+
 I hope you'll find this book a useful tool in creating some amazing things
 to enhance the Realms.
- 
+
 Witherin, the Badger Sufi.
 ~
 #ENDEXDESC
@@ -908,7 +908,7 @@ ExDescKey    table contents~
 ExDesc       TABLE OF CONTENTS
                                 =================
 Topic                                                                   Page
- 
+
 Preface                                                               preface
 What are progs                                                          1-1
 When to use progs                                                       2-1
@@ -920,7 +920,7 @@ Variables                                                               7-1
 Tips                                                                    8-1
 Do's, Don't's and common sense.                                         9-1
 Help files                                                             10-1
- 
+
 Type 'Look <page number>' to view a particular page. For those topics that
 do not have a page #, type 'Look <topic name>'.
 ~
@@ -930,18 +930,18 @@ do not have a page #, type 'Look <topic name>'.
 ExDescKey    1-1~
 ExDesc       (1-1)
                              WHAT ARE PROGS
- 
+
 Progs are simple text files that contain a series of instructions. These
 progs are "attached" to a specific room, mob or object. Each prog will
 have a triggering mechanism that will set off the prog (except for script
 progs which run continuously). Once set in motion, a prog will carry out
 the instructions contained within the file in a line by line, step by step
 manner.
- 
+
 Progs can have conditional checks built in to restrict actions based on
 any number of things, from a player's race to whether or not it's a player
 or a mob triggering the prog.
- 
+
 You will find there is a high degree of flexibility built into the commands
 and triggers that you can currently use with progs. However, a prog is not
 capable of doing everything, and should certainly not be the only solution
@@ -960,13 +960,13 @@ achieve these actions through any other methods (such as room flags, random
 exits in reset lists, etc..); 2) You want to add a little bit of spice or
 environment to a particular room, mob or object, and descriptions or eds
 are just not enough.
- 
+
 Adding a random prog that causes a mob to emote an action, such as a guard
 yawning and scratching his ribs as he leans on his spear, can be an elegant
 method to add a lot of charm and life to an area. However, too much of a good
 thing can be bad. Don't add progs to each and every thing in your area. It
 overwhelms the players and takes away from the magic such things can evoke.
- 
+
 The biggest area of concern with progs is objects. If a mob has a prog, there
 may be only a few copies of the mob in existence at a time. However, if you
 put a prog on a food item, we could conceivably end up with literally hundreds
@@ -979,22 +979,22 @@ a cause of lag.
 ExDescKey    3-1~
 ExDesc       (3-1)
                                  THE BASICS
- 
+
 Creating a prog is much the same as writing a note or creating a description
 for a room, mob or object. Use the following to create a prog:
- 
+
 Room:    Rpedit add <trigger type> [p] [trigger/time/percentage]
 *note*   You must be in the room for which the program is destined,
          and the room must have a prototype flag.
- 
+
 Mob:     Mpedit <mob name> add <trigger type> [p] [trigger/time/percentage]
 *note*   The mob must be in the room with you, and it must have a
          prototype flag.
- 
+
 Object:  Opedit <object name> add <trigger type> [p] [trigger/time/percentage]
 *note*   The object must be in your inventory, and it must have a
          prototype flag.
- 
+
 The next page deals with the commands for making additional changes to an
 existing prog. Type 'Look 3-2' to continue...
 ~
@@ -1004,21 +1004,21 @@ existing prog. Type 'Look 3-2' to continue...
 ExDescKey    3-2~
 ExDesc       3-2
                                  THE BASICS
- 
+
 When you wish to make changes to an existing prog, you fist need to determine
 which # prog it is within the room/mob/object. You can find this out by typing
 the following:
- 
+
 Room:    Rpedit list
 Mob:     Mpedit <mob name> list
 Object:  Opedit <object name> list
- 
+
 Then, to get into the editor and make your changes, simply:
- 
+
 Room:    Rpedit edit <prog #>
 Mob:     Mpedit <mob name> edit <prog #>
 Object:  Opedit <object name> edit <prog #>
- 
+
 Type Look 3-3 to see how to delete a prog and to continue this topic.
 ~
 #ENDEXDESC
@@ -1027,24 +1027,24 @@ Type Look 3-3 to see how to delete a prog and to continue this topic.
 ExDescKey    3-3~
 ExDesc       (3-3)
                             THE BASICS (cont'd...)
- 
+
 To delete a prog, simply do the following:
- 
+
 Room:    Rpedit delete <prog #>
 Mob:     Mpedit <mob name> delete <prog #>
 Object:  Opedit <mob name> delete <prog #>
- 
+
 There isn't much to say about the internal basics of a program. As the
 commands available to you are not as complex as a pure language, you
 won't have to worry about things that are too convoluted. Although, you
 can certainly create some nice long progs once you get the hang of it.
- 
+
 A program consists of:
- 
+
 1) A trigger. Which is set in the command line that creates the prog.
 2) Optional conditional statements. So the prog reacts to specific people.
 3) Commands, echos, says, tells, whatever. ie, what the prog actually does.
- 
+
 See the Table of Contents for further topics, or Look 4-1 for the next topic.
 ~
 #ENDEXDESC
@@ -1053,27 +1053,27 @@ See the Table of Contents for further topics, or Look 4-1 for the next topic.
 ExDescKey    4-1~
 ExDesc       (4-1)
                                  TRIGGERS
- 
-Triggers are, as the name suggests, devices by which programs can be 
+
+Triggers are, as the name suggests, devices by which programs can be
 activated. Listed below is a summary of the triggers available:
- 
+
 Room:   Act,  speech, rand, sleep, rest, entry, fight, death, leave,
         time, hour.
 Mob:    Act,   speech, rand,   fight, hitprcnt, greet, allgreet, entry,
         bribe, death,  script, time,  hour.
 Object: Wear,   remove, speech, rand, sac,  zap,  get, drop, damage,
         repair, greet,  exa,    look, push, pull, use.
- 
-When you set most trigger types, you also set a percentage chance for 
+
+When you set most trigger types, you also set a percentage chance for
 success. ie, if you have a fight prog on a mob with a 40% chance of
-success, then when a fight starts, there's a 40% chance the prog will 
-kick in during each round of the fight. The progs that do not use a 
+success, then when a fight starts, there's a 40% chance the prog will
+kick in during each round of the fight. The progs that do not use a
 percentage modifier are:
- 
+
         Act, speech, time, hour, script.
- 
+
 On succeeding pages, I will go into short explanations of each trigger
-to give you an idea of when and how to use it. Type Look 4-2 to see the 
+to give you an idea of when and how to use it. Type Look 4-2 to see the
 next page.
 ~
 #ENDEXDESC
@@ -1082,27 +1082,27 @@ next page.
 ExDescKey    4-2~
 ExDesc       (4-2)
                                  TRIGGERS (cont'd...)
- 
-ACT - an act prog reacts to specific actions that take place in front of the 
+
+ACT - an act prog reacts to specific actions that take place in front of the
 mob, or room that has the prog. These actions take the form of Socials (wave,
-clap, bounce, etc..); actions (such as moving from room to room, opening a 
+clap, bounce, etc..); actions (such as moving from room to room, opening a
 door, a player arriving in a puff of smoke. Basically any activity that some
 one else in the room would see); and bamf's (the arriving and leaving messages
-that follow imortals around when they use Goto). 
-Whatever triggering action you choose should make sense with the resulting 
-program. ie, an act prog that triggers with the moocow social by echoing 
-respectful greetings to the triggering individual would not fit quite well 
+that follow imortals around when they use Goto).
+Whatever triggering action you choose should make sense with the resulting
+program. ie, an act prog that triggers with the moocow social by echoing
+respectful greetings to the triggering individual would not fit quite well
 (in most cases). However, an act prog that triggers with a player bowing and
 responds with respectful greetings would be quite apropos.
 Because the act prog uses a unique sample of the text seen on the screen when
 the appropriate action takes place (ie, 'bows before you' for the Bow social),
 it is imperitive to use the [p] option. Let's try an example to show you how
 it works. We'll use the Bow social on a mob named Mobbie.
- 
+
           Mpedit mobbie add act p bows before you.
   versus
           Mpedit mobbie add act bows before you.
- 
+
 This example continues on page 4-3. Type Look 4-3 to continue.
 ~
 #ENDEXDESC
@@ -1111,16 +1111,16 @@ This example continues on page 4-3. Type Look 4-3 to continue.
 ExDescKey    4-3~
 ExDesc       (4-3)
                                  TRIGGERS (cont'd...)
- 
+
 The [p] before the triggering text tells the program to treat the words of
 the triggering text as one single group, rather than as individual triggers.
- 
+
 We'll examine how these two progs will react using three different instances
 of the Bow social. 1) Player_X bows, with no target in mind; 2) Player_X bows
 to Player_Y; 3) Player_X bows to the mob Mobbie. What Mobbie sees (for
 triggering purposes) is: 1)  Player_X bows deeply; 2)  Player_X bows before
 Player_Y; 3)  Player_X bows before you.
- 
+
 Now, in the case of the first mob prog we set up, using the [p] signifier,
 only in case #3 would the prog trigger. This is because all three words
 plus the period match up perfectly as the triggering mechanism. Meanwhile,
@@ -1138,7 +1138,7 @@ Continued on page 4-4. Type Look 4-4.
 ExDescKey    4-4~
 ExDesc       (4-4)
                                  TRIGGERS (cont'd...)
- 
+
 Even if you have an instance in which you want all variants of a social being
 triggered, and you think that omitting the [p] will save you space and hassle
 by creating only one prog, you are opening yourself up for problems. There
@@ -1147,7 +1147,7 @@ one of the individual words you use in your triggering text. I can think of
 no instance in which omitting the [p] can be safely justified. If there's a
 social you wish covered from every angle, simply take the time to create an
 individual prog for each instance of the social.
- 
+
 SPEECH - A speech prog is triggered by SAY's or TELL's that originate from
 within the same room as the room, mob or object. Speech triggers need to
 be specific enough and unique enough that they are not inadvertantly set
@@ -1167,28 +1167,28 @@ TELL.    .... Continued on page 4-5. Type Look 4-5.
 ExDescKey    4-5~
 ExDesc       (4-5)
                                  TRIGGERS (cont'd...)
- 
+
 There is no way to have a tell only or say only prog trigger. So, special
 care needs to be taken when setting the trigger phrase. Any tell, no matter
 where it's destination, that originates within the room in which the room,
-mob or object prog is residing, can set off a speech prog (assuming the 
-trigger phrase is stated). Most importantly then, uniqueness is the 
+mob or object prog is residing, can set off a speech prog (assuming the
+trigger phrase is stated). Most importantly then, uniqueness is the
 cornerstone of speech progs. You have to take into consideration the chance
 of the trigger phrase coming up in casual conversation within earshot of the
 room/mob/object. As an example, let's say the trigger was the phrase 'take a
 hike'. Now, what if Player_X and Player_Y were bantering back and forth in
-tells, and as Player_X walks into the room with Mobbie, he TELL's Player_Y 
+tells, and as Player_X walks into the room with Mobbie, he TELL's Player_Y
 "aww Frank, take a hike will ya?". Suddenly, funking things are happening to
 Player_X.
- 
+
 RAND - A rand program is a random program that kicks in based on a percentage
-that is set by you upon it's creation. Every round, the game checks the rand 
+that is set by you upon it's creation. Every round, the game checks the rand
 prog's percentage against a random generator. When they match, the prog kicks
 in. A rand prog will not kick in at all unless there is at least one player
 in the area (with 'area' signifying the area range in which the prog resides).
- 
+
 Continued on page 4-6. Type Look 4-6.
- 
+
 ~
 #ENDEXDESC
 
@@ -1196,7 +1196,7 @@ Continued on page 4-6. Type Look 4-6.
 ExDescKey    4-6~
 ExDesc       (4-6)
                                  TRIGGERS (cont'd...)
- 
+
 The number of players in an area has no bearing on the frequency of the prog
 kicking in. There has been a general misconception amongst some builders that
 the rand prog increases in triggering frequency as more and more players enter
@@ -1205,13 +1205,13 @@ the $r variable that is quite often used in rand and other progs. This will be
 discussed in the chapter on Variables.
 Some experimentation will be required for you to see what rand setting will be
 appropriate for each one that you create. Most rand progs have a setting of 5
-or less percent. Anything higher generally causes spammage for players in the 
-vicinity of the prog. But, again, this will depend on the nature of the 
+or less percent. Anything higher generally causes spammage for players in the
+vicinity of the prog. But, again, this will depend on the nature of the
 intended prog, and your preferance.
 Sometimes, even a rand setting of 1% may seem too frequent for your tastes. If
 such is the case, look into using a more specific triggering device. No one
 trigger will fit all situations.
- 
+
 ~
 #ENDEXDESC
 
@@ -1237,7 +1237,7 @@ Flags    nomob~
 Desc     Here at the eastern edge of the forest of Haon Dor, the thick tangle of
 trees stretching to the west forms an eerie darkness, seeming to quell
 whatever light dares to make its presence known.  The mighty western gate
-of Darkhaven, beckons to you just a few minute's walk to the east, and a 
+of Darkhaven, beckons to you just a few minute's walk to the east, and a
 narrow trail runs west from this point, overhung by the branches of the
 forest's ancient trees and vanishing quickly into the darkness.
 ~
@@ -3662,11 +3662,11 @@ Arglist   100~
 Comlist   mpechoat $n A huge, poisonous spider drops from above!
 mpechoat $n A huge, poisonous spider drops from above!
 mpechoat $n A huge, poisonous spider drops from above!
- 
+
 mpechoat $n The huge, poisonous spider stings you!  You resist the poison!
 mpechoat $n The huge, poisonous spider stings you!  You are poisoned!
 mpechoat $n The huge, poisonous spider stings you!  You are poisoned!
- 
+
 mpechoat $n You've fallen, and you can't get up!!!!!
 ~
 #ENDPROG

@@ -984,7 +984,7 @@ Progtype  bribe_prog~
 Arglist   1000~
 Comlist   say OHHH MY!!!
 mpecho The beggar suddenly clutches his chest and doubles over.
-mpecho In the blink of an eye, he is dead. 
+mpecho In the blink of an eye, he is dead.
 mpecho The surprise and shock must have been too much for him.
 mpat 21194 mpforce cleric mpat beggarprog mppurge beggarprog
 ~
@@ -1849,7 +1849,7 @@ else
   mpechoaround $n $I draws close to $n and says something.
   mpechoat $n $I matter-of-factly says, '45,000 gold pieces.'
 endif
- 
+
 ~
 #ENDPROG
 
@@ -2832,7 +2832,7 @@ woman kneeling at the foot of a grave, mourning the loss of her child.
 As tears stream down her face, she finds the arms of an angel wrapped
 around her, seeming to comfort her in her hour of despair.  Suddenly,
 everything about you shifts and you find yourself becoming part of
-the painting, screaming as the angel of darkness drags you, too, 
+the painting, screaming as the angel of darkness drags you, too,
 unto the unholy grounds of the dead.
 ~
 #ENDEXDESC
@@ -2950,67 +2950,67 @@ Stats    1 45000 4500 0 0
 ExDescKey    parchment~
 ExDesc       You find you are suddenly able to read the ancient words transcribed upon the
 piece of parchment.  The more you read, the more visible the words become...
- 
+
                    Strategy & Tactic of the Ancient Deadly
- 
+
 This parchment is intended for those engaged in pkilling, the deadly path,
 but many of the tactics outlined here may be useful in other circumstances,
 also.  The following details the contents of this parchment:
- 
- 
+
+
 1.  Legend                          4.  Spells/Skills and Immunties/Death Traps
 2.  Important Suggestions           5.  Disarm and Backstab
 3.  Preperation and Area Knowledge  6.  Config +FLEE and Miscellaneous Tidbits
- 
- 
+
+
 To view a topics, simply type the number of the item you wish to read.
- 
+
 ~
 #ENDEXDESC
 
 #EXDESC
 ExDescKey    1~
 ExDesc       The Legend of the Parchment
- 
+
 During the excavation for New DarkHaven, a chest of weapons and artifacts
 was uncovered, was concluded to have originated with an ancient clan of
 pkillers...
- 
+
 All the weapons of this clan with shiny metal surfaces had been covered
 by black tar.  The conclusion was that the clan had attempted to avoid
 detection in sunlight by preventing the blades of their weapons from
 reflecting the sun's rays.
- 
+
 Because of this, it is believed the clan was known as the Black Knives,
 of which the only references to them now is in the lore of the Bards.
- 
+
 Hidden among the weapons and artifacts was a set of tattered parchments,
 which upon translation, appeared to be training material written by an
 ancient pkiller.  Although some of the information is now obsolete,
 the relevant portions were transcribed and made available in the
 parchment you now hold...
- 
+
 ~
 #ENDEXDESC
 
 #EXDESC
 ExDescKey    2~
 ExDesc       Three Important Suggestions
- 
+
 1.)  If possible, turn on your "capture session" capability.  This will
 help you improve your performance by reviewing your failures and your
 opponents tactics.
- 
+
 2.)  Some kind of macro facility is recommended.  Depending on your typing
 speed, this may be more important to some players than others.  In general,
 if one player uses macros and another does not, the player using macros
 has a distinct (speed) advantage.
- 
+
 3.)  This game is a social place.  Players who share info with other
 players tend to do much better than solitary players.  The information here
 is intended to be sparse.  To fully understand the items discussed here, it
 is wise to talk the things mentioned here over with other players.
- 
+
 ~
 #ENDEXDESC
 
@@ -3021,7 +3021,7 @@ will often defeat a stronger player who is not.  Preparation includes being
 shielded and having your weapons wielded at all times when you are not in a
 safe place.  It also means having the spells you need and being able to
 quickly regenerate a shield or spell if it wears out.
- 
+
 You must carry scrolls, potions and other objects that will give you spells
 and heals and you must be prepared to get them and use them instantly.  This
 means you have to carry some in your inventory and some in containers.  You
@@ -3029,36 +3029,36 @@ need to have macros set up to get them and use them.  If you do not use
 macros, you need to know which items are stored in which containers so you
 can get them instantly.  When attacked by surprise, you cannot afford to
 start fumbling around hunting for supplies -- you will likely die.
- 
+
 How do you get all these scrolls, potions and other items?  Well, mages and
 clerics can brew potions and scribe scrolls of any spell for any player.  If
 you do not have a mage or cleric, you'll need to co-operate with other
 players to learn where to buy them or how to find other equivalent objects.
- 
+
 (Type look 3A for Area Knowledge)
- 
+
 ~
 #ENDEXDESC
 
 #EXDESC
 ExDescKey    3a~
 ExDesc       Area Knowledge
- 
+
 Area Knowledge is important to survival whether engaging in pkilling or mob
 killing.  You should try to learn as much about an area before attempting
 to operate in it.  Know nearby safe zones and where you can or cannot
 recall from.  This knowledge may save you in the future.
- 
+
 ~
 #ENDEXDESC
 
 #EXDESC
 ExDescKey    4~
 ExDesc       Spells and Skills
- 
+
 The following is a list of spells and skills that you should understand and
 be able to use:
- 
+
 Shields        - sanctuary, iceshield, fireshield, shockshield.
 Detection      - detect invis, detect hidden, true sight, scry, faerie fog.
 Defensive      - armor, bless, shield, stone skin, protection, heal, invis.
@@ -3067,16 +3067,16 @@ Movement       - float, fly, aqua breath, pass door.
 Miscellaneous  - astral walk, mist walk, plant pass, solar flight, summon,
                  farsight, kindred strength, create spring.
 Skills         - backstab, scan, pick lock, stun, disarm.
-                  
+
 (Look 4A for Dealing with Immunities and Death Traps)
- 
+
 ~
 #ENDEXDESC
 
 #EXDESC
 ExDescKey    4a~
 ExDesc       Dealing with Immunities
- 
+
 Some players and mobs are immune to different types of weapons and spells.
 It's a good idea to carry a few different kinds of weapons and be prepared
 to use a few different kinds of offensive spells.  It is important during a
@@ -3085,10 +3085,10 @@ your weapon is constantly "missing" (not dodged or parried, but missing),
 be ready to switch to another weapon.  If your fireball constantly misses,
 try a different kind of spell.  There are many, including lightning bolt,
 burning hands, color spray, energy drain and many others to choose from.
- 
- 
+
+
 Avoiding Death Traps and Other Nasty Surprises
- 
+
 When you are in an unfamiliar place, it is a good idea to look ahead before
 entering a new room.  Use scry or scan to do this.  If you see a room that
 has no exits, you need to be cautions because it might be a death trap.  If
@@ -3104,7 +3104,7 @@ dividends in many ways.
 #EXDESC
 ExDescKey    5~
 ExDesc       Disarm
- 
+
 If you can disarm an opponent and take their weapon, you can get a great
 advantage.  This tactic is a little over-rated because your opponent may
 have a good grip on their weapon or may have extra weapons.  The effort
@@ -3112,31 +3112,31 @@ you put into disarming them takes away from other tactics you should be
 using instead.  Disarming mobs can sometimes be a bad move because some
 mobs hit much harder when disarmed.  If you must try this skill, perhaps
 you should try it only once or twice in a fight and then move on.
- 
- 
+
+
 Backstab
- 
+
 If you can backstab an opponent to start a fight, you should certainly try
 it.  In order to be backstabbed, however, an opponent must be at full hit
 points.  If they never eat or drink (a good tactic against backstabbing),
 they will always be a few hp below maximum.  You can always start a fight
 by healing your opponent in the hopes of bringing them to full hit points,
 then backstab them.  Naughty but Nice!
- 
+
 ~
 #ENDEXDESC
 
 #EXDESC
 ExDescKey    6~
 ExDesc       Config +FLEE
- 
+
 Many players like this until they flee into a death trap.  In general, it's
 a bad idea.  You are usually better off to recall than to flee.  If you have
 problems recalling, as a last resort, you can try teleport.
- 
- 
+
+
 Miscellaneous Tidbits
- 
+
 The susceptibility spells, (Razorbait, Swordbait, Winter Mist, Blazebane,
 Ethereal Funnel) and the resistance spells, (Dragonskin, Demonskin, Inner
 Warmth, Blazeward, Ethereal Shield) are of lesser value and you should
@@ -3145,12 +3145,12 @@ aspects of combat and strategy.  Suscpetibility spells may be useful when
 fighting a known mob that takes a long time to defeat, as they tend to
 reduce the time somewhat.  Spells like Eldritch Sphere, Antimagic Shell,
 Shadowform and Valiance are also best left for specialized uses.
- 
+
 There are also some miscellaneous skills which are best left for specialized
 use - (kick, punch, bash, circle).  Circle appears to be a wonderful skill,
 but there are problems with it.  It only works in certain circumstances and
 it locks you out (lags the circler) for a round or two.
- 
+
 ~
 #ENDEXDESC
 
@@ -4277,7 +4277,7 @@ Vnum     21027
 Name     Falcon Road~
 Sector   city~
 Flags    nosummon~
-Desc     You are walking down a poorer section of Falcon Road.  The cobbled roads 
+Desc     You are walking down a poorer section of Falcon Road.  The cobbled roads
 seem unkept and dirty, definitely unusual in this city which represents
 hope and order.  The street ranges to the north and south.
 ~
@@ -4744,7 +4744,7 @@ Vnum     21040
 Name     Horizon Road~
 Sector   city~
 Flags    nosummon~
-Desc     Here the city's inn stands to the south, and you make note to remember 
+Desc     Here the city's inn stands to the south, and you make note to remember
 this location for later.  Gazing to the east and west, you can see nothing
 but Horizon Road.
 ~
@@ -6597,7 +6597,7 @@ Vnum     21093
 Name     On a Trail Rounding Darkhaven~
 Sector   city~
 Flags    nosummon~
-Desc     The long dirt road curves around the northwestern corner of Darkhaven 
+Desc     The long dirt road curves around the northwestern corner of Darkhaven
 just north of here.  A gentle sea breeze cools your skin, coming from
 the northwest.  The lengthy trail also continues to the south.
 ~
@@ -7138,7 +7138,7 @@ Name     Outside the Eastern Gate~
 Sector   city~
 Flags    nomob nosummon~
 Desc     You are standing just ouside the eastern gate of Darkhaven.  Soldiers walk
-the city's walls, keeping guard against whatever may come.  A road runs 
+the city's walls, keeping guard against whatever may come.  A road runs
 to the north and south around the city walls.
 ~
 #EXIT
@@ -8113,10 +8113,10 @@ Name     A Luxurious Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
 Desc     You are in a fairly luxurious room.  A mirror hangs on the eastern wall,
-reflecting your staring visage.  Paintings and tapestries hang from the 
-stone walls, making you feel as though you were in a castle.  A large bed 
-which could easily fit three has been set against the southern wall, and 
-a great fire burns quietly in the fireplace in the west wall. 
+reflecting your staring visage.  Paintings and tapestries hang from the
+stone walls, making you feel as though you were in a castle.  A large bed
+which could easily fit three has been set against the southern wall, and
+a great fire burns quietly in the fireplace in the west wall.
 ~
 #EXIT
 Direction north~
@@ -8179,7 +8179,7 @@ Vnum     21149
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, so simple that you are slightly 
+Desc     You are in a simple room of the inn, so simple that you are slightly
 surprised at its low quality, even for the price you paid.  An uncomfortable
 wooden bed sits in a corner, a small vanity mirror is lying on a desk, and
 more cheap paintings decorate the room's walls.  The door to the north leads
@@ -8201,7 +8201,7 @@ Vnum     21150
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, so simple that you are slightly 
+Desc     You are in a simple room of the inn, so simple that you are slightly
 surprised at its low quality, even for the price you paid.  An uncomfortable
 wooden bed sits in a corner, a small vanity mirror is lying on a desk, and
 more cheap paintings decorate the room's walls.  The door to the south
@@ -8270,7 +8270,7 @@ Vnum     21152
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, so simple that you are slightly 
+Desc     You are in a simple room of the inn, so simple that you are slightly
 surprised at its low quality, even for the price you paid.  An uncomfortable
 wooden bed sits in a corner, a small vanity mirror is lying on a desk, and
 more cheap paintings decorate the room's walls.  The door to the south leads
@@ -8292,7 +8292,7 @@ Vnum     21153
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, so simple that you are slightly 
+Desc     You are in a simple room of the inn, so simple that you are slightly
 surprised at its low quality, even for the price you paid. An uncomfortable
 wooden bed sits in a corner, a small vanity mirror is lying on a desk, and
 more cheap paintings decorate the room's walls.  The door to the north leads
@@ -8314,9 +8314,9 @@ Vnum     21154
 Name     A Luxurious Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a luxurious room.  You whistle tunelessly as you enjoy the 
+Desc     You are in a luxurious room.  You whistle tunelessly as you enjoy the
 various splendors of the expensive room.  A mirror hangs on the eastern
-wall, reflecting your staring visage.  Paintings and tapestries hang from 
+wall, reflecting your staring visage.  Paintings and tapestries hang from
 the stone walls, making you feel as though you were in a castle.  A large
 bed which could easily fit three has been set against the southern wall,
 and a great fire burns quietly in the fireplace in the west wall.
@@ -8337,7 +8337,7 @@ Vnum     21155
 Name     A Plain Hallway~
 Sector   inside~
 Flags    nomob indoors nosummon noastral~
-Desc     You walk through a bland hallway in the inn.  A dozen paintings have been 
+Desc     You walk through a bland hallway in the inn.  A dozen paintings have been
 hung on the walls, although they are not well done and were probably extras
 given away by Darkhaven Art Gallery.  Doors to the north and south lead to
 the inn's more simple rooms, while the corridor stretches to the east and
@@ -8382,8 +8382,8 @@ Vnum     21156
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, and are slightly surprised to see 
-that the chamber is of such a low quality, even for the price you paid.  
+Desc     You are in a simple room of the inn, and are slightly surprised to see
+that the chamber is of such a low quality, even for the price you paid.
 An uncomfortable wooden bed sits in a corner, while a vanity mirror is
 propped up on a desk and more of the same cheap paintings decorate the
 room's walls.  A door to the south leads back out into the hallway.
@@ -8404,10 +8404,10 @@ Vnum     21157
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, and are slightly surprised to see 
-that the chamber is of such a low quality, even for the price you paid.  
-An uncomfortable wooden bed sits in a corner, while a vanity mirror is 
-propped up on a desk and more of the same cheap paintings decorate the 
+Desc     You are in a simple room of the inn, and are slightly surprised to see
+that the chamber is of such a low quality, even for the price you paid.
+An uncomfortable wooden bed sits in a corner, while a vanity mirror is
+propped up on a desk and more of the same cheap paintings decorate the
 room's walls.  A door to the north leads back out into the hallway.
 ~
 #EXIT
@@ -8426,10 +8426,10 @@ Vnum     21158
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, and are slightly surprised to see 
-that the chamber is of such a low quality, even for the price you paid.  
-An uncomfortable wooden bed sits in a corner, while a vanity mirror is 
-propped up on a desk and more of the same cheap paintings decorate the 
+Desc     You are in a simple room of the inn, and are slightly surprised to see
+that the chamber is of such a low quality, even for the price you paid.
+An uncomfortable wooden bed sits in a corner, while a vanity mirror is
+propped up on a desk and more of the same cheap paintings decorate the
 room's walls.  A door to the north leads back out into the hallway.
 ~
 #EXIT
@@ -8495,10 +8495,10 @@ Vnum     21160
 Name     A Plain Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a simple room of the inn, and are slightly surprised to see 
+Desc     You are in a simple room of the inn, and are slightly surprised to see
 that the chamber is of such a low quality, even for the price you paid.
 An uncomfortable wooden bed sits in a corner, while a vanity mirror is
-propped up on a desk and more of the same cheap paintings decorate the 
+propped up on a desk and more of the same cheap paintings decorate the
 room's walls.  A door to the south leads back out into the hallway.
 ~
 #EXIT
@@ -8517,12 +8517,12 @@ Vnum     21161
 Name     A Luxurious Room~
 Sector   inside~
 Flags    indoors private nosummon noastral~
-Desc     You are in a luxurious room.  You whistle tunelessly as you enjoy the 
-various splendors of the expensive room.  A mirror hangs on the eastern 
-wall, reflecting your staring visage.  Paintings and tapestries hang from 
-the stone walls, making you feel as though you were in a castle.  A large 
-bed which could easily fit three has been set against the southern wall, 
-and a small fire burns brightly in a fireplace in the west wall. 
+Desc     You are in a luxurious room.  You whistle tunelessly as you enjoy the
+various splendors of the expensive room.  A mirror hangs on the eastern
+wall, reflecting your staring visage.  Paintings and tapestries hang from
+the stone walls, making you feel as though you were in a castle.  A large
+bed which could easily fit three has been set against the southern wall,
+and a small fire burns brightly in a fireplace in the west wall.
 ~
 #EXIT
 Direction east~
@@ -8541,8 +8541,8 @@ Name     A Shadowy Room Covered With Blood~
 Sector   inside~
 Flags    indoors nosummon noastral~
 Desc     You have entered a shadowy room literally smeared with scarlet stains.
-The stone walls of the square chamber are covered with the blood of 
-innocents, and you smile as you remember your last feast.  As you look 
+The stone walls of the square chamber are covered with the blood of
+innocents, and you smile as you remember your last feast.  As you look
 around you notice a pretty virgin has been left here for you.
 ~
 #EXIT
@@ -9332,7 +9332,7 @@ Sector   city~
 Flags    nomob nosummon~
 Desc     You travel through a small forest along a path leading toward two unique
 structures, one atop a hill to the east, one a short distance to the
-north.  The path becomes a hill to the east, while the southwestern path 
+north.  The path becomes a hill to the east, while the southwestern path
 leads back to the Darkhaven Square. ~
 #EXIT
 Direction east~
@@ -9898,7 +9898,7 @@ Flags    nosummon~
 Desc     You are walking down what remains of a cobbled road, picking your way
 through the debris which clogs the unkempt street.  To the east is the
 only remaining building of the concourse, as well as the ancient tree
-of Elm Street. 
+of Elm Street.
 ~
 #EXIT
 Direction east~
@@ -9923,7 +9923,7 @@ Sector   field~
 Flags    nomob nosummon~
 Desc     You are standing just outside the gates of the ancient Darkhaven graveyard.
 A shiver runs down your spine as you remember the howling undead residing
-in the lower chambers of the place.  A path leads southward into the 
+in the lower chambers of the place.  A path leads southward into the
 graveyard, while the ruins of the concourse are to the north.
 ~
 #EXIT
@@ -9968,7 +9968,7 @@ Vnum     21295
 Name     The Young Adventurer's Necessities~
 Sector   inside~
 Flags    nomob indoors nosummon~
-Desc     Water skins, rations and torches hang from the walls:  all necessary to 
+Desc     Water skins, rations and torches hang from the walls:  all necessary to
 survival when adventuring.  A stack of books which have been designed to
 help the young adventurer lie stacked in the rear of the shop.  To the
 west is the entrance to the Darkhaven Academy.
@@ -10160,15 +10160,15 @@ ExDesc       The plaque reads:
   Charming, bold, confuses many,
   Luck with the one who escapes me,
   Dead be my foe, my enemy.
- 
+
 -Lord Rennard, March 1996
- 
+
 I'd like to say thanks to Thoric for creating and maintaining an
 excellent mud, to Dominus for some amazing administrative work,
 to the coders for all the unique gadgets, to the builders for
 creating a lush game world, to the immortals for upholding the
 law and to the players for making it all worth it.
- 
+
 I would also like to extend a special thanks to Haus, who provided
 an enormous supply of ideas through the original new DH, and to
 Blodkai, for endless insight and support.
@@ -11238,7 +11238,7 @@ Sector   inside~
 Flags    nomob indoors donation clanstoreroom nosummon noastral~
 Desc     As you enter this room, a strong feeling of charity washes over your very
 life and soul.  The Chamber of Bounty is a darkened room, illuminated only
-by torches fixed to the walls held by antiqued sconce holders.  All around 
+by torches fixed to the walls held by antiqued sconce holders.  All around
 you lie items donated by your fellow guild members, and those items that
 may seem useless to one may be invaluable to others.  Precious armours,
 treasures and pieces of magic lie here, and more are certainly welcome to

@@ -310,7 +310,7 @@ Comlist   tell $n Welcome, $n...
 grin
 tell $n Have you come to meet your DOOM?!?!
 muhaha
- 
+
 ~
 #ENDPROG
 
@@ -696,8 +696,8 @@ Desc      A pathway meaders into the forest...
 Vnum     3504
 Name     On a Long, Rusted Bridge~
 Sector   city~
-Desc     Much reluctance plagues your thoughts as you stumble onto the old bridge 
-leading south into the Black Forest, in which there is rumored to be an 
+Desc     Much reluctance plagues your thoughts as you stumble onto the old bridge
+leading south into the Black Forest, in which there is rumored to be an
 ancient mountain, within which lies a labyrinth of untold riches. None
 who have ever gone looking for the treasure, though, have returned
 to verify the rumors (or perhaps chose for some reason to be silent).
@@ -726,13 +726,13 @@ Reset O 0 3511 1 3504
 #EXDESC
 ExDescKey    sign~
 ExDesc       The sign, covered with a strange green substance, reads:
- 
+
                         B E W A R E ! ! !
- 
+
        THERE BE MEAN, VICIOUS GOBLINS CLOSE BY IN THE SOUTH!
- 
+
                       PROCEED AT OWN RISK
- 
+
 ~
 #ENDEXDESC
 
@@ -2825,17 +2825,17 @@ ToRoom    3579
 #EXDESC
 ExDescKey    sign~
 ExDesc       The sign, worn and torn throughout the years, reads:
- 
- 
+
+
                   DO NOT feed the rodents!!
- 
+
           (Management assumes no responsibility for injuries
            that result from negligent rodent relations)
- 
- 
- 
+
+
+
                                              - Jed
- 
+
 ~
 #ENDEXDESC
 
@@ -3042,7 +3042,7 @@ Name     Along a Quiet Trail~
 Sector   field~
 Desc     You travel down a quiet, narrow trail through the forest.  The sounds of
 civilization can be heard roughly north of here, while the forest changes
-gradually to the south. 
+gradually to the south.
 ~
 #EXIT
 Direction south~
@@ -3066,7 +3066,7 @@ Name     A Quiet Trail~
 Sector   field~
 Desc     You travel down a quiet, narrow trail through the forest.  The sounds of
 civilization can be heard roughly north of here, while the forest changes
-gradually to the south. 
+gradually to the south.
 ~
 #EXIT
 Direction north~
