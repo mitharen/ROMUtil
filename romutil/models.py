@@ -312,7 +312,7 @@ ROOM_INDOORS_FLAG = 8
 
 
 def has_indoors_flag(room_flags: Any) -> bool:
-    """Return True if room_flags includes ROOM_INDOORS (bit 8 or ROM ASCII flag 'D')."""
+    """Return True if room_flags includes ROOM_INDOORS (bit 8, ROM ASCII flag 'D', or named 'indoors')."""
     if isinstance(room_flags, int):
         return bool(room_flags & ROOM_INDOORS_FLAG)
     if isinstance(room_flags, str):
@@ -321,10 +321,16 @@ def has_indoors_flag(room_flags: Any) -> bool:
             return False
         for part in s.split("|"):
             part = part.strip()
+            if not part:
+                continue
             if part.lstrip("-").isdigit():
                 if int(part) & ROOM_INDOORS_FLAG:
                     return True
-            elif "D" in part:
+                continue
+            tokens = part.split()
+            if any(tok.lower() == "indoors" for tok in tokens):
+                return True
+            if len(tokens) == 1 and "D" in part:
                 return True
     return False
 
@@ -334,14 +340,17 @@ def normalize_room_terrain(
     room_flags: Any = 0,
     dialect: AreaDialect | str = AreaDialect.ROM,
 ) -> TerrainType:
-    """Normalize a room's terrain; the room-level INDOORS flag forces ``INSIDE``.
+    """Normalize a room's terrain; the room-level INDOORS flag forces ``INSIDE`` for surface or unset terrains.
 
     The raw ``sector`` is preserved on the room and then only conveys relative
-    movement difficulty.
+    movement difficulty. Distinct non-surface sectors such as ``UNDERGROUND`` are kept.
     """
-    if has_indoors_flag(room_flags):
+    base = normalize_sector(sector, dialect)
+    if has_indoors_flag(room_flags) and (
+        is_surface_terrain(base) or base in (TerrainType.UNUSED, TerrainType.UNKNOWN)
+    ):
         return TerrainType.INSIDE
-    return normalize_sector(sector, dialect)
+    return base
 
 
 def get_terrain_scale(

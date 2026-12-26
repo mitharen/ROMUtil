@@ -227,7 +227,7 @@ def build_area_json(
             try:
                 dir_name = Direction(dir_int).name
             except (ValueError, KeyError):
-                dir_name = str(dir_attr)
+                dir_name = "somewhere" if dir_int == 10 else str(dir_attr)
 
             target = getattr(e, "target_vnum", None)
             dst_val = (

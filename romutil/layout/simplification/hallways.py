@@ -13,6 +13,7 @@ from romutil.layout.ir import (
     LayoutEdge,
     LayoutGraph,
     SimplifiedGraph,
+    direction_to_displacement,
     get_edge_displacement,
 )
 from romutil.models import Direction, compute_room_footprints, is_surface_terrain
@@ -537,6 +538,11 @@ class HallwayCompactor:
             # Must be collinear and opposite at v:
             # exit to u and exit to w must be opposite
             if d_vu.invert() != d_vw:
+                continue
+
+            # Keep diagonal degree-2 chains uncompacted so clearance constraints apply on every room.
+            d_disp = direction_to_displacement(d_vu)
+            if sum(1 for c in d_disp if c != 0) != 1:
                 continue
 
             collinear_candidates.add(v)

@@ -180,18 +180,20 @@ class TestGalleryAssetsGeneration:
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
         from scripts.build_pages import resolve_candidate_areas, generate_index_html
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 15
+        assert len(candidates) == 17
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
             "arachnos",
             "astral",
             "chapel",
+            "darkhaven_region",
             "galaxy",
             "midgaard",
             "midgaard_region",
             "midgaard_region_hints",
             "midgaard_region_scaled",
             "moria",
+            "newdark",
             "newthalos",
             "nirvana",
             "school",
@@ -207,6 +209,30 @@ class TestGalleryAssetsGeneration:
             assert isinstance(path, Path)
             assert path.is_file()
             assert not is_dir
+
+        # Verify SmaugFUSS single and composite showcase entries resolve from tests/fixtures/smaug
+        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        smaug_single = [c for c in candidates if c[0] == "SmaugFUSS"]
+        assert len(smaug_single) == 1
+        assert smaug_single[0][1] == "newdark"
+        assert smaug_single[0][2] == smaug_dir / "newdark.are"
+        assert smaug_single[0][2].is_file()
+        assert not smaug_single[0][3]
+
+        smaug_comp = [c for c in candidates if c[0] == "SmaugFUSS / Composite"]
+        assert len(smaug_comp) == 1
+        assert smaug_comp[0][1] == "darkhaven_region"
+        assert isinstance(smaug_comp[0][2], list)
+        assert [p.name for p in smaug_comp[0][2]] == [
+            "newdark.are",
+            "midennir.are",
+            "haon.are",
+            "grave.are",
+            "pixie.are",
+            "sewer.are",
+        ]
+        assert all(p.parent == smaug_dir and p.is_file() for p in smaug_comp[0][2])
+        assert not smaug_comp[0][3]
 
         # Verify composite showcase clusters
         comp_candidates = [c for c in candidates if c[0] == "ROM 2.4 / Composite"]
@@ -378,7 +404,12 @@ class TestGalleryAssetsGeneration:
         retired_fixtures = {"ackmud", "anatolia", "circlemud", "circle_world", "envy20", "merc22", "rom24", "smaug"}
         assert discovered_names.isdisjoint(retired_fixtures)
         for cat, name, path, is_dir in candidates:
-            assert cat in ("ROM 2.4 / QuickMUD", "ROM 2.4 / Composite")
+            assert cat in (
+                "ROM 2.4 / QuickMUD",
+                "ROM 2.4 / Composite",
+                "SmaugFUSS",
+                "SmaugFUSS / Composite",
+            )
             if isinstance(path, list):
                 assert all(p.is_file() for p in path)
             else:
@@ -1356,3 +1387,71 @@ class TestNegativeAndBoundaryCases:
 
         with pytest.raises(FileNotFoundError):
             validate_html_viewer_file(tmp_path / "phantom.html")
+
+
+@pytest.mark.slow
+@pytest.mark.integration
+class TestSmaugFussShowcaseIntegration:
+    """Integration verification for bundled SmaugFUSS fixtures and viewers."""
+
+    def test_smaugfuss_fixtures_merge_and_newdark_solve_and_render(self, tmp_path):
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.models import AreaDialect, merge_areas
+        from romutil.parser import parse_file
+        from romutil.renderers import render_map
+        from romutil.types import LayoutOptions, WorldGraph
+
+        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        filenames = (
+            "newdark.are",
+            "midennir.are",
+            "haon.are",
+            "grave.are",
+            "pixie.are",
+            "sewer.are",
+        )
+        parsed = []
+        for fname in filenames:
+            area_path = smaug_dir / fname
+            assert area_path.is_file(), f"Missing bundled SmaugFUSS fixture: {fname}"
+            area = parse_file(str(area_path))
+            assert area.dialect == AreaDialect.SMAUG
+            parsed.append(area)
+
+        merged = merge_areas(parsed, title="darkhaven_region")
+        assert len(merged.rooms) == 665
+
+        newdark_graph = WorldGraph.from_area_data(parsed[0])
+        assert len(newdark_graph.rooms) == 257
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(newdark_graph, LayoutOptions(timeout_seconds=30))
+        assert len(layout.coordinates) == 257
+        coords = list(layout.coordinates.values())
+        assert len(set(coords)) == len(coords)
+
+        diag_vectors = {
+            6: (1, 1),
+            7: (-1, 1),
+            8: (1, -1),
+            9: (-1, -1),
+        }
+        for room in newdark_graph.rooms.values():
+            c1 = layout.coordinates[room.vnum]
+            for ex in room.exits:
+                if ex.direction in diag_vectors and ex.dst_vnum in layout.coordinates:
+                    c2 = layout.coordinates[ex.dst_vnum]
+                    sx, sy = diag_vectors[ex.direction]
+                    assert (c2.x - c1.x) * sx > 0
+                    assert (c2.y - c1.y) * sy > 0
+                    assert c2.z == c1.z
+
+        html_out = tmp_path / "newdark.html"
+        webgl_out = tmp_path / "newdark_3d.html"
+        svg_out = tmp_path / "newdark.svg"
+        render_map(newdark_graph, layout, html_out, fmt="html")
+        render_map(newdark_graph, layout, webgl_out, fmt="webgl")
+        render_map(newdark_graph, layout, svg_out, fmt="svg")
+        validate_html_viewer_file(html_out)
+        validate_webgl_viewer_file(webgl_out)
+        validate_svg_file(svg_out)

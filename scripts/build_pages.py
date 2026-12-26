@@ -100,6 +100,25 @@ COMPOSITE_SHOWCASE_AREAS = (
     ),
 )
 
+SMAUG_SHOWCASE_AREAS = ("newdark.are",)
+
+_DARKHAVEN_REGION_FILES = (
+    "newdark.are",
+    "midennir.are",
+    "haon.are",
+    "grave.are",
+    "pixie.are",
+    "sewer.are",
+)
+
+SMAUG_COMPOSITE_SHOWCASE_AREAS = (
+    (
+        "SmaugFUSS / Composite",
+        "darkhaven_region",
+        _DARKHAVEN_REGION_FILES,
+    ),
+)
+
 
 class CandidateArea(tuple):
     """Represents a discovered candidate area or composite cluster for gallery page generation.
@@ -209,6 +228,35 @@ def resolve_candidate_areas() -> list[CandidateArea]:
                         cat,
                         comp_name,
                         resolved_files,
+                        False,
+                        solver_timeout=comp_timeout,
+                        terrain_scales=comp_scales,
+                        relationships=resolved_rels,
+                    )
+                )
+
+    # Discover SmaugFUSS single and composite showcase areas strictly from tests/fixtures/smaug
+    smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+    if smaug_dir.is_dir():
+        for name in SMAUG_SHOWCASE_AREAS:
+            area_file = smaug_dir / name
+            if area_file.is_file():
+                candidates.append(CandidateArea("SmaugFUSS", area_file.stem, area_file, False))
+        for item in SMAUG_COMPOSITE_SHOWCASE_AREAS:
+            cat = item[0]
+            comp_name = item[1]
+            filenames = item[2]
+            comp_timeout = item[3] if len(item) > 3 else None
+            comp_scales = item[4] if len(item) > 4 else None
+            comp_rels = item[5] if len(item) > 5 else None
+            resolved_rels = tuple(REPO_ROOT / p for p in comp_rels) if comp_rels else ()
+            paths = [smaug_dir / fname for fname in filenames]
+            if all(p.is_file() for p in paths):
+                candidates.append(
+                    CandidateArea(
+                        cat,
+                        comp_name,
+                        paths,
                         False,
                         solver_timeout=comp_timeout,
                         terrain_scales=comp_scales,

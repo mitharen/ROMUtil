@@ -379,7 +379,7 @@ function toggleElevation(z) {
                     try:
                         exit_names.append(Direction(dir_val).name)
                     except (ValueError, KeyError):
-                        exit_names.append(str(dir_attr))
+                        exit_names.append("somewhere" if dir_val == 10 else str(dir_attr))
 
                 etext = "Exits: " + ", ".join(exit_names)
                 desc = room.description.split("\n") + [etext]

@@ -1833,3 +1833,35 @@ class TestWebGLRenderer:
             assert "overflow: hidden;" in html
             assert "max-width: 70%;" in html
             assert "headerTitleEl.title = mapData.area.name;" in html
+
+    def test_somewhere_exit_naming_and_viewer_diagonal_support(self, tmp_path):
+        ex_sw = Exit(direction=10, dst_vnum=200)
+        r1 = Room(vnum=100, name="Tree", description="Hollow trunk.", exits=(ex_sw,))
+        r2 = Room(vnum=200, name="Path", description="Forest path.")
+        g = WorldGraph(
+            rooms={100: r1, 200: r2},
+            exits=(ex_sw,),
+            header=AreaHeader(filename="gate.are", name="Gate", builder="B", vnum_min=100, vnum_max=200),
+        )
+        l = SolvedLayout(
+            coordinates={100: Coord3D(0, 0, 0), 200: Coord3D(1, 0, 0)},
+            diagnostics=LayoutDiagnostics(status=SolverStatus.OPTIMAL, duration_seconds=0.0),
+        )
+        payload = build_area_json(g, l)
+        assert payload["rooms"][0]["exits"][0]["direction"] == "somewhere"
+
+        svg_path = tmp_path / "somewhere.svg"
+        SVGRenderer().render(g, l, svg_path)
+        assert "Exits: somewhere" in svg_path.read_text(encoding="utf-8")
+
+        for renderer_fn in (generate_html_viewer, generate_webgl_viewer):
+            html = renderer_fn(payload)
+            assert "northeast: 'southwest'" in html
+            assert "southwest: 'northeast'" in html
+            assert "northwest: 'southeast'" in html
+            assert "southeast: 'northwest'" in html
+            assert "=== 'northeast'" in html
+            assert "=== 'northwest'" in html
+            assert "=== 'southeast'" in html
+            assert "=== 'southwest'" in html
+            assert "0.707" in html

@@ -181,6 +181,10 @@ class LayoutGraph:
             for exit_def in room.exits:
                 if exit_def.dst_vnum < 0:
                     continue
+                try:
+                    direction_to_displacement(exit_def.direction)
+                except ValueError:
+                    continue
                 edges.append(
                     LayoutEdge(
                         src=room.vnum,

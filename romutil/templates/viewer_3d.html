@@ -1226,7 +1226,18 @@
             const dstRoom = roomMap.get(ex.dst);
             let isOneWay = ex.one_way;
             if (isOneWay === undefined) {
-              const opp = { north: 'south', south: 'north', east: 'west', west: 'east', up: 'down', down: 'up' }[ex.direction];
+              const opp = {
+                north: 'south',
+                south: 'north',
+                east: 'west',
+                west: 'east',
+                up: 'down',
+                down: 'up',
+                northeast: 'southwest',
+                southwest: 'northeast',
+                northwest: 'southeast',
+                southeast: 'northwest',
+              }[ex.direction];
               isOneWay = !(dstRoom.exits || []).some(re => re.direction === opp && re.dst === srcRoom.vnum);
             }
             if (isOneWay) {
@@ -1496,6 +1507,10 @@
             else if (d === 'west') dx = -stubLen;
             else if (d === 'up') dy = stubLen * Math.max(0.7, zScale * 0.45);
             else if (d === 'down') dy = -stubLen * Math.max(0.7, zScale * 0.45);
+            else if (d === 'northeast') { dx = stubLen * 0.707; dz = -stubLen * 0.707; }
+            else if (d === 'northwest') { dx = -stubLen * 0.707; dz = -stubLen * 0.707; }
+            else if (d === 'southeast') { dx = stubLen * 0.707; dz = stubLen * 0.707; }
+            else if (d === 'southwest') { dx = -stubLen * 0.707; dz = stubLen * 0.707; }
             e.bx = gSrc.wx + dx; e.by = gSrc.wy + dy; e.bz = gSrc.wz + dz;
           }
         }

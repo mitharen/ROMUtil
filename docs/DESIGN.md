@@ -119,6 +119,7 @@ ROMUtil/
 │   │   └── simplification/      # Stage 2 graph reduction routines
 │   │       ├── hallways.py      # HallwayCompactor (degree-2 corridor compression)
 │   │       └── warps.py         # WarpSeverer (non-Euclidean cycle chord identification)
+│   ├── fuss_parser.py               # SmaugFUSS #FUSSAREA/#ENDAREA key-value parser
 │   ├── models.py                # Direction, Room, Exit, and AST domain models
 │   ├── parser.py                # PLY Lexer & LALR Parser with resilient dialect normalization
 │   ├── relationships.py         # External room relationship schemas & JSON loader
@@ -173,6 +174,12 @@ The ingestion subsystem processes text-based area files into strongly-typed AST 
   - Normalizes section boundaries within `normalize_dialect_buffer` to enforce canonical delimiter spacing without interfering with subsequent room blocks (`#ROOMS`) or resets (`#RESETS`).
   - PLY reductions in `Parser` map `#RESETMESSAGE` and `#FLAG` AST nodes into canonical `reset_message` and `flag` attributes on the `AreaData` domain model while maintaining full backward compatibility with standard ROM 2.4 and Merc-derived formats.
 
+- **SmaugFUSS `#FUSSAREA` Key-Value Ingestion — [`romutil/fuss_parser.py`](../romutil/fuss_parser.py)**:
+  - Dispatches SmaugFUSS `#FUSSAREA` / `#ENDAREA` documents (identified by `is_fussarea_buffer` via `#ENDAREADATA`, `#ENDROOM`, or `#ENDAREA` markers) to `parse_fussarea`, scanning line-by-line with strict validation for unclosed blocks, missing `#ENDAREA`, unterminated tilde strings, missing `Vnum`, and invalid exit fields.
+  - Parses `#AREADATA`, `#MOBILE` (`Stats1`–`Stats3`, `Specfun`, `ShopData`), `#OBJECT` (`Values`, `Stats`), `#ROOM`, nested `#EXIT` and `#EXDESC`, and skips nested `#MUDPROG ... #ENDPROG` blocks while collecting room-embedded and indented `Reset` entries into `AreaData.resets`.
+  - Maps named sectors and space-separated exit/room flags onto canonical `TerrainType` and exit lock bitmasks; `has_indoors_flag` recognizes numeric bitmasks, single-token ROM ASCII flag `D`, and named `indoors` tokens, while `normalize_room_terrain` overrides surface and `UNUSED`/`UNKNOWN` sectors to `TerrainType.INSIDE` so distinct non-surface sectors such as `TerrainType.UNDERGROUND` retain their subterranean classification.
+  - Decodes cardinal, intercardinal (`northeast`, `northwest`, `southeast`, `southwest`), and non-spatial `somewhere` (direction `10`) exits, preserving `somewhere` exits on `WorldGraph` and exporting their label in SVG and JSON outputs while excluding non-spatial directions from geometric layout edges.
+
 - **Dialect Normalization Layer (`detect_dialect`, `normalize_dialect_buffer`, `normalize_sector`)**:
   - Detects the area dialect (`AreaDialect`) from raw file markers prior to syntax normalization (or accepts an explicit override via `--dialect` / `dialect=...`).
   - Normalizes dialect-specific numeric room sectors into canonical `TerrainType` values during import using `DIALECT_SECTOR_TABLES`, ensuring downstream graph merging, JSON serialization, and HTML visualization operate on a uniform terrain taxonomy even across mixed-dialect composite worlds while preserving raw `Room.sector` values. Open ground-surface terrains (`CITY`, `FIELD`, `FOREST`, `HILLS`, `MOUNTAIN`, `WATER_SWIM`, `WATER_NOSWIM`, `DESERT`, `SWAMP`, `ICE`) are partitioned as `SURFACE_TERRAINS` and queried via `is_surface_terrain` (excluding `INSIDE`, `UNDERGROUND`, `AIR`, `LAVA`, `UNUSED`, and `UNKNOWN`).
@@ -207,7 +214,7 @@ flowchart LR
 
 #### Stage 1: Ingestion (`LayoutGraph`)
 - Ingests immutable `WorldGraph` records into internal `LayoutGraph`.
-- Extracts topological edges `LayoutEdge(src, dst, direction, weight=1, cut=False, displacement=None)` while filtering out negative sentinel destinations (`dst_vnum < 0`, such as ROM `-1` look-only description stubs) and preserving non-negative destinations (including DikuMUD Alfa VNUM `0`); raw `Exit` tuples on `WorldGraph` remain untouched for rendering and export.
+- Extracts topological edges `LayoutEdge(src, dst, direction, weight=1, cut=False, displacement=None)` while filtering out negative sentinel destinations (`dst_vnum < 0`, such as ROM `-1` look-only description stubs) and non-spatial exit directions (such as SMAUG direction `10` `somewhere`, where `direction_to_displacement` raises `ValueError`), preserving non-negative spatial destinations (including DikuMUD Alfa VNUM `0`); raw `Exit` tuples on `WorldGraph` remain untouched for rendering and export.
 - Synthesizes unit indoor (`TerrainType.INSIDE`) virtual anchor rooms in `LayoutGraph.virtual_rooms` for unloaded non-negative external destinations referenced by $\ge 2$ distinct rooms along $\ge 2$ distinct directions, coupling disconnected wings around shared external landmarks while leaving single-source and purely parallel single-direction external stubs unpromoted.
 - Applies optional external `RoomRelationship` specifications (`LayoutOptions.relationships`, defined in [`romutil/relationships.py`](../romutil/relationships.py)) whose endpoints resolve within loaded or synthesized `LayoutGraph.rooms` (ignoring unloaded external endpoints cleanly):
   - `spatial_link`: Inserts layout-only non-traversable `LayoutEdge`s (`metadata["traversable"] = False`, `metadata["external_relationship"] = True`) linking rooms without direct exits (such as bridges crossing over unconnected river cells), using custom 3D `displacement` vectors when spanning multiple axes.
@@ -217,7 +224,7 @@ flowchart LR
 #### Stage 2: Simplification (`GraphSimplifier`)
 Simplifies graph complexity while preserving topological invariants, outputting a `SimplifiedGraph`:
 - **`HallwayCompactor` (Degree-2 Compression)**:
-  - Identifies maximal paths of rooms with degree 2 having reciprocal collinear exits (e.g. East-West or North-South) whose intermediate terrain scale does not exceed either endpoint scale, excluding virtual anchor rooms, `external_relationship` / custom-displacement edges, and endpoints participating in `axis_constraints` from compaction.
+  - Identifies maximal paths of rooms with degree 2 having reciprocal collinear strictly 1-axis cardinal exits (e.g. East-West or North-South; multi-axis diagonal chains remain uncompacted so clearance constraints apply to every room) whose intermediate terrain scale does not exceed either endpoint scale, excluding virtual anchor rooms, `external_relationship` / custom-displacement edges, and endpoints participating in `axis_constraints` from compaction.
   - Compresses paths into single virtual edges representing `CorridorSegment` chains with terrain-aware minimum step lengths and transverse footprint extents.
   - Retains intermediate room sequences and per-room ground-surface flags (`intermediate_surface`) in corridor metadata for monotonic cumulative linear decompression during assembly and surface-layer clearance provenance.
   - Reduces the combinatorial decision vertex count prior to tree decomposition and MILP solving while preserving scale boundaries as explicit transition vertices.

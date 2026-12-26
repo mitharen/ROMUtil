@@ -2571,7 +2571,18 @@ __JSON_DATA__
             const dstRoom = roomMap.get(ex.dst);
             let isOneWay = ex.one_way;
             if (isOneWay === undefined) {
-              const oppDir = { north: 'south', south: 'north', east: 'west', west: 'east', up: 'down', down: 'up' }[ex.direction];
+              const oppDir = {
+                north: 'south',
+                south: 'north',
+                east: 'west',
+                west: 'east',
+                up: 'down',
+                down: 'up',
+                northeast: 'southwest',
+                southwest: 'northeast',
+                northwest: 'southeast',
+                southeast: 'northwest',
+              }[ex.direction];
               isOneWay = !(dstRoom.exits || []).some(re => re.direction === oppDir && re.dst === srcRoom.vnum);
             }
             if (isOneWay) {
@@ -2838,6 +2849,10 @@ __JSON_DATA__
             else if (e.direction === 'west') dx = -stubLen;
             else if (e.direction === 'up') { dx = stubLen * lift; dy = -stubLen * lift; }
             else if (e.direction === 'down') { dx = -stubLen * lift; dy = stubLen * lift; }
+            else if (e.direction === 'northeast') { dx = stubLen * 0.707; dy = -stubLen * 0.707; }
+            else if (e.direction === 'northwest') { dx = -stubLen * 0.707; dy = -stubLen * 0.707; }
+            else if (e.direction === 'southeast') { dx = stubLen * 0.707; dy = stubLen * 0.707; }
+            else if (e.direction === 'southwest') { dx = -stubLen * 0.707; dy = stubLen * 0.707; }
 
             const targetLayer = elevationLayers.get(r.coords.z);
             const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
