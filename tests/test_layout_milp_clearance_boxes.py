@@ -1138,3 +1138,97 @@ class TestSurfaceCutGrower:
             )
             is None
         )
+
+    def test_zero_shear_locked_cut_growth_and_warp_ramp_exemption(self) -> None:
+        """zero_shear_locked dilates non-warp-ramp slack edges while keeping warp-ramp edges undilated."""
+        ch = SolveTreeNode("c1", TreeNodeType.BLOCK, frozenset({200}))
+        s1 = NodeSolution(
+            "c1",
+            {200: Coord3D(0, 0, 0)},
+            sub_boxes=(BoundingBox3D(0, 0, 0, 1, 0, 0),),
+        )
+        ae_slack = ActiveEdge(
+            edge_id="e_y_slack",
+            src=3,
+            dst=4,
+            direction=(0, -1, 0),
+            min_length=2,
+            associated_rooms=frozenset({3, 4}),
+            associated_children=frozenset(),
+            allow_transverse_slack=True,
+        )
+        ae_warp_axis = ActiveEdge(
+            edge_id="e_y_warp_axis",
+            src=3,
+            dst=4,
+            direction=(0, -1, 0),
+            min_length=2,
+            associated_rooms=frozenset({3, 4}),
+            associated_children=frozenset(),
+            allow_transverse_slack=True,
+            warp_ramp_axes=(0,),
+        )
+        ae_warp_prefix = ActiveEdge(
+            edge_id="wr_3_4",
+            src=3,
+            dst=4,
+            direction=(0, -1, 0),
+            min_length=2,
+            associated_rooms=frozenset({3, 4}),
+            associated_children=frozenset(),
+            allow_transverse_slack=True,
+        )
+        parent = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({3, 4}),
+            children=(ch,),
+        )
+        base_inv = inventory_cluster(parent, {"c1": s1}, _make_graph([3, 4, 200], []))
+        inv = dataclasses.replace(
+            base_inv,
+            active_edges=(ae_slack, ae_warp_axis, ae_warp_prefix),
+            child_sub_boxes={"c1": (BoundingBox3D(0, 0, 0, 1, 0, 0),)},
+        )
+        form = ClusterFormulation(inventory=inv)
+        builder = form.clearance_builder
+        builder.zero_shear_dag.add_equality(AXIS_Z, 3, "c1", 0)
+        builder.spatial_dag.add_equality(AXIS_Z, 3, "c1", 0)
+
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={3: (0, 3, 0), 4: (0, -2, 0)},
+            raw_child_offsets={"c1": (0, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+
+        # Default builder uses distinct spatial_dag -> zero_shear_locked is False (undilated).
+        grower_unlocked = builder._get_cut_grower()
+        assert grower_unlocked is not None
+        assert grower_unlocked.zero_shear_locked is False
+        cut_unlocked = grower_unlocked.try_grow_cut("corridor_child", 0, ("c1", 0), ext)
+        assert cut_unlocked is not None
+        assert cut_unlocked.obstacle_box == BoundingBox3D(0, 0, 0, 1, 0, 0)
+
+        # Activating zero_shear_dag enables +-1 travel-axis dilation on non-warp-ramp edges.
+        builder.activate_zero_shear_spatial_dag()
+        grower_locked = builder._get_cut_grower()
+        assert grower_locked is not None
+        assert grower_locked.zero_shear_locked is True
+        cut_locked = grower_locked.try_grow_cut("corridor_child", 0, ("c1", 0), ext)
+        assert cut_locked is not None
+        assert cut_locked.obstacle_box == BoundingBox3D(0, 0, -1, 2, 0, 0)
+
+        # Warp-ramp edges remain undilated even under zero_shear_locked=True.
+        cut_warp_axis = grower_locked.try_grow_cut("corridor_child", 1, ("c1", 0), ext)
+        assert cut_warp_axis is not None
+        assert cut_warp_axis.obstacle_box == BoundingBox3D(0, 0, 0, 1, 0, 0)
+
+        cut_warp_prefix = grower_locked.try_grow_cut("corridor_child", 2, ("c1", 0), ext)
+        assert cut_warp_prefix is not None
+        assert cut_warp_prefix.obstacle_box == BoundingBox3D(0, 0, 0, 1, 0, 0)
+
+        # Resetting cuts rebuilds spatial_dag and clears zero_shear_locked back to False.
+        builder.reset_cuts_and_rebuild_dag(allow_z_slack=False)
+        grower_reset = builder._get_cut_grower()
+        assert grower_reset is not None
+        assert grower_reset.zero_shear_locked is False

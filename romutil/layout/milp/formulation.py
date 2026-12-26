@@ -15,8 +15,10 @@ from romutil.layout.milp.inventory import (
     ActiveEdge,
     ClusterInventory,
     EndpointRef,
+    corridor_endpoint_margins,
     get_child_coordinate,
     get_child_strictly_interior_rooms,
+    is_planar_diagonal_edge,
 )
 from romutil.layout.positional_dag import AXIS_NAMES
 from romutil.types import LayoutOptions
@@ -553,41 +555,53 @@ class ClusterFormulation:
             else None
         )
 
-        if dx != 0:
-            if interior:
-                x_min, x_max = (
-                    (x1 + src_hi + 1, x2 - dst_lo - 1)
-                    if dx > 0
-                    else (x2 + dst_hi + 1, x1 - src_lo - 1)
-                )
-            else:
-                x_min, x_max = (x1, x2) if dx > 0 else (x2, x1)
-            y_min = y1 - t_lo - slack_y[1] if slack_y is not None else y1 - t_lo
-            y_max = y1 + t_hi + slack_y[0] if slack_y is not None else y1 + t_hi
-            z_min = z1 - slack_z[1] if slack_z is not None else z1
-            z_max = z1 + slack_z[0] if slack_z is not None else z1
-            return (x_min, x_max, y_min, y_max, z_min, z_max)
-        if dy != 0:
-            if interior:
-                y_min, y_max = (
-                    (y1 + src_hi + 1, y2 - dst_lo - 1)
-                    if dy > 0
-                    else (y2 + dst_hi + 1, y1 - src_lo - 1)
-                )
-            else:
-                y_min, y_max = (y1, y2) if dy > 0 else (y2, y1)
+        src_m, dst_m = corridor_endpoint_margins(ae)
+
+        if dx > 0:
+            x_min, x_max = (x1 + src_m + 1, x2 - dst_m - 1) if interior else (x1, x2)
+        elif dx < 0:
+            x_min, x_max = (x2 + dst_m + 1, x1 - src_m - 1) if interior else (x2, x1)
+        else:
             x_min = x1 - t_lo - slack_x[1] if slack_x is not None else x1 - t_lo
             x_max = x1 + t_hi + slack_x[0] if slack_x is not None else x1 + t_hi
+
+        if dy > 0:
+            y_min, y_max = (y1 + src_m + 1, y2 - dst_m - 1) if interior else (y1, y2)
+        elif dy < 0:
+            y_min, y_max = (y2 + dst_m + 1, y1 - src_m - 1) if interior else (y2, y1)
+        else:
+            y_min = y1 - t_lo - slack_y[1] if slack_y is not None else y1 - t_lo
+            y_max = y1 + t_hi + slack_y[0] if slack_y is not None else y1 + t_hi
+
+        z_margin = 1 if interior else 0
+        if dz > 0:
+            z_min, z_max = (z1 + z_margin, z2 - z_margin)
+        elif dz < 0:
+            z_min, z_max = (z2 + z_margin, z1 - z_margin)
+        else:
             z_min = z1 - slack_z[1] if slack_z is not None else z1
             z_max = z1 + slack_z[0] if slack_z is not None else z1
-            return (x_min, x_max, y_min, y_max, z_min, z_max)
-        margin = 1 if interior else 0
-        z_min, z_max = (z1 + margin, z2 - margin) if dz > 0 else (z2 + margin, z1 - margin)
-        x_min = x1 - t_lo - slack_x[1] if slack_x is not None else x1 - t_lo
-        x_max = x1 + t_hi + slack_x[0] if slack_x is not None else x1 + t_hi
-        y_min = y1 - t_lo - slack_y[1] if slack_y is not None else y1 - t_lo
-        y_max = y1 + t_hi + slack_y[0] if slack_y is not None else y1 + t_hi
+
         return (x_min, x_max, y_min, y_max, z_min, z_max)
+
+    def get_corridor_diag_bounds(
+        self,
+        ae: ActiveEdge,
+        *,
+        interior: bool,
+    ) -> tuple[Any, Any, Any, Any] | None:
+        """Return exact (min_u, max_u, min_v, max_v) SAT diagonal projections for planar diagonals."""
+        if not is_planar_diagonal_edge(ae):
+            return None
+        x1, y1, _z1 = self.get_point(ae.src)
+        x_min, x_max, y_min, y_max, _z_min, _z_max = self._get_corridor_box(
+            ae, interior=interior, include_transverse_slack=False
+        )
+        if ae.direction[0] * ae.direction[1] > 0:
+            u = x1 - y1
+            return (u, u, x_min + y_min, x_max + y_max)
+        v = x1 + y1
+        return (x_min - y_max, x_max - y_min, v, v)
 
     def get_corridor_interior_box(self, ae: ActiveEdge) -> tuple[Any, Any, Any, Any, Any, Any]:
         """Return 3D bounding box for a corridor's interior (excluding endpoints)."""

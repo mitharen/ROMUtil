@@ -214,3 +214,64 @@ class TestCorridorNonPenetrationAssertions:
                 layout, graph, keepout_boxes={"child_0": [intersecting_box]}
             )
         assert "intersects keep-out box" in str(exc_info.value)
+
+    def test_corridor_non_penetration_diagonal_rooms_and_keepout(self) -> None:
+        """Diagonal corridors catch on-line room and keep-out hits while ignoring off-line AABB cells."""
+        graph = _make_world_graph(
+            [
+                (1, [(Direction.northeast, 2)]),
+                (2, []),
+                (3, []),
+            ]
+        )
+        # Room 3 at (2, 1, 0) is inside the AABB (0..4, 0..4) but strictly off the NE diagonal
+        clear_layout = SolvedLayout(
+            coordinates={
+                1: Coord3D(0, 0, 0),
+                2: Coord3D(4, 4, 0),
+                3: Coord3D(2, 1, 0),
+            }
+        )
+        assert_corridor_non_penetration(
+            clear_layout, graph, keepout_boxes=[BoundingBox3D(0, 1, 3, 4, 0, 0)]
+        )
+
+        hit_layout = SolvedLayout(
+            coordinates={
+                1: Coord3D(0, 0, 0),
+                2: Coord3D(4, 4, 0),
+                3: Coord3D(2, 2, 0),
+            }
+        )
+        with pytest.raises(AssertionError, match="Diagonal corridor .* penetrates interior room 3"):
+            assert_corridor_non_penetration(hit_layout, graph)
+
+        with pytest.raises(AssertionError, match="Diagonal corridor .* intersects keep-out box"):
+            assert_corridor_non_penetration(
+                clear_layout, graph, keepout_boxes=[BoundingBox3D(1, 2, 2, 3, 0, 0)]
+            )
+
+        # Scaled rooms: extent (lo=1, hi=2) on coord_unit=2 leaves room 1 at x<=2, room 2 at x>=5
+        scaled_graph = _make_world_graph([(1, [(Direction.northwest, 2)]), (2, []), (3, [])])
+        scaled_clear = SolvedLayout(
+            coordinates={
+                1: Coord3D(6, 0, 0),
+                2: Coord3D(0, 6, 0),
+                3: Coord3D(6, 3, 0),
+            },
+            room_scales={1: 2, 2: 2, 3: 1},
+            coord_unit=2,
+        )
+        assert_corridor_non_penetration(scaled_clear, scaled_graph)
+
+        scaled_hit = SolvedLayout(
+            coordinates={
+                1: Coord3D(6, 0, 0),
+                2: Coord3D(0, 6, 0),
+                3: Coord3D(3, 3, 0),
+            },
+            room_scales={1: 2, 2: 2, 3: 1},
+            coord_unit=2,
+        )
+        with pytest.raises(AssertionError, match="Diagonal corridor .* penetrates interior room 3"):
+            assert_corridor_non_penetration(scaled_hit, scaled_graph)

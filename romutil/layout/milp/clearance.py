@@ -22,10 +22,14 @@ from romutil.layout.milp.clearance_boxes import (
 from romutil.layout.milp.constraints import add_disjunctive_box_separation
 from romutil.layout.milp.inventory import (
     ActiveEdge,
+    corridor_endpoint_margins,
     direction_to_displacement,
     get_child_coordinate,
+    is_planar_diagonal_edge,
+    is_supported_corridor_edge,
 )
 from romutil.layout.milp.spatial_dag import (
+    ALL_DIRECTIONS,
     ClusterPositionalDAG,
     PLANAR_AND_DOWN_DIRECTIONS,
     PLANAR_DIRECTIONS,
@@ -277,6 +281,143 @@ def _macro_entity_key(it: Any) -> tuple[str, Any]:
     return ("other", str(it))
 
 
+def _edge_diag_dirs(ae: ActiveEdge) -> tuple[str, ...]:
+    """Return required SAT diagonal direction codes for a coupled planar diagonal edge."""
+    if not is_planar_diagonal_edge(ae):
+        return ()
+    return ("dp", "dm") if ae.direction[0] * ae.direction[1] > 0 else ("sp", "sm")
+
+
+def _pair_extra_diag_dirs(
+    category: str,
+    item_a: Any,
+    item_b: Any,
+    inventory: Any,
+) -> tuple[str, ...]:
+    """Return deduplicated diagonal SAT direction codes required for a clearance pair."""
+    if inventory is None:
+        return ()
+    active_edges = getattr(inventory, "active_edges", ())
+    if not isinstance(active_edges, (list, tuple)):
+        return ()
+    edge_items: tuple[Any, ...]
+    if category in (
+        "corridor_room",
+        "corridor_child",
+        "surface_corridor_room",
+        "surface_corridor_child",
+    ):
+        edge_items = (item_a,)
+    elif category in (
+        "building_room_surface_corridor",
+        "building_child_surface_corridor",
+    ):
+        edge_items = (item_b,)
+    elif category in ("corridor_crossing", "surface_corridor_crossing"):
+        edge_items = (item_a, item_b)
+    else:
+        return ()
+
+    dirs: list[str] = []
+    for item in edge_items:
+        idx = _unwrap_edge_id(item)
+        if isinstance(idx, int) and 0 <= idx < len(active_edges):
+            for d_code in _edge_diag_dirs(active_edges[idx]):
+                if d_code not in dirs:
+                    dirs.append(d_code)
+    return tuple(dirs)
+
+
+def _diag_segment_intersects_xy_box(
+    ae: ActiveEdge,
+    p1: tuple[int, int, int],
+    c_min_x: int,
+    c_max_x: int,
+    c_min_y: int,
+    c_max_y: int,
+    b_min_x: int,
+    b_max_x: int,
+    b_min_y: int,
+    b_max_y: int,
+) -> tuple[bool, int]:
+    """Return (intersects, cell_count) for a planar 45-degree diagonal segment vs an XY box."""
+    ix0 = max(c_min_x, b_min_x)
+    ix1 = min(c_max_x, b_max_x)
+    iy0 = max(c_min_y, b_min_y)
+    iy1 = min(c_max_y, b_max_y)
+    if ix0 > ix1 or iy0 > iy1:
+        return False, 0
+    if ae.direction[0] * ae.direction[1] > 0:
+        u_seg = p1[0] - p1[1]
+        if not (b_min_x - b_max_y <= u_seg <= b_max_x - b_min_y):
+            return False, 0
+        lo = max(ix0, iy0 + u_seg)
+        hi = min(ix1, iy1 + u_seg)
+    else:
+        v_seg = p1[0] + p1[1]
+        if not (b_min_x + b_min_y <= v_seg <= b_max_x + b_max_y):
+            return False, 0
+        lo = max(ix0, v_seg - iy1)
+        hi = min(ix1, v_seg - iy0)
+    if lo > hi:
+        return False, 0
+    return True, hi - lo + 1
+
+
+def _corridor_xy_sat_overlap(
+    ae1: ActiveEdge,
+    p1_1: tuple[int, int, int],
+    box1_xy: tuple[int, int, int, int],
+    ae2: ActiveEdge,
+    p1_2: tuple[int, int, int],
+    box2_xy: tuple[int, int, int, int],
+) -> tuple[bool, int]:
+    """Return (overlaps, overlap_volume) in XY using exact SAT for planar diagonal corridors."""
+    x0_1, x1_1, y0_1, y1_1 = box1_xy
+    x0_2, x1_2, y0_2, y1_2 = box2_xy
+    ix0 = max(x0_1, x0_2)
+    ix1 = min(x1_1, x1_2)
+    iy0 = max(y0_1, y0_2)
+    iy1 = min(y1_1, y1_2)
+    if ix0 > ix1 or iy0 > iy1:
+        return False, 0
+    diag1 = is_planar_diagonal_edge(ae1)
+    diag2 = is_planar_diagonal_edge(ae2)
+    if not diag1 and not diag2:
+        return True, (ix1 - ix0 + 1) * (iy1 - iy0 + 1)
+    if diag1 and not diag2:
+        return _diag_segment_intersects_xy_box(
+            ae1, p1_1, x0_1, x1_1, y0_1, y1_1, x0_2, x1_2, y0_2, y1_2
+        )
+    if diag2 and not diag1:
+        return _diag_segment_intersects_xy_box(
+            ae2, p1_2, x0_2, x1_2, y0_2, y1_2, x0_1, x1_1, y0_1, y1_1
+        )
+    s1_pos = ae1.direction[0] * ae1.direction[1] > 0
+    s2_pos = ae2.direction[0] * ae2.direction[1] > 0
+    if s1_pos:
+        u1 = (p1_1[0] - p1_1[1], p1_1[0] - p1_1[1])
+        v1 = (x0_1 + y0_1, x1_1 + y1_1)
+    else:
+        u1 = (x0_1 - y1_1, x1_1 - y0_1)
+        v1 = (p1_1[0] + p1_1[1], p1_1[0] + p1_1[1])
+    if s2_pos:
+        u2 = (p1_2[0] - p1_2[1], p1_2[0] - p1_2[1])
+        v2 = (x0_2 + y0_2, x1_2 + y1_2)
+    else:
+        u2 = (x0_2 - y1_2, x1_2 - y0_2)
+        v2 = (p1_2[0] + p1_2[1], p1_2[0] + p1_2[1])
+    if max(u1[0], u2[0]) > min(u1[1], u2[1]):
+        return False, 0
+    if max(v1[0], v2[0]) > min(v1[1], v2[1]):
+        return False, 0
+    if s1_pos and s2_pos:
+        return True, max(1, (min(v1[1], v2[1]) - max(v1[0], v2[0])) // 2 + 1)
+    if not s1_pos and not s2_pos:
+        return True, max(1, (min(u1[1], u2[1]) - max(u1[0], u2[0])) // 2 + 1)
+    return True, 1
+
+
 class ClearanceConstraintBuilder:
     """Builder enforcing disjunctive Big-M geometric clearance and separation constraints."""
 
@@ -294,8 +435,13 @@ class ClearanceConstraintBuilder:
         self._cut_grower: ExactCollisionCutGrower | None = None
         self._injected_model_components: list[str] = []
 
-    def reset_for_z_slack_unlock(self) -> None:
-        """Remove previously injected cuts and rebuild spatial DAG with Z slack enabled."""
+    def activate_zero_shear_spatial_dag(self) -> None:
+        """Use the zero-shear DAG for Stage-0 cut pruning while transverse slack is locked."""
+        self.spatial_dag = self.zero_shear_dag
+        self._cut_grower = None
+
+    def reset_cuts_and_rebuild_dag(self, *, allow_z_slack: bool = False) -> None:
+        """Remove previously injected cuts and rebuild spatial DAG for current slack axes."""
         model = getattr(self.formulation, "model", None)
         if model is not None:
             for comp_name in self._injected_model_components:
@@ -309,8 +455,12 @@ class ClearanceConstraintBuilder:
         self._surface_cut_batches.clear()
         self._cut_grower = None
         self.spatial_dag = ClusterPositionalDAG.from_formulation(
-            self.formulation, allow_z_slack=True
+            self.formulation, allow_z_slack=allow_z_slack
         )
+
+    def reset_for_z_slack_unlock(self) -> None:
+        """Remove previously injected cuts and rebuild spatial DAG with Z slack enabled."""
+        self.reset_cuts_and_rebuild_dag(allow_z_slack=True)
 
     def has_active_surface_cuts(self) -> bool:
         """Return True if any rollbackable surface-separation cut batch is active."""
@@ -368,6 +518,14 @@ class ClearanceConstraintBuilder:
             valid_dirs, _ = self.zero_shear_dag.filter_candidate_directions(
                 pair[0], pair[1], cat, inventory, candidate_dirs=cand_dirs
             )
+            extra_diag = _pair_extra_diag_dirs(cat, pair[0], pair[1], inventory)
+            if extra_diag:
+                valid_diag, _ = self.zero_shear_dag.filter_extra_diagonal_directions(
+                    extra_diag, pair[0], pair[1], cat, inventory
+                )
+                for d_code in valid_diag:
+                    if d_code not in valid_dirs:
+                        valid_dirs.append(d_code)
             if not valid_dirs:
                 self.skipped_surface_pairs.add(norm_key)
                 continue
@@ -390,7 +548,10 @@ class ClearanceConstraintBuilder:
         ):
             return None
         self._cut_grower = ExactCollisionCutGrower(
-            inventory, self.spatial_dag, zero_shear_dag=self.zero_shear_dag
+            inventory,
+            self.spatial_dag,
+            zero_shear_dag=self.zero_shear_dag,
+            zero_shear_locked=(self.spatial_dag is self.zero_shear_dag),
         )
         return self._cut_grower
 
@@ -558,6 +719,32 @@ class ClearanceConstraintBuilder:
             )
         raise ValueError(f"Unknown corridor item reference: {item}")
 
+    def get_corridor_interior_diag(
+        self,
+        item: Any,
+    ) -> tuple[Any, Any, Any, Any] | None:
+        """Return SAT diagonal projections for an active edge's interior segment."""
+        idx = _unwrap_edge_id(item)
+        if not isinstance(idx, int):
+            return None
+        ae = self.formulation.inventory.active_edges[idx]
+        if hasattr(type(self.formulation), "get_corridor_diag_bounds"):
+            return self.formulation.get_corridor_diag_bounds(ae, interior=True)
+        return None
+
+    def get_corridor_full_diag(
+        self,
+        item: Any,
+    ) -> tuple[Any, Any, Any, Any] | None:
+        """Return SAT diagonal projections for an active edge's full segment."""
+        idx = _unwrap_edge_id(item)
+        if not isinstance(idx, int):
+            return None
+        ae = self.formulation.inventory.active_edges[idx]
+        if hasattr(type(self.formulation), "get_corridor_diag_bounds"):
+            return self.formulation.get_corridor_diag_bounds(ae, interior=False)
+        return None
+
     def add_corridor_room_separation(self) -> None:
         """Enforce corridor segment non-penetration against third-party parent rooms and boundary ports."""
         rooms = self.local_rooms
@@ -566,10 +753,13 @@ class ClearanceConstraintBuilder:
         edge_indices = list(range(len(active_edges)))
 
         corridor_room_pairs: list[tuple[int, int]] = []
+        allowed_dirs: dict[tuple[int, int], Sequence[str]] = {}
+        has_diag = False
         if rooms and edge_indices:
             for i, ae in enumerate(active_edges):
-                if sum(1 for d in ae.direction if d != 0) != 1:
+                if not is_supported_corridor_edge(ae):
                     continue
+                extra_diag = _edge_diag_dirs(ae)
                 for w in rooms:
                     if w in ae.associated_rooms:
                         continue
@@ -583,6 +773,11 @@ class ClearanceConstraintBuilder:
                     pair = (i, w)
                     corridor_room_pairs.append(pair)
                     self.separated_pairs.add(("corridor_room", pair[0], pair[1]))
+                    if extra_diag:
+                        has_diag = True
+                        allowed_dirs[pair] = ALL_DIRECTIONS + extra_diag
+                    else:
+                        allowed_dirs[pair] = ALL_DIRECTIONS
 
         if corridor_room_pairs:
             add_disjunctive_box_separation(
@@ -592,6 +787,9 @@ class ClearanceConstraintBuilder:
                 get_box_b=self.formulation.get_room_box,
                 prefix="corridor_room",
                 m_big=self.formulation.m_big,
+                allowed_directions=allowed_dirs if has_diag else None,
+                get_diag_a=self.get_corridor_interior_diag if has_diag else None,
+                get_diag_b=None,
             )
 
     def add_corridor_child_separation(self) -> None:
@@ -603,12 +801,15 @@ class ClearanceConstraintBuilder:
         edge_indices = list(range(len(active_edges)))
 
         corridor_child_pairs: list[tuple[int, tuple[str, int]]] = []
+        allowed_dirs: dict[tuple[int, tuple[str, int]], Sequence[str]] = {}
+        has_diag = False
         if len(children) > 0 and edge_indices:
             for i, ae in enumerate(active_edges):
                 if ae.edge_id.startswith("sp_"):
                     continue
-                if sum(1 for d in ae.direction if d != 0) != 1:
+                if not is_supported_corridor_edge(ae):
                     continue
+                extra_diag = _edge_diag_dirs(ae)
                 for s_child in children:
                     s_id = s_child.node_id
                     s_sol = child_solutions.get(s_id)
@@ -620,6 +821,11 @@ class ClearanceConstraintBuilder:
                         pair = (i, (s_id, k))
                         corridor_child_pairs.append(pair)
                         self.separated_pairs.add(("corridor_child", pair[0], pair[1]))
+                        if extra_diag:
+                            has_diag = True
+                            allowed_dirs[pair] = ALL_DIRECTIONS + extra_diag
+                        else:
+                            allowed_dirs[pair] = ALL_DIRECTIONS
 
         if corridor_child_pairs:
             add_disjunctive_box_separation(
@@ -629,36 +835,44 @@ class ClearanceConstraintBuilder:
                 get_box_b=self.formulation.get_child_sub_box,
                 prefix="corridor_child",
                 m_big=self.formulation.m_big,
+                allowed_directions=allowed_dirs if has_diag else None,
+                get_diag_a=self.get_corridor_interior_diag if has_diag else None,
+                get_diag_b=None,
             )
 
     def add_corridor_crossing_separation(self) -> None:
-        """Enforce corridor crossing separation between non-incident orthogonal corridor segments."""
+        """Enforce corridor crossing separation between non-incident corridor segments."""
         active_edges = self.formulation.inventory.active_edges
 
         crossing_pairs: list[tuple[int, int]] = []
+        allowed_dirs: dict[tuple[int, int], Sequence[str]] = {}
+        has_diag = False
         for i1 in range(len(active_edges)):
             ae1 = active_edges[i1]
             if ae1.edge_id.startswith("sp_"):
                 continue
-            if sum(1 for d in ae1.direction if d != 0) != 1:
+            if not is_supported_corridor_edge(ae1):
                 continue
+            is_diag1 = is_planar_diagonal_edge(ae1)
             act1 = (
                 "x"
                 if ae1.direction[0] != 0
                 else ("y" if ae1.direction[1] != 0 else "z")
             )
+            extra1 = _edge_diag_dirs(ae1)
             for i2 in range(i1 + 1, len(active_edges)):
                 ae2 = active_edges[i2]
                 if ae2.edge_id.startswith("sp_"):
                     continue
-                if sum(1 for d in ae2.direction if d != 0) != 1:
+                if not is_supported_corridor_edge(ae2):
                     continue
+                is_diag2 = is_planar_diagonal_edge(ae2)
                 act2 = (
                     "x"
                     if ae2.direction[0] != 0
                     else ("y" if ae2.direction[1] != 0 else "z")
                 )
-                if act1 == act2:
+                if not is_diag1 and not is_diag2 and act1 == act2:
                     continue
                 incident = bool(
                     ae1.associated_rooms & ae2.associated_rooms
@@ -669,6 +883,15 @@ class ClearanceConstraintBuilder:
                     self.separated_pairs.add(
                         ("corridor_crossing", pair[0], pair[1])
                     )
+                    extra_diag = list(extra1)
+                    for d_code in _edge_diag_dirs(ae2):
+                        if d_code not in extra_diag:
+                            extra_diag.append(d_code)
+                    if extra_diag:
+                        has_diag = True
+                        allowed_dirs[pair] = ALL_DIRECTIONS + tuple(extra_diag)
+                    else:
+                        allowed_dirs[pair] = ALL_DIRECTIONS
 
         if crossing_pairs:
             add_disjunctive_box_separation(
@@ -678,6 +901,9 @@ class ClearanceConstraintBuilder:
                 get_box_b=self.get_corridor_full_box,
                 prefix="corridor_crossing",
                 m_big=self.formulation.m_big,
+                allowed_directions=allowed_dirs if has_diag else None,
+                get_diag_a=self.get_corridor_full_diag if has_diag else None,
+                get_diag_b=self.get_corridor_full_diag if has_diag else None,
             )
 
     def _resolve_group_cut(
@@ -746,6 +972,15 @@ class ClearanceConstraintBuilder:
                 valid_dirs, pruned_reasons = self.zero_shear_dag.filter_candidate_directions(
                     pair[0], pair[1], cat, inventory, candidate_dirs=cand_dirs
                 )
+                extra_diag = _pair_extra_diag_dirs(cat, pair[0], pair[1], inventory)
+                if extra_diag:
+                    valid_diag, diag_pruned = self.zero_shear_dag.filter_extra_diagonal_directions(
+                        extra_diag, pair[0], pair[1], cat, inventory
+                    )
+                    pruned_reasons.update(diag_pruned)
+                    for d_code in valid_diag:
+                        if d_code not in valid_dirs:
+                            valid_dirs.append(d_code)
                 if not valid_dirs:
                     self.skipped_surface_pairs.add(norm_key)
                     continue
@@ -753,6 +988,15 @@ class ClearanceConstraintBuilder:
                 valid_dirs, pruned_reasons = self.spatial_dag.filter_candidate_directions(
                     pair[0], pair[1], cat, inventory
                 )
+                extra_diag = _pair_extra_diag_dirs(cat, pair[0], pair[1], inventory)
+                if extra_diag:
+                    valid_diag, diag_pruned = self.spatial_dag.filter_extra_diagonal_directions(
+                        extra_diag, pair[0], pair[1], cat, inventory
+                    )
+                    pruned_reasons.update(diag_pruned)
+                    for d_code in valid_diag:
+                        if d_code not in valid_dirs:
+                            valid_dirs.append(d_code)
                 if not valid_dirs:
                     self.unsatisfiable_collisions.append(viol)
                     self.unsatisfiable_collision_reasons.append(dict(pruned_reasons))
@@ -957,6 +1201,19 @@ class ClearanceConstraintBuilder:
                 self.get_corridor_room_box,
             ),
         }
+        std_diag_getters: Mapping[str, tuple[Any, Any]] = {
+            "corridor_room": (self.get_corridor_interior_diag, None),
+            "corridor_child": (self.get_corridor_interior_diag, None),
+            "corridor_crossing": (self.get_corridor_full_diag, self.get_corridor_full_diag),
+            "surface_corridor_room": (self.get_corridor_interior_diag, None),
+            "surface_corridor_child": (self.get_corridor_interior_diag, None),
+            "surface_corridor_crossing": (
+                self.get_corridor_interior_diag,
+                self.get_corridor_interior_diag,
+            ),
+            "building_child_surface_corridor": (None, self.get_corridor_interior_diag),
+            "building_room_surface_corridor": (None, self.get_corridor_interior_diag),
+        }
         surface_grown_kinds = frozenset(
             {
                 "mink_surface_child_child",
@@ -974,6 +1231,7 @@ class ClearanceConstraintBuilder:
             getters = std_box_getters.get(cat)
             if getters is None:
                 continue
+            diag_getters = std_diag_getters.get(cat, (None, None))
             sub_before = set(model.component_map().keys()) if has_comp_map else None
             add_disjunctive_box_separation(
                 model=model,
@@ -983,6 +1241,8 @@ class ClearanceConstraintBuilder:
                 prefix=cat,
                 m_big=self.formulation.m_big,
                 allowed_directions=std_dirs_by_cat[cat],
+                get_diag_a=diag_getters[0],
+                get_diag_b=diag_getters[1],
             )
             if sub_before is not None:
                 target_comps = (
@@ -1094,58 +1354,38 @@ def _corridor_interior_aabb(
 ) -> tuple[int, int, int, int, int, int]:
     """Compute the axis-aligned interior box of corridor ae excluding endpoint footprints."""
     dx, dy, dz = ae.direction
-    src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
-    dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
+    src_m, dst_m = corridor_endpoint_margins(ae)
     t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
-    if getattr(ae, "is_compacted", False):
-        if dx != 0:
-            x_min, x_max = (
-                (p1[0] + src_hi + 1, p2[0] - dst_lo - 1)
-                if dx > 0
-                else (p2[0] + dst_hi + 1, p1[0] - src_lo - 1)
-            )
-            return (
-                x_min,
-                x_max,
-                min(p1[1], p2[1]) - t_lo,
-                max(p1[1], p2[1]) + t_hi,
-                min(p1[2], p2[2]),
-                max(p1[2], p2[2]),
-            )
-        if dy != 0:
-            y_min, y_max = (
-                (p1[1] + src_hi + 1, p2[1] - dst_lo - 1)
-                if dy > 0
-                else (p2[1] + dst_hi + 1, p1[1] - src_lo - 1)
-            )
-            return (
-                min(p1[0], p2[0]) - t_lo,
-                max(p1[0], p2[0]) + t_hi,
-                y_min,
-                y_max,
-                min(p1[2], p2[2]),
-                max(p1[2], p2[2]),
-            )
-        z_min, z_max = (p1[2] + 1, p2[2] - 1) if dz > 0 else (p2[2] + 1, p1[2] - 1)
-        return (
-            min(p1[0], p2[0]) - t_lo,
-            max(p1[0], p2[0]) + t_hi,
-            min(p1[1], p2[1]) - t_lo,
-            max(p1[1], p2[1]) + t_hi,
-            z_min,
-            z_max,
-        )
+    compacted = bool(getattr(ae, "is_compacted", False))
+
     if dx > 0:
-        return (p1[0] + src_hi + 1, p2[0] - dst_lo - 1, p1[1] - t_lo, p1[1] + t_hi, p1[2], p1[2])
-    if dx < 0:
-        return (p2[0] + dst_hi + 1, p1[0] - src_lo - 1, p1[1] - t_lo, p1[1] + t_hi, p1[2], p1[2])
+        x_min, x_max = p1[0] + src_m + 1, p2[0] - dst_m - 1
+    elif dx < 0:
+        x_min, x_max = p2[0] + dst_m + 1, p1[0] - src_m - 1
+    elif compacted:
+        x_min, x_max = min(p1[0], p2[0]) - t_lo, max(p1[0], p2[0]) + t_hi
+    else:
+        x_min, x_max = p1[0] - t_lo, p1[0] + t_hi
+
     if dy > 0:
-        return (p1[0] - t_lo, p1[0] + t_hi, p1[1] + src_hi + 1, p2[1] - dst_lo - 1, p1[2], p1[2])
-    if dy < 0:
-        return (p1[0] - t_lo, p1[0] + t_hi, p2[1] + dst_hi + 1, p1[1] - src_lo - 1, p1[2], p1[2])
+        y_min, y_max = p1[1] + src_m + 1, p2[1] - dst_m - 1
+    elif dy < 0:
+        y_min, y_max = p2[1] + dst_m + 1, p1[1] - src_m - 1
+    elif compacted:
+        y_min, y_max = min(p1[1], p2[1]) - t_lo, max(p1[1], p2[1]) + t_hi
+    else:
+        y_min, y_max = p1[1] - t_lo, p1[1] + t_hi
+
     if dz > 0:
-        return (p1[0] - t_lo, p1[0] + t_hi, p1[1] - t_lo, p1[1] + t_hi, p1[2] + 1, p2[2] - 1)
-    return (p1[0] - t_lo, p1[0] + t_hi, p1[1] - t_lo, p1[1] + t_hi, p2[2] + 1, p1[2] - 1)
+        z_min, z_max = p1[2] + 1, p2[2] - 1
+    elif dz < 0:
+        z_min, z_max = p2[2] + 1, p1[2] - 1
+    elif compacted:
+        z_min, z_max = min(p1[2], p2[2]), max(p1[2], p2[2])
+    else:
+        z_min, z_max = p1[2], p1[2]
+
+    return (x_min, x_max, y_min, y_max, z_min, z_max)
 
 
 def _corridor_full_aabb(
@@ -1157,10 +1397,18 @@ def _corridor_full_aabb(
     dx, dy, dz = ae.direction
     t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
     if dx != 0:
-        return (min(p1[0], p2[0]), max(p1[0], p2[0]), p1[1] - t_lo, p1[1] + t_hi, p1[2], p1[2])
+        x_min, x_max = min(p1[0], p2[0]), max(p1[0], p2[0])
+    else:
+        x_min, x_max = p1[0] - t_lo, p1[0] + t_hi
     if dy != 0:
-        return (p1[0] - t_lo, p1[0] + t_hi, min(p1[1], p2[1]), max(p1[1], p2[1]), p1[2], p1[2])
-    return (p1[0] - t_lo, p1[0] + t_hi, p1[1] - t_lo, p1[1] + t_hi, min(p1[2], p2[2]), max(p1[2], p2[2]))
+        y_min, y_max = min(p1[1], p2[1]), max(p1[1], p2[1])
+    else:
+        y_min, y_max = p1[1] - t_lo, p1[1] + t_hi
+    if dz != 0:
+        z_min, z_max = min(p1[2], p2[2]), max(p1[2], p2[2])
+    else:
+        z_min, z_max = p1[2], p1[2]
+    return (x_min, x_max, y_min, y_max, z_min, z_max)
 
 
 def detect_cluster_collisions(
@@ -1325,8 +1573,9 @@ def detect_cluster_collisions(
     # Category 4: Corridor-Room Collisions
     parent_rooms = rooms
     for i, ae in enumerate(active_edges):
-        if sum(1 for d in ae.direction if d != 0) != 1:
+        if not is_supported_corridor_edge(ae):
             continue
+        is_diag = is_planar_diagonal_edge(ae)
         try:
             p1 = _extract_entity_coord(ae.src, extraction, inventory)
             p2 = _extract_entity_coord(ae.dst, extraction, inventory)
@@ -1336,11 +1585,14 @@ def detect_cluster_collisions(
         c_min_x, c_max_x, c_min_y, c_max_y, c_min_z, c_max_z = _corridor_interior_aabb(ae, p1, p2)
         if c_min_x > c_max_x or c_min_y > c_max_y or c_min_z > c_max_z:
             continue
-        is_aligned = (
-            (dx != 0 and p1[1] == p2[1] and p1[2] == p2[2])
-            or (dy != 0 and p1[0] == p2[0] and p1[2] == p2[2])
-            or (dz != 0 and p1[0] == p2[0] and p1[1] == p2[1])
-        )
+        if is_diag:
+            is_aligned = p1[2] == p2[2]
+        else:
+            is_aligned = (
+                (dx != 0 and p1[1] == p2[1] and p1[2] == p2[2])
+                or (dy != 0 and p1[0] == p2[0] and p1[2] == p2[2])
+                or (dz != 0 and p1[0] == p2[0] and p1[1] == p2[1])
+            )
         use_aabb = is_aligned or bool(getattr(ae, "is_compacted", False))
         seg = None if use_aabb else Segment3D(Coord3D(*p1), Coord3D(*p2))
 
@@ -1360,11 +1612,29 @@ def detect_cluster_collisions(
             wx, wy, wz = w_coord
             w_lo, w_hi = room_extents.get(w, (0, 0))
             if use_aabb:
-                if (
-                    c_min_z <= wz <= c_max_z
-                    and max(c_min_x, wx - w_lo) <= min(c_max_x, wx + w_hi)
-                    and max(c_min_y, wy - w_lo) <= min(c_max_y, wy + w_hi)
-                ):
+                if is_diag:
+                    hit = (
+                        c_min_z <= wz <= c_max_z
+                        and _diag_segment_intersects_xy_box(
+                            ae,
+                            p1,
+                            c_min_x,
+                            c_max_x,
+                            c_min_y,
+                            c_max_y,
+                            wx - w_lo,
+                            wx + w_hi,
+                            wy - w_lo,
+                            wy + w_hi,
+                        )[0]
+                    )
+                else:
+                    hit = (
+                        c_min_z <= wz <= c_max_z
+                        and max(c_min_x, wx - w_lo) <= min(c_max_x, wx + w_hi)
+                        and max(c_min_y, wy - w_lo) <= min(c_max_y, wy + w_hi)
+                    )
+                if hit:
                     violations.append(
                         ClearanceViolation(
                             category="corridor_room",
@@ -1378,7 +1648,10 @@ def detect_cluster_collisions(
             elif seg is not None:
                 if dz != 0 and not (c_min_z <= wz <= c_max_z):
                     continue
-                if dx != 0:
+                if dx != 0 and dy != 0:
+                    rx_min, rx_max = max(wx - w_lo, c_min_x), min(wx + w_hi, c_max_x)
+                    ry_min, ry_max = max(wy - w_lo, c_min_y), min(wy + w_hi, c_max_y)
+                elif dx != 0:
                     rx_min, rx_max = max(wx - w_lo, c_min_x), min(wx + w_hi, c_max_x)
                     ry_min, ry_max = wy - w_lo, wy + w_hi
                 elif dy != 0:
@@ -1407,8 +1680,9 @@ def detect_cluster_collisions(
     for i, ae in enumerate(active_edges):
         if ae.edge_id.startswith("sp_"):
             continue
-        if sum(1 for d in ae.direction if d != 0) != 1:
+        if not is_supported_corridor_edge(ae):
             continue
+        is_diag = is_planar_diagonal_edge(ae)
         try:
             p1 = _extract_entity_coord(ae.src, extraction, inventory)
             p2 = _extract_entity_coord(ae.dst, extraction, inventory)
@@ -1430,15 +1704,26 @@ def detect_cluster_collisions(
                 box = _extract_child_sub_box_bounds(
                     (s_id, k), extraction, inventory
                 )
-                if (
+                if max(c_min_z, box[4]) > min(c_max_z, box[5]):
+                    continue
+                ov_z = min(c_max_z, box[5]) - max(c_min_z, box[4]) + 1
+                if is_diag:
+                    hit, ov_cells = _diag_segment_intersects_xy_box(
+                        ae, p1, c_min_x, c_max_x, c_min_y, c_max_y, box[0], box[1], box[2], box[3]
+                    )
+                    vol = ov_cells * ov_z
+                elif (
                     max(c_min_x, box[0]) <= min(c_max_x, box[1])
                     and max(c_min_y, box[2]) <= min(c_max_y, box[3])
-                    and max(c_min_z, box[4]) <= min(c_max_z, box[5])
                 ):
+                    hit = True
                     ov_x = min(c_max_x, box[1]) - max(c_min_x, box[0]) + 1
                     ov_y = min(c_max_y, box[3]) - max(c_min_y, box[2]) + 1
-                    ov_z = min(c_max_z, box[5]) - max(c_min_z, box[4]) + 1
                     vol = ov_x * ov_y * ov_z
+                else:
+                    hit = False
+                    vol = 0
+                if hit:
                     violations.append(
                         ClearanceViolation(
                             category="corridor_child",
@@ -1456,8 +1741,9 @@ def detect_cluster_collisions(
         ae1 = active_edges[i1]
         if ae1.edge_id.startswith("sp_"):
             continue
-        if sum(1 for d in ae1.direction if d != 0) != 1:
+        if not is_supported_corridor_edge(ae1):
             continue
+        is_diag1 = is_planar_diagonal_edge(ae1)
         act1 = (
             "x" if ae1.direction[0] != 0 else ("y" if ae1.direction[1] != 0 else "z")
         )
@@ -1474,14 +1760,15 @@ def detect_cluster_collisions(
             ae2 = active_edges[i2]
             if ae2.edge_id.startswith("sp_"):
                 continue
-            if sum(1 for d in ae2.direction if d != 0) != 1:
+            if not is_supported_corridor_edge(ae2):
                 continue
+            is_diag2 = is_planar_diagonal_edge(ae2)
             act2 = (
                 "x"
                 if ae2.direction[0] != 0
                 else ("y" if ae2.direction[1] != 0 else "z")
             )
-            if act1 == act2:
+            if not is_diag1 and not is_diag2 and act1 == act2:
                 continue
             incident = bool(
                 ae1.associated_rooms & ae2.associated_rooms
@@ -1495,18 +1782,38 @@ def detect_cluster_collisions(
                 continue
             seg2 = Segment3D(Coord3D(*p2_a), Coord3D(*p2_b))
             crosses = segments_intersect_3d(seg1, seg2)
-            if (
-                not crosses
-                and corr_box1 is not None
-                and seg2.is_axis_aligned()
-                and (t1 != (0, 0) or getattr(ae2, "transverse_extent", (0, 0)) != (0, 0))
+            if not crosses and (
+                t1 != (0, 0) or getattr(ae2, "transverse_extent", (0, 0)) != (0, 0)
             ):
-                corr_box2 = _corridor_full_aabb(ae2, p2_a, p2_b)
-                crosses = (
-                    max(corr_box1[0], corr_box2[0]) <= min(corr_box1[1], corr_box2[1])
-                    and max(corr_box1[2], corr_box2[2]) <= min(corr_box1[3], corr_box2[3])
-                    and max(corr_box1[4], corr_box2[4]) <= min(corr_box1[5], corr_box2[5])
-                )
+                if not is_diag1 and not is_diag2 and corr_box1 is not None and seg2.is_axis_aligned():
+                    corr_box2 = _corridor_full_aabb(ae2, p2_a, p2_b)
+                    crosses = (
+                        max(corr_box1[0], corr_box2[0]) <= min(corr_box1[1], corr_box2[1])
+                        and max(corr_box1[2], corr_box2[2]) <= min(corr_box1[3], corr_box2[3])
+                        and max(corr_box1[4], corr_box2[4]) <= min(corr_box1[5], corr_box2[5])
+                    )
+                elif (
+                    is_diag1
+                    and not is_diag2
+                    and seg2.is_axis_aligned()
+                    and p1_a[2] == p1_b[2] == p2_a[2]
+                ):
+                    cb1 = _corridor_full_aabb(ae1, p1_a, p1_b)
+                    cb2 = _corridor_full_aabb(ae2, p2_a, p2_b)
+                    crosses, _ = _diag_segment_intersects_xy_box(
+                        ae1, p1_a, cb1[0], cb1[1], cb1[2], cb1[3], cb2[0], cb2[1], cb2[2], cb2[3]
+                    )
+                elif (
+                    is_diag2
+                    and not is_diag1
+                    and seg1.is_axis_aligned()
+                    and p2_a[2] == p2_b[2] == p1_a[2]
+                ):
+                    cb1 = _corridor_full_aabb(ae1, p1_a, p1_b)
+                    cb2 = _corridor_full_aabb(ae2, p2_a, p2_b)
+                    crosses, _ = _diag_segment_intersects_xy_box(
+                        ae2, p2_a, cb2[0], cb2[1], cb2[2], cb2[3], cb1[0], cb1[1], cb1[2], cb1[3]
+                    )
             if crosses:
                 violations.append(
                     ClearanceViolation(
@@ -1652,12 +1959,13 @@ def detect_cluster_collisions(
                                     )
                                 )
 
-        # Surface Categories 4 & 5: compacted planar surface corridors
+        # Surface Categories 4 & 5: compacted and unit planar surface corridors
         for i, ae in enumerate(active_edges):
             if not getattr(ae, "is_surface_corridor", False):
                 continue
-            if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+            if ae.direction[2] != 0 or not is_supported_corridor_edge(ae):
                 continue
+            is_diag = is_planar_diagonal_edge(ae)
             try:
                 p1 = _extract_entity_coord(ae.src, extraction, inventory)
                 p2 = _extract_entity_coord(ae.dst, extraction, inventory)
@@ -1683,12 +1991,31 @@ def detect_cluster_collisions(
                         continue
                     wx, wy, _wz = w_coord
                     w_lo, w_hi = room_extents.get(w, (0, 0))
-                    if (
+                    if is_diag:
+                        hit, ov_vol = _diag_segment_intersects_xy_box(
+                            ae,
+                            p1,
+                            c_min_x,
+                            c_max_x,
+                            c_min_y,
+                            c_max_y,
+                            wx - w_lo,
+                            wx + w_hi,
+                            wy - w_lo,
+                            wy + w_hi,
+                        )
+                    elif (
                         max(c_min_x, wx - w_lo) <= min(c_max_x, wx + w_hi)
                         and max(c_min_y, wy - w_lo) <= min(c_max_y, wy + w_hi)
                     ):
+                        hit = True
                         ov_x = min(c_max_x, wx + w_hi) - max(c_min_x, wx - w_lo) + 1
                         ov_y = min(c_max_y, wy + w_hi) - max(c_min_y, wy - w_lo) + 1
+                        ov_vol = ov_x * ov_y
+                    else:
+                        hit = False
+                        ov_vol = 0
+                    if hit:
                         violations.append(
                             ClearanceViolation(
                                 category="surface_corridor_room",
@@ -1697,7 +2024,7 @@ def detect_cluster_collisions(
                                 description=(
                                     f"Surface corridor '{ae.edge_id}' interior overlaps surface room {w} at {w_coord} in XY."
                                 ),
-                                overlap_volume=ov_x * ov_y,
+                                overlap_volume=ov_vol,
                             )
                         )
 
@@ -1710,12 +2037,22 @@ def detect_cluster_collisions(
                         continue
                     for k in range(len(ssb)):
                         min_x, max_x, min_y, max_y = _extract_child_surface_bounds(s_id, k)
-                        if (
+                        if is_diag:
+                            hit, ov_vol = _diag_segment_intersects_xy_box(
+                                ae, p1, c_min_x, c_max_x, c_min_y, c_max_y, min_x, max_x, min_y, max_y
+                            )
+                        elif (
                             max(c_min_x, min_x) <= min(c_max_x, max_x)
                             and max(c_min_y, min_y) <= min(c_max_y, max_y)
                         ):
+                            hit = True
                             ov_x = min(c_max_x, max_x) - max(c_min_x, min_x) + 1
                             ov_y = min(c_max_y, max_y) - max(c_min_y, min_y) + 1
+                            ov_vol = ov_x * ov_y
+                        else:
+                            hit = False
+                            ov_vol = 0
+                        if hit:
                             violations.append(
                                 ClearanceViolation(
                                     category="surface_corridor_child",
@@ -1725,18 +2062,18 @@ def detect_cluster_collisions(
                                         f"Surface corridor '{ae.edge_id}' interior intersects child '{s_id}' "
                                         f"surface sub-box {k} in XY."
                                     ),
-                                    overlap_volume=ov_x * ov_y,
+                                    overlap_volume=ov_vol,
                                 )
                             )
 
         # Surface Category 6: surface_corridor_crossing (distinct Z, strict interiors)
-        surf_corr_segments: list[tuple[int, ActiveEdge, int, int, int, int, int]] = []
+        surf_corr_segments: list[tuple[int, ActiveEdge, tuple[int, int, int], int, int, int, int, int]] = []
         for i, ae in enumerate(active_edges):
             if not getattr(ae, "is_surface_corridor", False):
                 continue
             if ae.edge_id.startswith("sp_"):
                 continue
-            if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+            if ae.direction[2] != 0 or not is_supported_corridor_edge(ae):
                 continue
             try:
                 p1 = _extract_entity_coord(ae.src, extraction, inventory)
@@ -1748,12 +2085,12 @@ def detect_cluster_collisions(
             )
             if c_min_x > c_max_x or c_min_y > c_max_y:
                 continue
-            surf_corr_segments.append((i, ae, c_min_x, c_max_x, c_min_y, c_max_y, p1[2]))
+            surf_corr_segments.append((i, ae, p1, c_min_x, c_max_x, c_min_y, c_max_y, p1[2]))
 
         for idx1 in range(len(surf_corr_segments)):
-            i1, ae1, x0_1, x1_1, y0_1, y1_1, z1 = surf_corr_segments[idx1]
+            i1, ae1, p1_1, x0_1, x1_1, y0_1, y1_1, z1 = surf_corr_segments[idx1]
             for idx2 in range(idx1 + 1, len(surf_corr_segments)):
-                i2, ae2, x0_2, x1_2, y0_2, y1_2, z2 = surf_corr_segments[idx2]
+                i2, ae2, p1_2, x0_2, x1_2, y0_2, y1_2, z2 = surf_corr_segments[idx2]
                 if z1 == z2:
                     continue
                 incident = bool(ae1.associated_rooms & ae2.associated_rooms) or bool(
@@ -1761,9 +2098,15 @@ def detect_cluster_collisions(
                 )
                 if incident:
                     continue
-                if max(x0_1, x0_2) <= min(x1_1, x1_2) and max(y0_1, y0_2) <= min(y1_1, y1_2):
-                    ov_x = min(x1_1, x1_2) - max(x0_1, x0_2) + 1
-                    ov_y = min(y1_1, y1_2) - max(y0_1, y0_2) + 1
+                hit, ov_vol = _corridor_xy_sat_overlap(
+                    ae1,
+                    p1_1,
+                    (x0_1, x1_1, y0_1, y1_1),
+                    ae2,
+                    p1_2,
+                    (x0_2, x1_2, y0_2, y1_2),
+                )
+                if hit:
                     violations.append(
                         ClearanceViolation(
                             category="surface_corridor_crossing",
@@ -1773,7 +2116,7 @@ def detect_cluster_collisions(
                                 f"Surface corridor '{ae1.edge_id}' (z={z1}) interior overlaps "
                                 f"surface corridor '{ae2.edge_id}' (z={z2}) interior in XY."
                             ),
-                            overlap_volume=ov_x * ov_y,
+                            overlap_volume=ov_vol,
                         )
                     )
 
@@ -1964,8 +2307,9 @@ def detect_cluster_collisions(
         for i, ae in enumerate(active_edges):
             if not getattr(ae, "is_surface_corridor", False):
                 continue
-            if ae.direction[2] != 0 or sum(1 for d in ae.direction if d != 0) != 1:
+            if ae.direction[2] != 0 or not is_supported_corridor_edge(ae):
                 continue
+            is_diag = is_planar_diagonal_edge(ae)
             try:
                 p1 = _extract_entity_coord(ae.src, extraction, inventory)
                 p2 = _extract_entity_coord(ae.dst, extraction, inventory)
@@ -1989,12 +2333,31 @@ def detect_cluster_collisions(
                 if cu is None or cu[2] <= cz1:
                     continue
                 u_lo, u_hi = room_extents.get(u, (0, 0))
-                if (
+                if is_diag:
+                    hit, ov_vol = _diag_segment_intersects_xy_box(
+                        ae,
+                        p1,
+                        cx0,
+                        cx1,
+                        cy0,
+                        cy1,
+                        cu[0] - u_lo,
+                        cu[0] + u_hi,
+                        cu[1] - u_lo,
+                        cu[1] + u_hi,
+                    )
+                elif (
                     max(cx0, cu[0] - u_lo) <= min(cx1, cu[0] + u_hi)
                     and max(cy0, cu[1] - u_lo) <= min(cy1, cu[1] + u_hi)
                 ):
+                    hit = True
                     ov_x = min(cx1, cu[0] + u_hi) - max(cx0, cu[0] - u_lo) + 1
                     ov_y = min(cy1, cu[1] + u_hi) - max(cy0, cu[1] - u_lo) + 1
+                    ov_vol = ov_x * ov_y
+                else:
+                    hit = False
+                    ov_vol = 0
+                if hit:
                     violations.append(
                         ClearanceViolation(
                             category="building_room_surface_corridor",
@@ -2004,7 +2367,7 @@ def detect_cluster_collisions(
                                 f"Ground-level INSIDE room {u} at {cu} overhangs surface corridor "
                                 f"'{ae.edge_id}' (z <= {cz1})."
                             ),
-                            overlap_volume=ov_x * ov_y,
+                            overlap_volume=ov_vol,
                         )
                     )
 
@@ -2018,13 +2381,21 @@ def detect_cluster_collisions(
                         bx0, bx1, by0, by1, bz0, _bz1 = _extract_child_3d_box(
                             child_building_boxes, b_id, k
                         )
-                        if (
-                            bz0 > cz1
-                            and max(bx0, cx0) <= min(bx1, cx1)
-                            and max(by0, cy0) <= min(by1, cy1)
-                        ):
+                        if bz0 <= cz1:
+                            continue
+                        if is_diag:
+                            hit, ov_vol = _diag_segment_intersects_xy_box(
+                                ae, p1, cx0, cx1, cy0, cy1, bx0, bx1, by0, by1
+                            )
+                        elif max(bx0, cx0) <= min(bx1, cx1) and max(by0, cy0) <= min(by1, cy1):
+                            hit = True
                             ov_x = min(bx1, cx1) - max(bx0, cx0) + 1
                             ov_y = min(by1, cy1) - max(by0, cy0) + 1
+                            ov_vol = ov_x * ov_y
+                        else:
+                            hit = False
+                            ov_vol = 0
+                        if hit:
                             violations.append(
                                 ClearanceViolation(
                                     category="building_child_surface_corridor",
@@ -2034,7 +2405,7 @@ def detect_cluster_collisions(
                                         f"Child '{b_id}' building sub-box {k} (z >= {bz0}) overhangs "
                                         f"surface corridor '{ae.edge_id}' (z <= {cz1})."
                                     ),
-                                    overlap_volume=ov_x * ov_y,
+                                    overlap_volume=ov_vol,
                                 )
                             )
 

@@ -17,6 +17,7 @@ from romutil.layout.milp.clearance import (
     ClearanceViolation,
     SURFACE_VIOLATION_CATEGORIES,
     _normalize_violation_pair,
+    _pair_extra_diag_dirs,
     detect_cluster_collisions,
 )
 from romutil.layout.milp.formulation import ClusterFormulation, formulate_cluster_model
@@ -796,6 +797,9 @@ def solve_cluster_with_cutting_planes(
     stage1_shear_cap_active = False
     if has_slack:
         formulation.lock_transverse_slack()
+        cb_init = getattr(formulation, "clearance_builder", None)
+        if cb_init is not None and hasattr(cb_init, "activate_zero_shear_spatial_dag"):
+            cb_init.activate_zero_shear_spatial_dag()
 
     def _confirm_surface_batch() -> None:
         cb = getattr(formulation, "clearance_builder", None)
@@ -825,9 +829,23 @@ def solve_cluster_with_cutting_planes(
         physical_converged = False
         return True
 
+    def _reset_cuts_for_slack_unlock(*, allow_z_slack: bool) -> None:
+        nonlocal surface_cuts_attempted, surface_batch_limit, surface_rollbacks, surface_cuts_exhausted
+        cb = getattr(formulation, "clearance_builder", None)
+        if cb is not None:
+            if allow_z_slack and hasattr(cb, "reset_for_z_slack_unlock"):
+                cb.reset_for_z_slack_unlock()
+            elif not allow_z_slack and hasattr(cb, "reset_cuts_and_rebuild_dag"):
+                cb.reset_cuts_and_rebuild_dag(allow_z_slack=False)
+            else:
+                return
+            surface_cuts_attempted = False
+            surface_batch_limit = None
+            surface_rollbacks = 0
+            surface_cuts_exhausted = False
+
     def _escalate_transverse_slack(*, proven_infeasible: bool = False) -> bool:
         nonlocal slack_stage, stage1_shear_cap_active
-        nonlocal surface_cuts_attempted, surface_batch_limit, surface_rollbacks, surface_cuts_exhausted
         if not has_slack or slack_stage >= 3:
             return False
         if slack_stage == 0:
@@ -839,11 +857,13 @@ def solve_cluster_with_cutting_planes(
                     coord_unit = max(1, int(getattr(formulation.inventory, "coord_unit", 1)))
                     stage1_shear_cap_active = formulation.enforce_max_transverse_slack(4 * coord_unit)
                     formulation.activate_conditioned_shear_objective()
+                _reset_cuts_for_slack_unlock(allow_z_slack=False)
                 return True
             if formulation.unlock_horizontal_transverse_slack():
                 slack_stage = 2
                 if n_entities > 20:
                     formulation.activate_conditioned_shear_objective()
+                _reset_cuts_for_slack_unlock(allow_z_slack=False)
                 return True
             slack_stage = 2
         if slack_stage == 1:
@@ -866,13 +886,7 @@ def solve_cluster_with_cutting_planes(
                     stage1_shear_cap_active = False
                 if n_entities > 20 and not hasattr(formulation.model, "_conditioned_shear_obj"):
                     formulation.activate_conditioned_shear_objective()
-                cb = getattr(formulation, "clearance_builder", None)
-                if cb is not None and hasattr(cb, "reset_for_z_slack_unlock"):
-                    cb.reset_for_z_slack_unlock()
-                    surface_cuts_attempted = False
-                    surface_batch_limit = None
-                    surface_rollbacks = 0
-                    surface_cuts_exhausted = False
+                _reset_cuts_for_slack_unlock(allow_z_slack=True)
                 slack_stage = 3
                 return True
             slack_stage = 3
@@ -898,10 +912,10 @@ def solve_cluster_with_cutting_planes(
             if iteration > 0 and solver_name == "cbc":
                 effective_inter_rgap = intermediate_ratio_gap
                 if raw_inter_rgap is None and n_entities > 20:
-                    if intermediate_timeouts == 1:
-                        effective_inter_rgap = max(effective_inter_rgap, 0.50)
-                    elif intermediate_timeouts >= 2:
+                    if intermediate_timeouts >= 2 or elapsed >= total_cluster_budget * 0.55:
                         effective_inter_rgap = max(effective_inter_rgap, 0.80)
+                    elif intermediate_timeouts == 1 or elapsed >= total_cluster_budget * 0.25:
+                        effective_inter_rgap = max(effective_inter_rgap, 0.50)
             else:
                 effective_inter_rgap = ratio_gap
 
@@ -1140,6 +1154,33 @@ def solve_cluster_with_cutting_planes(
                         phase = ClusterSolvePhase.DONE
                         break
                     if (
+                        slack_stage == 0
+                        and has_slack
+                        and isinstance(formulation, ClusterFormulation)
+                    ):
+                        relaxed_dag = ClusterPositionalDAG.from_formulation(
+                            formulation, allow_z_slack=False
+                        )
+                        inventory = formulation.inventory
+
+                        def _has_relaxed_dir(viol_item: ClearanceViolation) -> bool:
+                            cat, _norm_key, pair = _normalize_violation_pair(viol_item)
+                            if relaxed_dag.filter_candidate_directions(
+                                pair[0], pair[1], cat, inventory
+                            )[0]:
+                                return True
+                            extra = _pair_extra_diag_dirs(cat, pair[0], pair[1], inventory)
+                            return bool(
+                                extra
+                                and relaxed_dag.filter_extra_diagonal_directions(
+                                    extra, pair[0], pair[1], cat, inventory
+                                )[0]
+                            )
+
+                        if any(_has_relaxed_dir(viol) for viol in phys_unsat):
+                            if _escalate_transverse_slack(proven_infeasible=True):
+                                continue
+                    if (
                         slack_stage < 3
                         and isinstance(formulation, ClusterFormulation)
                         and formulation.has_locked_z_transverse_slack()
@@ -1148,13 +1189,22 @@ def solve_cluster_with_cutting_planes(
                             formulation, allow_z_slack=True
                         )
                         inventory = formulation.inventory
-                        has_z_resolution = any(
-                            z_dag.filter_candidate_directions(
+
+                        def _has_z_dir(viol_item: ClearanceViolation) -> bool:
+                            cat, _norm_key, pair = _normalize_violation_pair(viol_item)
+                            if z_dag.filter_candidate_directions(
                                 pair[0], pair[1], cat, inventory
-                            )[0]
-                            for viol in phys_unsat
-                            for cat, _norm_key, pair in (_normalize_violation_pair(viol),)
-                        )
+                            )[0]:
+                                return True
+                            extra = _pair_extra_diag_dirs(cat, pair[0], pair[1], inventory)
+                            return bool(
+                                extra
+                                and z_dag.filter_extra_diagonal_directions(
+                                    extra, pair[0], pair[1], cat, inventory
+                                )[0]
+                            )
+
+                        has_z_resolution = any(_has_z_dir(viol) for viol in phys_unsat)
                         if has_z_resolution:
                             formulation.unlock_transverse_slack()
                             if stage1_shear_cap_active:

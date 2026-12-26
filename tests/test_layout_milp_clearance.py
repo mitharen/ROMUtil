@@ -1625,3 +1625,698 @@ class TestBuildingOverhangClearance:
             assert not crosses_interior
         else:
             assert crosses_interior
+
+
+class TestPlanarDiagonalCorridorClearance:
+    """Verify exact SAT clearance, crossing detection, margins, and rasterization for 45-degree diagonals."""
+
+    @pytest.mark.parametrize(
+        ("direction", "p1", "p2", "hit_pt", "clear_aabb_pt"),
+        [
+            ((1, 1, 0), (0, 0, 0), (4, 4, 0), (2, 2, 0), (2, 1, 0)),
+            ((-1, 1, 0), (4, 0, 0), (0, 4, 0), (2, 2, 0), (3, 2, 0)),
+            ((1, -1, 0), (0, 4, 0), (4, 0, 0), (2, 2, 0), (1, 2, 0)),
+            ((-1, -1, 0), (4, 4, 0), (0, 0, 0), (2, 2, 0), (2, 3, 0)),
+        ],
+    )
+    def test_diagonal_corridor_room_detection_all_quadrants(
+        self,
+        direction: tuple[int, int, int],
+        p1: tuple[int, int, int],
+        p2: tuple[int, int, int],
+        hit_pt: tuple[int, int, int],
+        clear_aabb_pt: tuple[int, int, int],
+    ) -> None:
+        node = SolveTreeNode(node_id="diag_rr", node_type="leaf", rooms=frozenset({1, 2, 3}))
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1, 2, 3),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="d_12",
+                    src=1,
+                    dst=2,
+                    direction=direction,
+                    min_length=4,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset(),
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = ClusterFormulation(inventory=inv)
+
+        ext_hit = SolvedClusterExtraction(
+            raw_parent_coords={1: p1, 2: p2, 3: hit_pt},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_hit = detect_cluster_collisions(form, ext_hit)
+        assert [(v.category, v.item_a, v.item_b) for v in viols_hit] == [("corridor_room", 0, 3)]
+
+        ext_clear = SolvedClusterExtraction(
+            raw_parent_coords={1: p1, 2: p2, 3: clear_aabb_pt},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert detect_cluster_collisions(form, ext_clear) == []
+
+    def test_diagonal_corridor_room_milp_separation_keeps_adjacent_room_allowed(self) -> None:
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+
+        # Triangle-like layout where room 3 sits strictly inside the AABB of 1--NE-->2
+        # at (2, 1, 0), attached via 1--E-->3 (length 2) and 3--N-->? (actually fixed at (2, 1, 0)).
+        # Confirm MILP permits room 3 at (2, 1, 0) AND pushes room 4 off the diagonal line.
+        node = SolveTreeNode(node_id="diag_solve", node_type="leaf", rooms=frozenset({1, 2, 3, 4}))
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1, 2, 3, 4),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge("d_ne", 1, 2, (1, 1, 0), 4, frozenset({1, 2}), frozenset()),
+                ActiveEdge("e_13", 1, 3, (1, 0, 0), 2, frozenset({1, 3}), frozenset()),
+                ActiveEdge("e_35", 3, 4, (0, 1, 0), 2, frozenset({3, 4}), frozenset()),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = ClusterFormulation(inventory=inv)
+        # Keep room 3 within x1 + 3 and y3 == y1 so Pass 0 places 4 at (2, 2) piercing d_ne,
+        # while SAT allows stretching e_13 to place both 3=(3, 0) and 4=(3, 2) inside the NE AABB.
+        form.model.edge_x.add(form.model.x[3] - form.model.x[1] <= 3)
+        form.model.edge_y.add(form.model.y[3] - form.model.y[1] == 0)
+        ext = solve_cluster_with_cutting_planes(
+            formulation=form,
+            node=node,
+            options=LayoutOptions(timeout_seconds=10),
+        )
+        p1, p2, p3, p4 = (ext.raw_parent_coords[k] for k in (1, 2, 3, 4))
+        assert p2[0] - p1[0] == p2[1] - p1[1] >= 4
+        assert p2[2] == p1[2] == p3[2] == p4[2]
+        assert detect_cluster_collisions(form, ext) == []
+        # Diagonal SAT allows rooms 3 and 4 to sit off the diagonal inside the NE AABB
+        assert p1[0] < p3[0] < p2[0]
+        assert p1[0] < p4[0] < p2[0] and p1[1] < p4[1] < p2[1]
+        assert (p4[0] - p4[1]) != (p1[0] - p1[1])
+
+    def test_diagonal_corridor_child_detection_and_separation(self) -> None:
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+
+        child = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
+        parent = SolveTreeNode(
+            node_id="p_dc", node_type="container", rooms=frozenset({1, 2}), children=(child,)
+        )
+        c_sol = NodeSolution(node_id="c1", local_coordinates={10: Coord3D(0, 0, 0)})
+        inv = ClusterInventory(
+            node=parent,
+            rooms=(1, 2),
+            children=(child,),
+            child_solutions={"c1": c_sol},
+            child_sub_boxes={"c1": (BoundingBox3D(0, 1, 0, 1, 0, 0),)},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge("d_ne", 1, 2, (1, 1, 0), 4, frozenset({1, 2}), frozenset()),
+                ActiveEdge("e_c", 1, ("c1", 10), (1, 0, 0), 2, frozenset({1}), frozenset({"c1"})),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = ClusterFormulation(inventory=inv)
+
+        # Child box (2..3, 0..1) sits inside NE AABB (0..4, 0..4) strictly below the diagonal y=x -> NO hit
+        ext_clear = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (4, 4, 0)},
+            raw_child_offsets={"c1": (2, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert detect_cluster_collisions(form, ext_clear) == []
+
+        # Child box (1..2, 1..2) intersects diagonal y=x at (1,1) and (2,2) -> hit with volume 2
+        ext_hit = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (4, 4, 0)},
+            raw_child_offsets={"c1": (1, 1, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols = detect_cluster_collisions(form, ext_hit)
+        assert len(viols) == 1
+        assert viols[0].category == "corridor_child"
+        assert viols[0].item_b == ("c1", 0)
+        assert viols[0].overlap_volume == 2
+
+        ext_solved = solve_cluster_with_cutting_planes(
+            formulation=form,
+            node=parent,
+            options=LayoutOptions(timeout_seconds=10),
+        )
+        assert detect_cluster_collisions(form, ext_solved) == []
+
+    def test_diagonal_corridor_crossing_cardinal_perp_and_parallel(self) -> None:
+        from romutil.layout.milp.cluster import solve_cluster_with_cutting_planes
+
+        node = SolveTreeNode(node_id="diag_x", node_type="leaf", rooms=frozenset({1, 2, 3, 4}))
+
+        def _make_inv(edges: tuple[ActiveEdge, ...]) -> ClusterInventory:
+            return ClusterInventory(
+                node=node,
+                rooms=(1, 2, 3, 4),
+                children=(),
+                child_solutions={},
+                child_sub_boxes={},
+                boundary_ports=frozenset(),
+                active_edges=edges,
+                child_alignments=(),
+                gateway_anchors={},
+                aligned_children=frozenset(),
+                equated_children=frozenset(),
+            )
+
+        # 1. Diagonal vs cardinal crossing
+        inv_dc = _make_inv(
+            (
+                ActiveEdge("d_ne", 1, 2, (1, 1, 0), 2, frozenset({1, 2}), frozenset()),
+                ActiveEdge("c_n", 3, 4, (0, 1, 0), 2, frozenset({3, 4}), frozenset()),
+            )
+        )
+        form_dc = ClusterFormulation(inventory=inv_dc)
+        ext_dc = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (2, 2, 0), 3: (1, 0, 0), 4: (1, 2, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert [v.category for v in detect_cluster_collisions(form_dc, ext_dc)] == [
+            "corridor_crossing"
+        ]
+
+        # 2. Perpendicular diagonals half-integer crossing: (0,0)-(1,1) X (1,0)-(0,1)
+        inv_perp = _make_inv(
+            (
+                ActiveEdge("d_ne", 1, 2, (1, 1, 0), 1, frozenset({1, 2}), frozenset()),
+                ActiveEdge("d_nw", 3, 4, (-1, 1, 0), 1, frozenset({3, 4}), frozenset()),
+            )
+        )
+        form_perp = ClusterFormulation(inventory=inv_perp)
+        ext_perp = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 1, 0), 3: (1, 0, 0), 4: (0, 1, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        viols_perp = detect_cluster_collisions(form_perp, ext_perp)
+        assert [(v.category, v.item_a, v.item_b) for v in viols_perp] == [
+            ("corridor_crossing", 0, 1)
+        ]
+
+        # Verify cutting-plane MILP separates perpendicular diagonals using 10-way SAT
+        cuts = form_perp.clearance_builder.inject_clearance_cuts(viols_perp)
+        assert cuts == 1
+        assert hasattr(form_perp.model, "corridor_crossing_bdp")
+        assert hasattr(form_perp.model, "corridor_crossing_bsp")
+        # Force same AABB overlap unless diagonal SAT separates them (cardinal directions blocked)
+        ext_solved = solve_cluster_with_cutting_planes(
+            formulation=form_perp,
+            node=node,
+            options=LayoutOptions(timeout_seconds=10),
+        )
+        assert not [
+            v
+            for v in detect_cluster_collisions(form_perp, ext_solved)
+            if v.category == "corridor_crossing"
+        ]
+
+        # 3. Parallel collinear overlapping vs parallel non-collinear diagonals
+        inv_par = _make_inv(
+            (
+                ActiveEdge("d1", 1, 2, (1, 1, 0), 2, frozenset({1, 2}), frozenset()),
+                ActiveEdge("d2", 3, 4, (1, 1, 0), 2, frozenset({3, 4}), frozenset()),
+            )
+        )
+        form_par = ClusterFormulation(inventory=inv_par)
+        ext_collinear = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (2, 2, 0), 3: (1, 1, 0), 4: (3, 3, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert "corridor_crossing" in {
+            v.category for v in detect_cluster_collisions(form_par, ext_collinear)
+        }
+        ext_parallel_clear = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (2, 2, 0), 3: (1, 0, 0), 4: (3, 2, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert detect_cluster_collisions(form_par, ext_parallel_clear) == []
+
+    def test_diagonal_corridor_crossing_wide_compacted_cardinal(self) -> None:
+        node = SolveTreeNode(node_id="wide_dc", node_type="leaf", rooms=frozenset({1, 2, 3, 4}))
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1, 2, 3, 4),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    "d_ne", 1, 2, (1, 1, 0), 4, frozenset({1, 2}), frozenset(), is_compacted=False
+                ),
+                ActiveEdge(
+                    "c_wide",
+                    3,
+                    4,
+                    (1, 0, 0),
+                    4,
+                    frozenset({3, 4}),
+                    frozenset(),
+                    is_compacted=True,
+                    transverse_extent=(1, 1),
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = ClusterFormulation(inventory=inv)
+        # c_wide center line y=5 misses d_ne endpoints? No, y=3 with transverse y in [2..4] hits d_ne at (2,2)-(4,4)
+        ext_hit = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (4, 4, 0), 3: (2, 3, 0), 4: (6, 3, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert any(v.category == "corridor_crossing" for v in detect_cluster_collisions(form, ext_hit))
+
+    def test_eager_corridor_builders_attach_diag_vars_only_when_needed(self) -> None:
+        c1 = SolveTreeNode(node_id="c1", node_type="leaf", rooms=frozenset({10}))
+        parent = SolveTreeNode(
+            node_id="p_eager", node_type="container", rooms=frozenset({1, 2, 3, 4, 5}), children=(c1,)
+        )
+        sol1 = NodeSolution(node_id="c1", local_coordinates={10: Coord3D(0, 0, 0)})
+
+        # Cardinal-only: NO diagonal variables created
+        inv_card = ClusterInventory(
+            node=parent,
+            rooms=(1, 2, 3, 4, 5),
+            children=(c1,),
+            child_solutions={"c1": sol1},
+            child_sub_boxes={"c1": (BoundingBox3D(0, 0, 0, 0, 0, 0),)},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge("e1", 1, 2, (1, 0, 0), 2, frozenset({1, 2}), frozenset()),
+                ActiveEdge("e2", 3, 4, (0, 1, 0), 2, frozenset({3, 4}), frozenset()),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form_card = ClusterFormulation(inventory=inv_card)
+        form_card.clearance_builder.add_corridor_room_separation()
+        form_card.clearance_builder.add_corridor_child_separation()
+        form_card.clearance_builder.add_corridor_crossing_separation()
+        assert hasattr(form_card.model, "corridor_room_br")
+        assert not hasattr(form_card.model, "corridor_room_bdp")
+        assert not hasattr(form_card.model, "corridor_child_bdp")
+        assert not hasattr(form_card.model, "corridor_crossing_bdp")
+
+        # Diagonal NE + NW: attaches dp/dm for NE, dp/dm/sp/sm for perpendicular crossing
+        inv_diag = dataclasses.replace(
+            inv_card,
+            active_edges=(
+                ActiveEdge("d_ne", 1, 2, (1, 1, 0), 2, frozenset({1, 2}), frozenset()),
+                ActiveEdge("d_nw", 3, 4, (-1, 1, 0), 2, frozenset({3, 4}), frozenset()),
+            ),
+        )
+        form_diag = ClusterFormulation(inventory=inv_diag)
+        form_diag.clearance_builder.add_corridor_room_separation()
+        form_diag.clearance_builder.add_corridor_child_separation()
+        form_diag.clearance_builder.add_corridor_crossing_separation()
+        assert hasattr(form_diag.model, "corridor_room_bdp")
+        assert hasattr(form_diag.model, "corridor_room_bsp")
+        assert hasattr(form_diag.model, "corridor_child_bdp")
+        assert hasattr(form_diag.model, "corridor_crossing_bdp")
+        assert hasattr(form_diag.model, "corridor_crossing_bsp")
+
+    def test_diagonal_endpoint_margins_scaled_rooms(self) -> None:
+        from romutil.layout.milp.inventory import corridor_endpoint_margins
+
+        base = dict(
+            edge_id="e",
+            src=1,
+            dst=2,
+            min_length=5,
+            associated_rooms=frozenset({1, 2}),
+            associated_children=frozenset(),
+            src_extent=(1, 2),
+            dst_extent=(2, 1),
+        )
+        assert corridor_endpoint_margins(ActiveEdge(direction=(1, 1, 0), **base)) == (2, 2)
+        assert corridor_endpoint_margins(ActiveEdge(direction=(-1, 1, 0), **base)) == (1, 1)
+        assert corridor_endpoint_margins(ActiveEdge(direction=(1, -1, 0), **base)) == (1, 1)
+        assert corridor_endpoint_margins(ActiveEdge(direction=(-1, -1, 0), **base)) == (1, 1)
+        assert corridor_endpoint_margins(ActiveEdge(direction=(0, 0, 1), **base)) == (0, 0)
+
+    def test_diagonal_corridor_surface_and_building_overhang_and_sloped_exclusion(self) -> None:
+        from romutil.layout.milp.clearance import _pair_extra_diag_dirs
+        from romutil.layout.milp.inventory import is_planar_diagonal_edge
+        from romutil.models import TerrainType
+
+        def _r(v: int, t: TerrainType) -> Room:
+            return Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=t, exits=())
+
+        c_surf = SolveTreeNode(node_id="c_surf", node_type="leaf", rooms=frozenset({20}))
+        c_bldg = SolveTreeNode(node_id="c_bldg", node_type="leaf", rooms=frozenset({30}))
+        parent = SolveTreeNode(
+            node_id="p_surf_d",
+            node_type="container",
+            rooms=frozenset({1, 2, 3, 4, 5, 6, 7, 8}),
+            children=(c_surf, c_bldg),
+        )
+        # Verify _finalize_active_edges flags planar diagonal between surface rooms, NOT independent_axes 3D slope
+        graph = LayoutGraph(
+            rooms={
+                1: _r(1, TerrainType.FIELD),
+                2: _r(2, TerrainType.FIELD),
+                3: _r(3, TerrainType.FIELD),
+                4: _r(4, TerrainType.FIELD),
+                5: _r(5, TerrainType.INSIDE),
+                6: _r(6, TerrainType.FIELD),
+                7: _r(7, TerrainType.FIELD),
+                8: _r(8, TerrainType.FIELD),
+                20: _r(20, TerrainType.FIELD),
+                30: _r(30, TerrainType.INSIDE),
+            },
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=int(Direction.northeast)),
+                LayoutEdge(src=3, dst=4, direction=int(Direction.east)),
+                LayoutEdge(
+                    src=7,
+                    dst=8,
+                    direction=int(Direction.east),
+                    displacement=(1, 0, -1),
+                ),
+            ),
+        )
+        inv = inventory_cluster(
+            node=parent,
+            child_solutions={
+                "c_surf": NodeSolution(node_id="c_surf", local_coordinates={20: Coord3D(0, 0, 0)}),
+                "c_bldg": NodeSolution(node_id="c_bldg", local_coordinates={30: Coord3D(0, 0, 0)}),
+            },
+            graph=graph,
+            options=LayoutOptions(surface_separation=True),
+        )
+        by_pair = {frozenset({ae.src, ae.dst}): ae for ae in inv.active_edges}
+        assert by_pair[frozenset({1, 2})].is_surface_corridor is True
+        assert is_planar_diagonal_edge(by_pair[frozenset({1, 2})]) is True
+        sloped = by_pair[frozenset({7, 8})]
+        assert sloped.independent_axes is True
+        assert is_planar_diagonal_edge(sloped) is False
+        assert sloped.is_surface_corridor is False
+
+        # Manual inventory testing all 5 Layer-2 diagonal surface/building categories
+        inv_s = ClusterInventory(
+            node=parent,
+            rooms=(1, 2, 3, 4, 5, 6),
+            children=(c_surf, c_bldg),
+            child_solutions={
+                "c_surf": NodeSolution(node_id="c_surf", local_coordinates={20: Coord3D(0, 0, 0)}),
+                "c_bldg": NodeSolution(node_id="c_bldg", local_coordinates={30: Coord3D(0, 0, 0)}),
+            },
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    "d_surf",
+                    1,
+                    2,
+                    (1, 1, 0),
+                    4,
+                    frozenset({1, 2}),
+                    frozenset(),
+                    is_surface_corridor=True,
+                ),
+                ActiveEdge(
+                    "c_surf",
+                    3,
+                    4,
+                    (0, 1, 0),
+                    4,
+                    frozenset({3, 4}),
+                    frozenset(),
+                    is_surface_corridor=True,
+                ),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            surface_rooms=frozenset({1, 2, 3, 4, 6, 20}),
+            ground_inside_rooms=frozenset({5, 30}),
+            child_surface_boxes={"c_surf": (BoundingBox3D(0, 0, 0, 0, 0, 0),)},
+            child_building_boxes={"c_bldg": (BoundingBox3D(0, 0, 0, 0, 0, 0),)},
+        )
+        form_s = ClusterFormulation(inventory=inv_s)
+        ext_hit = SolvedClusterExtraction(
+            raw_parent_coords={
+                1: (0, 0, 0),
+                2: (4, 4, 0),
+                3: (2, 0, 1),
+                4: (2, 4, 1),
+                5: (2, 2, 2),
+                6: (2, 2, 1),
+            },
+            raw_child_offsets={"c_surf": (2, 2, 1), "c_bldg": (2, 2, 2)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        cats = {v.category for v in detect_cluster_collisions(form_s, ext_hit)}
+        assert {
+            "surface_corridor_room",
+            "surface_corridor_child",
+            "surface_corridor_crossing",
+            "building_room_surface_corridor",
+            "building_child_surface_corridor",
+        }.issubset(cats)
+
+        # Off-diagonal AABB corner (2, 1) produces NO diagonal surface/building violations
+        ext_clear = SolvedClusterExtraction(
+            raw_parent_coords={
+                1: (0, 0, 0),
+                2: (4, 4, 0),
+                3: (3, 0, 1),
+                4: (3, 1, 1),
+                5: (2, 1, 2),
+                6: (2, 1, 1),
+            },
+            raw_child_offsets={"c_surf": (2, 1, 1), "c_bldg": (2, 1, 2)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        assert not [
+            v
+            for v in detect_cluster_collisions(form_s, ext_clear)
+            if "corridor" in v.category
+        ]
+
+        # Ensure _pair_extra_diag_dirs finds diagonal item_b on building_*_surface_corridor
+        assert _pair_extra_diag_dirs("building_room_surface_corridor", 5, 0, inv_s) == ("dp", "dm")
+        # Ensure filter_actionable_surface_violations retains diagonal surface cut even if cardinal DAG is blocked
+        with patch.object(
+            form_s.clearance_builder.zero_shear_dag,
+            "filter_candidate_directions",
+            return_value=([], {"r": "blocked", "l": "blocked", "a": "blocked", "b": "blocked"}),
+        ):
+            viol = ClearanceViolation(category="surface_corridor_room", item_a=0, item_b=6)
+            assert form_s.clearance_builder.filter_actionable_surface_violations([viol]) == [viol]
+
+    def test_diagonal_corridor_normalization_rasterization(self) -> None:
+        from romutil.layout.milp.normalization import normalize_cluster_solution
+
+        node = SolveTreeNode(node_id="norm_d", node_type="leaf", rooms=frozenset({1, 2, 3, 4}))
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (3, 3, 0), 3: (10, 0, 0), 4: (13, 3, 2)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        sol = normalize_cluster_solution(
+            extraction=ext,
+            node=node,
+            children=(),
+            child_solutions={},
+            active_edges=(
+                ActiveEdge(
+                    "d_surf",
+                    1,
+                    2,
+                    (1, 1, 0),
+                    3,
+                    frozenset({1, 2}),
+                    frozenset(),
+                    is_surface_corridor=True,
+                ),
+                ActiveEdge(
+                    "sloped",
+                    3,
+                    4,
+                    (1, 1, 1),
+                    3,
+                    frozenset({3, 4}),
+                    frozenset(),
+                    independent_axes=True,
+                ),
+            ),
+        )
+        all_coords = sol.metadata["all_room_coordinates"]
+        surf_coords = sol.metadata["surface_corridor_coordinates"]
+        assert all_coords["corridor_1_2_1"] == Coord3D(1, 1, 0)
+        assert all_coords["corridor_1_2_2"] == Coord3D(2, 2, 0)
+        assert surf_coords["surface_corridor_1_2_1"] == Coord3D(1, 1, 0)
+        assert surf_coords["surface_corridor_1_2_2"] == Coord3D(2, 2, 0)
+        assert not any(isinstance(k, str) and k.startswith("corridor_3_4_") for k in all_coords)
+
+    def test_diagonal_dag_pruning_and_stage0_zero_shear_lifecycle(self) -> None:
+        from romutil.layout.milp.spatial_dag import ClusterPositionalDAG
+        from romutil.layout.positional_dag import AXIS_X, AXIS_Y
+
+        node = SolveTreeNode(node_id="dag_d", node_type="leaf", rooms=frozenset({1, 2, 3, 4}))
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1, 2, 3, 4),
+            children=(),
+            child_solutions={},
+            child_sub_boxes={},
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge("d_ne", 1, 2, (1, 1, 0), 4, frozenset({1, 2}), frozenset()),
+                ActiveEdge("d_nw", 3, 4, (-1, 1, 0), 4, frozenset({3, 4}), frozenset()),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+        )
+        form = ClusterFormulation(inventory=inv)
+        dag = ClusterPositionalDAG.from_formulation(form)
+        # Lock room 3 at (x1 + 2, y1 + 0): u_1 = x1 - y1, u_3 = x1 - y1 + 2
+        # For NE corridor (edge 0, u = u_1) vs room 3 (u_3 = u_1 + 2):
+        #   'dp' requires u_1 - u_3 >= 1 (contradicted: -2 <= 0)
+        #   'dm' requires u_3 - u_1 >= 1 (feasible: +2 >= 1)
+        dag.add_equality(AXIS_X, 1, 3, 2)
+        dag.add_equality(AXIS_Y, 1, 3, 0)
+        valid_u, pruned_u = dag.filter_extra_diagonal_directions(
+            ("dp", "dm"), 0, 3, "corridor_room", inv
+        )
+        assert valid_u == ["dm"]
+        assert "dp" in pruned_u
+
+        # Lock room 4 relative to NW corridor (edge 1): v_4 = v_3 - 2 so 'sp' is feasible and 'sm' pruned
+        dag2 = ClusterPositionalDAG.from_formulation(form)
+        dag2.add_equality(AXIS_X, 3, 2, -2)
+        dag2.add_equality(AXIS_Y, 3, 2, 0)
+        valid_v, pruned_v = dag2.filter_extra_diagonal_directions(
+            ("sp", "sm"), 1, 2, "corridor_room", inv
+        )
+        assert valid_v == ["sp"]
+        assert "sm" in pruned_v
+
+        # Unknown code and unresolvable item stay feasible defensively
+        assert dag.check_candidate_diagonal_direction("xx", 0, 3, "corridor_room", inv)[0]
+        assert dag.check_candidate_diagonal_direction("dp", 99, 3, "corridor_room", inv)[0]
+
+        # Test Stage-0 zero-shear DAG activation and reset_cuts_and_rebuild_dag
+        cb = form.clearance_builder
+        orig_dag = cb.spatial_dag
+        cb.activate_zero_shear_spatial_dag()
+        assert cb.spatial_dag is cb.zero_shear_dag
+        cb.inject_clearance_cuts([ClearanceViolation("corridor_room", 0, 3)])
+        assert ("corridor_room", 0, 3) in cb.separated_pairs
+        cb.reset_cuts_and_rebuild_dag(allow_z_slack=False)
+        assert cb.separated_pairs == set()
+        assert cb.spatial_dag is not orig_dag
+        assert cb.spatial_dag is not cb.zero_shear_dag
+
+    def test_darkhaven_newdark_baseline_zero_diagonal_penetrations(self) -> None:
+        from pathlib import Path
+        from romutil.fuss_parser import parse_fussarea
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.layout.geometry import Segment3D, segments_intersect_3d
+        from romutil.layout.ir import direction_to_displacement
+        from romutil.types import WorldGraph
+        from tests.regressions.invariants import (
+            assert_corridor_non_penetration,
+            assert_zero_coordinate_collisions,
+        )
+
+        area_path = Path(__file__).parent / "fixtures" / "smaug" / "newdark.are"
+        area = parse_fussarea(area_path.read_text(encoding="latin-1"))
+        wg = WorldGraph.from_area_data(area)
+        layout = HierarchicalLayoutSolver().solve(wg, options=LayoutOptions(timeout_seconds=10))
+        assert_zero_coordinate_collisions(layout)
+        assert_corridor_non_penetration(layout, wg)
+
+        coords = layout.coordinates
+        z5 = coords[21000].z
+        edges: list[tuple[int, int, Segment3D]] = []
+        seen: set[tuple[int, int]] = set()
+        for u, room in wg.rooms.items():
+            if u not in coords:
+                continue
+            for ex in room.exits:
+                v = ex.dst_vnum
+                if v not in coords or v == u:
+                    continue
+                key = (min(u, v), max(u, v))
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    direction_to_displacement(Direction(ex.direction))
+                except ValueError:
+                    continue
+                if coords[u].z == z5 and coords[v].z == z5:
+                    edges.append((u, v, Segment3D(coords[u], coords[v])))
+        for i in range(len(edges)):
+            u1, v1, s1 = edges[i]
+            for j in range(i + 1, len(edges)):
+                u2, v2, s2 = edges[j]
+                if {u1, v1} & {u2, v2}:
+                    continue
+                assert not segments_intersect_3d(s1, s2), (
+                    f"Ground-plane crossing: ({u1}, {v1}) x ({u2}, {v2})"
+                )
+
+    def test_add_disjunctive_box_separation_empty_prefix_diagonal_vars(self) -> None:
+        """add_disjunctive_box_separation with prefix='' creates unprefixed diagonal SAT components."""
+        import pyomo.environ as pyo
+        from romutil.layout.milp.constraints import add_disjunctive_box_separation
+
+        m = pyo.ConcreteModel()
+        m.x = pyo.Var([1, 2], domain=pyo.Integers, bounds=(-10, 10))
+        m.y = pyo.Var([1, 2], domain=pyo.Integers, bounds=(-10, 10))
+        m.z = pyo.Var([1, 2], domain=pyo.Integers, bounds=(-10, 10))
+        add_disjunctive_box_separation(
+            model=m,
+            pairs=[(1, 2)],
+            get_box_a=lambda i: (m.x[i], m.x[i], m.y[i], m.y[i], m.z[i], m.z[i]),
+            get_box_b=lambda i: (m.x[i], m.x[i], m.y[i], m.y[i], m.z[i], m.z[i]),
+            prefix="",
+            m_big=20,
+            allowed_directions={(1, 2): ("r", "dp", "dm", "sp", "sm")},
+        )
+        for attr in ("b_dp", "b_dm", "b_sp", "b_sm", "sep_dp", "sep_dm", "sep_sp", "sep_sm"):
+            assert hasattr(m, attr)
+        assert len(m.sep_dp) == 1
+        assert len(m.sep_dm) == 1
+        assert len(m.sep_sp) == 1
+        assert len(m.sep_sm) == 1

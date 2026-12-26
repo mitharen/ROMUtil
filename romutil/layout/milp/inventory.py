@@ -81,6 +81,40 @@ class ActiveEdge:
         return 0
 
 
+def is_cardinal_edge(ae: ActiveEdge) -> bool:
+    """Return True if ae follows a single cardinal axis (X, Y, or Z)."""
+    return sum(1 for d in ae.direction if d != 0) == 1
+
+
+def is_planar_diagonal_edge(ae: ActiveEdge) -> bool:
+    """Return True if ae is a coupled 45-degree planar diagonal (NE, NW, SE, or SW)."""
+    dx, dy, dz = ae.direction
+    return dx != 0 and dy != 0 and dz == 0 and not bool(getattr(ae, "independent_axes", False))
+
+
+def is_supported_corridor_edge(ae: ActiveEdge) -> bool:
+    """Return True if ae is a cardinal or coupled planar 45-degree diagonal corridor."""
+    return is_cardinal_edge(ae) or is_planar_diagonal_edge(ae)
+
+
+def corridor_endpoint_margins(ae: ActiveEdge) -> tuple[int, int]:
+    """Return (src_margin, dst_margin) along active planar axes until exiting endpoint footprints."""
+    dx, dy, _dz = ae.direction
+    src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
+    dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
+    src_margins: list[int] = []
+    dst_margins: list[int] = []
+    if dx != 0:
+        src_margins.append(src_hi if dx > 0 else src_lo)
+        dst_margins.append(dst_lo if dx > 0 else dst_hi)
+    if dy != 0:
+        src_margins.append(src_hi if dy > 0 else src_lo)
+        dst_margins.append(dst_lo if dy > 0 else dst_hi)
+    if not src_margins:
+        return (0, 0)
+    return (min(src_margins), min(dst_margins))
+
+
 @dataclass(frozen=True)
 class ClusterAxisConstraint:
     """Resolved axis constraint within a cluster's MILP entities."""
@@ -2128,9 +2162,17 @@ def _finalize_active_edges(
         is_non_traversable = bool(
             le is not None and le.metadata and le.metadata.get("traversable") is False
         )
-        is_horiz_cardinal = dz == 0 and sum(1 for c in ae.direction if c != 0) == 1
+        indep = bool(
+            le is not None
+            and le.displacement is not None
+            and sum(1 for c in ae.direction if c != 0) > 1
+        )
+        is_horiz_planar = dz == 0 and (
+            sum(1 for c in ae.direction if c != 0) == 1
+            or (dx != 0 and dy != 0 and not indep)
+        )
         is_surf_corr = bool(
-            is_horiz_cardinal
+            is_horiz_planar
             and not ae.edge_id.startswith("wr_")
             and not is_non_traversable
             and (
@@ -2146,11 +2188,6 @@ def _finalize_active_edges(
                     and dst_vnum in surface_rooms
                 )
             )
-        )
-        indep = bool(
-            le is not None
-            and le.displacement is not None
-            and sum(1 for c in ae.direction if c != 0) > 1
         )
         axis_min_lengths: tuple[int, int, int] | None = None
         if indep:
@@ -2754,6 +2791,7 @@ __all__ = [
     "SoftAttractionEdge",
     "SplitPairHandler",
     "SplitPairResult",
+    "corridor_endpoint_margins",
     "derive_child_building_boxes",
     "derive_child_sub_boxes",
     "derive_child_surface_3d_boxes",
@@ -2762,5 +2800,8 @@ __all__ = [
     "get_child_boundary_ports",
     "get_child_coordinate",
     "inventory_cluster",
+    "is_cardinal_edge",
+    "is_planar_diagonal_edge",
+    "is_supported_corridor_edge",
     "resolve_endpoint_node_offset_from_solutions",
 ]

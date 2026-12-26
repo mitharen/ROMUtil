@@ -14,6 +14,7 @@ from romutil.layout.ir import (
     SolveTreeNode,
     direction_to_displacement,
 )
+from romutil.layout.milp.inventory import is_planar_diagonal_edge
 from romutil.layout.milp.solver import SolvedClusterExtraction
 from romutil.models import scale_to_extent
 from romutil.relationships import AxisConstraint
@@ -175,6 +176,8 @@ def normalize_cluster_solution(
         all_parent_and_port_coords.update(norm_port_coords)
 
         def _iter_aligned_corridor_cells(ae: ActiveEdge) -> list[tuple[int, Coord3D]]:
+            if getattr(ae, "independent_axes", False):
+                return []
             src_vnum = ae.src[1] if isinstance(ae.src, tuple) else ae.src
             dst_vnum = ae.dst[1] if isinstance(ae.dst, tuple) else ae.dst
             p1 = (
@@ -191,11 +194,11 @@ def normalize_cluster_solution(
                 return []
 
             dx, dy, dz = ae.direction
-            dist = abs(p2.x - p1.x) + abs(p2.y - p1.y) + abs(p2.z - p1.z)
-            if dist <= 1 or not (
-                p2.x - p1.x == dist * dx
-                and p2.y - p1.y == dist * dy
-                and p2.z - p1.z == dist * dz
+            steps = max(abs(p2.x - p1.x), abs(p2.y - p1.y), abs(p2.z - p1.z))
+            if steps <= 1 or not (
+                p2.x - p1.x == steps * dx
+                and p2.y - p1.y == steps * dy
+                and p2.z - p1.z == steps * dz
             ):
                 return []
 
@@ -207,12 +210,19 @@ def normalize_cluster_solution(
                 ext_dst = room_extents.get(dst_vnum, (0, 0))
             s_lo, s_hi = ext_src or (0, 0)
             d_lo, d_hi = ext_dst or (0, 0)
-            if dx != 0 or dy != 0:
-                pos_dir = (dx > 0) or (dy > 0)
-                t_start = (s_hi + 1) if pos_dir else (s_lo + 1)
-                t_stop = dist - (d_lo if pos_dir else d_hi)
+            src_margins: list[int] = []
+            dst_margins: list[int] = []
+            if dx != 0:
+                src_margins.append(s_hi if dx > 0 else s_lo)
+                dst_margins.append(d_lo if dx > 0 else d_hi)
+            if dy != 0:
+                src_margins.append(s_hi if dy > 0 else s_lo)
+                dst_margins.append(d_lo if dy > 0 else d_hi)
+            if src_margins:
+                t_start = min(src_margins) + 1
+                t_stop = steps - min(dst_margins)
             else:
-                t_start, t_stop = 1, dist
+                t_start, t_stop = 1, steps
             return [
                 (t, Coord3D(p1.x + t * dx, p1.y + t * dy, p1.z + t * dz))
                 for t in range(t_start, t_stop)
@@ -239,7 +249,7 @@ def normalize_cluster_solution(
                 getattr(ae, "is_surface_corridor", False)
                 and not ae.edge_id.startswith("wr_")
                 and ae.direction[2] == 0
-                and sum(1 for c in ae.direction if c != 0) == 1
+                and (sum(1 for c in ae.direction if c != 0) == 1 or is_planar_diagonal_edge(ae))
             )
             dx, dy, _dz = ae.direction
             t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0)) if is_surf_edge else (0, 0)
