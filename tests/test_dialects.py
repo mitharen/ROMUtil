@@ -1573,3 +1573,300 @@ S
         assert graph.rooms[990].area_min_level == 35
         assert graph.rooms[990].area_max_level == 50
         assert graph.rooms[990].area_level_label == "35-50"
+
+
+class TestSmaugFussAreaParser:
+    """Comprehensive positive and negative tests for SmaugFUSS #FUSSAREA/#ENDAREA parsing."""
+
+    def test_is_fussarea_buffer_positive_and_negative(self):
+        from romutil.fuss_parser import is_fussarea_buffer
+
+        assert is_fussarea_buffer("") is False
+        assert is_fussarea_buffer("#FUSSAREA\nName Old~\nEnd\n#ROOMS\n#0\n#$\n") is False
+        assert is_fussarea_buffer("#FUSSAREA\n#AREADATA\nName X~\n#ENDAREADATA\n#ENDAREA\n") is True
+        assert is_fussarea_buffer("#FUSSAREA\n#ROOM\nVnum 1\n#ENDROOM\n#ENDAREA\n") is True
+        assert is_fussarea_buffer("#FUSSAREA\n#ENDAREA\n") is True
+
+    def test_full_fussarea_document_parsing(self):
+        from romutil.parser import _extract_dialect_area_level_range
+
+        fuss_doc = """#FUSSAREA
+#AREADATA
+Version      1
+Name         Darkhaven Test~
+Author       Rennard~
+FileName     darkhaven_test.are~
+Vnums        21000 21010
+Ranges       5 35 0 60
+Economy      0 100000
+ResetMsg     Bells toll.~
+Flags        nopkill~
+UnknownKey   ignored value
+#ENDAREADATA
+
+#MOBILE
+Vnum       21001
+Keywords   healer priestess~
+Short      the priestess~
+Long       A priestess stands here.
+~
+Desc       Serene and calm.
+~
+Race       human~
+Class      cleric~
+Position   standing~
+DefPos     standing~
+Gender     female~
+Actflags   npc sentinel~
+Affected   sanctuary~
+Stats1     1000 50 1 2 500 900
+Stats2     10 20 30
+Stats3     4 5 6
+Speaks     common~
+Speaking   common~
+Bodyparts  head arms~
+Immune     magic~
+Resist     fire~
+Suscept    cold~
+Attacks    punch~
+Defenses   parry~
+Specfun    spec_cast_adept~
+ShopData   1 2 3 4 5 120 80 0 23
+UnknownMob skip
+#MUDPROG
+Progtype   greet_prog~
+Arglist    100~
+Comlist    say Welcome!
+#ENDROOM
+~
+UnknownProg 1
+#ENDPROG
+#ENDMOBILE
+
+#OBJECT
+Vnum       21002
+Keywords   potion violet~
+Type       potion~
+Short      a violet potion~
+Long       A violet potion lies here.~
+Action     You drink it.~
+Flags      glow magic~
+WFlags     take~
+Values     25 -1 spellword 0
+Stats      2 6100 100
+UnknownObj skip
+#EXDESC
+ExDescKey  violet~
+ExDesc     Swirling mist.~
+UnknownEd  skip
+#ENDEXDESC
+#MUDPROG
+Progtype   use_prog~
+Arglist    100~
+Comlist    echo glow
+~
+#ENDPROG
+#ENDOBJECT
+
+#ROOM
+Vnum     21000
+Name     City Hall~
+Sector   city~
+Flags    nomob indoors safe~
+Desc     Marble pillars flank this hall.
+Light streams from above.
+~
+Stats    0 0 0 0
+UnknownRoom skip
+#EXIT
+Direction north~
+ToRoom    21003
+Desc      Hallway north.~
+Keywords  oak door~
+Key       21009
+Flags     isdoor closed locked pickproof nopassdoor secret~
+UnknownExit skip
+#ENDEXIT
+#EXIT
+Direction 6~
+ToRoom    21004
+Flags     2~
+#ENDEXIT
+#EXIT
+Direction somewhere~
+ToRoom    21005
+Flags     ~
+#ENDEXIT
+#EXDESC
+ExDescKey  pillar~
+ExDesc     Carved marble.~
+#ENDEXDESC
+#MUDPROG
+Progtype   entry_prog~
+Arglist    100~
+Comlist    echo chime
+~
+#ENDPROG
+Reset M 0 21001 1 21000
+  Reset E 0 21002 0 16
+  Reset G 1 21002 1
+Reset O 0 21002 1 21000
+#ENDROOM
+
+#ROOM
+Vnum     21003
+Name     Sewer Underpass~
+Sector   underground~
+Flags    dark indoors~
+Desc     A damp tunnel.~
+#ENDROOM
+
+#ROOM
+Vnum     21004
+Name     Fallback Sector~
+Sector   13~
+Desc     Numeric sector.~
+#ENDROOM
+
+#ROOM
+Vnum     21005
+Name     Unknown Sector~
+Sector   bogus_sector~
+Desc     Falls back to inside.~
+#ENDROOM
+
+#ENDAREA
+"""
+        assert _extract_dialect_area_level_range(fuss_doc) == (5, 35, "5-35")
+        area = Parser().parse(fuss_doc)
+        assert area.dialect == AreaDialect.SMAUG
+        assert area.header is not None
+        assert area.header.name == "Darkhaven Test"
+        assert area.header.builder == "Rennard"
+        assert area.header.filename == "darkhaven_test.are"
+        assert (area.header.vnum_min, area.header.vnum_max) == (21000, 21010)
+        assert (area.header.min_level, area.header.max_level, area.header.level_range_label) == (5, 35, "5-35")
+        assert area.reset_message == "Bells toll."
+        assert area.flag == "nopkill"
+
+        assert len(area.mobiles) == 1
+        mob = area.mobiles[0]
+        assert mob.vnum == 21001
+        assert mob.player_name == "healer priestess"
+        assert mob.short_desc == "the priestess"
+        assert mob.alignment == 1000
+        assert mob.level == 50
+        assert mob.hitroll == 1
+        assert mob.ac_pierce == 2
+        assert mob.wealth == 500
+        assert mob.hit == (10, 20, 30)
+        assert mob.damage == (4, 5, 6)
+        assert mob.imm_flags == "magic"
+        assert mob.res_flags == "fire"
+        assert mob.vuln_flags == "cold"
+
+        assert len(area.specials) == 1
+        assert area.specials[0].vnum == 21001
+        assert area.specials[0].spec_fun == "spec_cast_adept"
+
+        assert len(area.shops) == 1
+        shop = area.shops[0]
+        assert shop.keeper == 21001
+        assert shop.buy_types == (1, 2, 3, 4, 5)
+        assert (shop.profit_buy, shop.profit_sell, shop.open_hour, shop.close_hour) == (120, 80, 0, 23)
+
+        assert len(area.objects) == 1
+        obj = area.objects[0]
+        assert obj.vnum == 21002
+        assert obj.item_type == "potion"
+        assert obj.values == (25, -1, "spellword", 0)
+        assert (obj.weight, obj.cost) == (2, 6100)
+
+        assert len(area.rooms) == 4
+        by_vnum = {r.vnum: r for r in area.rooms}
+        hall = by_vnum[21000]
+        assert hall.terrain == TerrainType.INSIDE
+        assert hall.area_name == "Darkhaven Test"
+        assert hall.area_file == "darkhaven_test.are"
+        assert hall.area_level_label == "5-35"
+        assert len(hall.extras) == 1
+        assert hall.extras[0].keyword == "pillar"
+        assert len(hall.exits) == 3
+        ex_n, ex_ne, ex_sw = hall.exits
+        assert ex_n.direction == 0 and ex_n.dst_vnum == 21003 and ex_n.key_vnum == 21009
+        assert ex_n.flags == (1 | 2 | 4 | 8 | 16 | 32)
+        assert ex_ne.direction == 6 and ex_ne.flags == 2
+        assert ex_sw.direction == 10 and ex_sw.flags == 0
+
+        # Underground room with indoors flag preserves UNDERGROUND terrain
+        assert by_vnum[21003].sector == 13
+        assert by_vnum[21003].terrain == TerrainType.UNDERGROUND
+        assert by_vnum[21004].sector == 13
+        assert by_vnum[21004].terrain == TerrainType.UNDERGROUND
+        assert by_vnum[21005].sector == 0
+        assert by_vnum[21005].terrain == TerrainType.INSIDE
+
+        assert len(area.resets) == 4
+        assert area.resets[0].command == "M" and area.resets[0].args == (0, 21001, 1, 21000)
+        assert area.resets[1].command == "E" and area.resets[1].args == (0, 21002, 0, 16)
+        assert area.resets[2].command == "G" and area.resets[2].args == (1, 21002, 1)
+        assert area.resets[3].command == "O" and area.resets[3].args == (0, 21002, 1, 21000)
+
+    def test_fussarea_credits_fallback_and_derived_vnum_bounds(self):
+        doc = """#FUSSAREA
+#AREADATA
+Name Credits Zone~
+Author Test~
+Credits { 10 20 } Test~
+#ENDAREADATA
+#ROOM
+Vnum 42
+Name Room A~
+Sector field~
+Desc Field.~
+#ENDROOM
+#ROOM
+Vnum 99
+Name Room B~
+Sector forest~
+Desc Forest.~
+#ENDROOM
+#ENDAREA
+"""
+        area = Parser().parse(doc)
+        assert area.header is not None
+        assert (area.header.vnum_min, area.header.vnum_max) == (42, 99)
+        assert (area.header.min_level, area.header.max_level, area.header.level_range_label) == (10, 20, "10-20")
+        assert area.header.filename == "credits_zone.are"
+
+    @pytest.mark.parametrize(
+        "bad_doc,match",
+        [
+            ("#FUSSAREA\n#AREADATA\nName X~\n#ENDAREADATA\n", "Missing #ENDAREA"),
+            ("#FUSSAREA\n#MOBILE\nVnum 1\n#ENDAREA\n", "Unclosed #MOBILE"),
+            ("#FUSSAREA\n#OBJECT\nVnum 1\n#ENDAREA\n", "Unclosed #OBJECT"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#ENDAREA\n", "Unclosed #ROOM"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXIT\nDirection north~\n#ENDROOM\n#ENDAREA\n", "Unclosed #EXIT"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXDESC\nExDescKey k~\n#ENDROOM\n#ENDAREA\n", "Unclosed #EXDESC"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#MUDPROG\nProgtype entry~\n#ENDROOM\n#ENDAREA\n", "Unclosed #MUDPROG"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\nName Unterminated\n#ENDROOM\n#ENDAREA\n", "Unterminated tilde string"),
+            ("#FUSSAREA\n#MOBILE\nShort x~\n#ENDMOBILE\n#ENDAREA\n", "#MOBILE block is missing Vnum"),
+            ("#FUSSAREA\n#OBJECT\nShort x~\n#ENDOBJECT\n#ENDAREA\n", "#OBJECT block is missing Vnum"),
+            ("#FUSSAREA\n#ROOM\nName x~\n#ENDROOM\n#ENDAREA\n", "#ROOM block is missing Vnum"),
+            ("#FUSSAREA\n#ROOM\nVnum abc\n#ENDROOM\n#ENDAREA\n", "Invalid integer for 'ROOM.Vnum'"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXIT\nToRoom 2\n#ENDEXIT\n#ENDROOM\n#ENDAREA\n", "missing Direction"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXIT\nDirection north~\n#ENDEXIT\n#ENDROOM\n#ENDAREA\n", "missing ToRoom"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXIT\nDirection north~\nToRoom\n#ENDEXIT\n#ENDROOM\n#ENDAREA\n", "ToRoom is missing integer"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXIT\nDirection north~\nToRoom xyz\n#ENDEXIT\n#ENDROOM\n#ENDAREA\n", "Invalid integer for 'EXIT.ToRoom'"),
+            ("#FUSSAREA\n#ROOM\nVnum 1\n#EXIT\nDirection sideways~\nToRoom 2\n#ENDEXIT\n#ENDROOM\n#ENDAREA\n", "Invalid SmaugFUSS exit Direction"),
+        ],
+    )
+    def test_fussarea_negative_validation_errors(self, bad_doc: str, match: str):
+        with pytest.raises(ValueError, match=match):
+            Parser().parse(bad_doc)
+
+    def test_fussarea_unclosed_areadata_direct(self):
+        from romutil.fuss_parser import parse_fussarea
+
+        with pytest.raises(ValueError, match="Unclosed #AREADATA"):
+            parse_fussarea("#FUSSAREA\n#AREADATA\nName X~\n")

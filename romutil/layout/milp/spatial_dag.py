@@ -18,6 +18,8 @@ from romutil.layout.positional_dag import (
 from romutil.layout.milp.inventory import (
     ActiveEdge,
     EndpointRef,
+    corridor_endpoint_margins,
+    is_planar_diagonal_edge,
     resolve_endpoint_node_offset_from_solutions,
 )
 
@@ -172,17 +174,16 @@ def _get_corridor_bounds(
     src_node, src_off = resolve_endpoint_node_offset(ae.src, inventory)
     dst_node, dst_off = resolve_endpoint_node_offset(ae.dst, inventory)
     dx, dy, dz = ae.direction
-    src_lo, src_hi = getattr(ae, "src_extent", (0, 0))
-    dst_lo, dst_hi = getattr(ae, "dst_extent", (0, 0))
+    src_m, dst_m = corridor_endpoint_margins(ae)
     t_lo, t_hi = getattr(ae, "transverse_extent", (0, 0))
 
     # X axis
     if dx > 0:
-        min_nx, min_cx = src_node, src_off[0] + (0 if full else src_hi + 1)
-        max_nx, max_cx = dst_node, dst_off[0] - (0 if full else dst_lo + 1)
+        min_nx, min_cx = src_node, src_off[0] + (0 if full else src_m + 1)
+        max_nx, max_cx = dst_node, dst_off[0] - (0 if full else dst_m + 1)
     elif dx < 0:
-        min_nx, min_cx = dst_node, dst_off[0] + (0 if full else dst_hi + 1)
-        max_nx, max_cx = src_node, src_off[0] - (0 if full else src_lo + 1)
+        min_nx, min_cx = dst_node, dst_off[0] + (0 if full else dst_m + 1)
+        max_nx, max_cx = src_node, src_off[0] - (0 if full else src_m + 1)
     else:
         min_nx, min_cx = src_node, src_off[0] - t_lo
         max_nx, max_cx = src_node, src_off[0] + t_hi
@@ -190,11 +191,11 @@ def _get_corridor_bounds(
 
     # Y axis
     if dy > 0:
-        min_ny, min_cy = src_node, src_off[1] + (0 if full else src_hi + 1)
-        max_ny, max_cy = dst_node, dst_off[1] - (0 if full else dst_lo + 1)
+        min_ny, min_cy = src_node, src_off[1] + (0 if full else src_m + 1)
+        max_ny, max_cy = dst_node, dst_off[1] - (0 if full else dst_m + 1)
     elif dy < 0:
-        min_ny, min_cy = dst_node, dst_off[1] + (0 if full else dst_hi + 1)
-        max_ny, max_cy = src_node, src_off[1] - (0 if full else src_lo + 1)
+        min_ny, min_cy = dst_node, dst_off[1] + (0 if full else dst_m + 1)
+        max_ny, max_cy = src_node, src_off[1] - (0 if full else src_m + 1)
     else:
         min_ny, min_cy = src_node, src_off[1] - t_lo
         max_ny, max_cy = src_node, src_off[1] + t_hi
@@ -344,6 +345,55 @@ def get_entity_spatial_bounds(
     return None
 
 
+def _entity_diag_bound_exprs(
+    item: Any,
+    category: str,
+    inventory: ClusterInventory | None,
+    *,
+    is_item_a: bool,
+) -> tuple[SpatialBoundExpr, SpatialBoundExpr, SpatialBoundExpr, SpatialBoundExpr] | None:
+    """Return (ux, uy, vx, vy) affine bound expressions for diagonal SAT pruning."""
+    bounds = get_entity_spatial_bounds(item, category, inventory, is_item_a=is_item_a)
+    if bounds is None:
+        return None
+    bx, by, _bz = bounds
+    is_corr = (
+        is_item_a
+        and category in (
+            "corridor_room",
+            "corridor_child",
+            "surface_corridor_room",
+            "surface_corridor_child",
+            "corridor_crossing",
+            "surface_corridor_crossing",
+        )
+    ) or (
+        not is_item_a
+        and category in (
+            "corridor_crossing",
+            "surface_corridor_crossing",
+            "building_room_surface_corridor",
+            "building_child_surface_corridor",
+        )
+    )
+    if is_corr and inventory is not None:
+        idx = item.edge_index if hasattr(item, "edge_index") else item
+        active_edges = getattr(inventory, "active_edges", ())
+        if (
+            isinstance(idx, int)
+            and 0 <= idx < len(active_edges)
+            and is_planar_diagonal_edge(active_edges[idx])
+        ):
+            ae = active_edges[idx]
+            sn, soff = resolve_endpoint_node_offset(ae.src, inventory)
+            pt_x = SpatialBoundExpr(sn, soff[0], sn, soff[0])
+            pt_y = SpatialBoundExpr(sn, soff[1], sn, soff[1])
+            if ae.direction[0] * ae.direction[1] > 0:
+                return (pt_x, pt_y, bx, by)
+            return (bx, by, pt_x, pt_y)
+    return (bx, by, bx, by)
+
+
 class ClusterPositionalDAG(PositionalConstraintDAG):
     """Positional constraint DAG seeded from a cluster formulation, with clearance direction filtering."""
 
@@ -395,6 +445,68 @@ class ClusterPositionalDAG(PositionalConstraintDAG):
             )
 
         return True, "Feasible"
+
+    def check_candidate_diagonal_direction(
+        self,
+        d_code: str,
+        item_a: Any,
+        item_b: Any,
+        category: str,
+        inventory: ClusterInventory | None,
+    ) -> tuple[bool, str]:
+        """Check whether a candidate diagonal SAT half-space ('dp', 'dm', 'sp', 'sm') is DAG-feasible."""
+        diag_a = _entity_diag_bound_exprs(item_a, category, inventory, is_item_a=True)
+        diag_b = _entity_diag_bound_exprs(item_b, category, inventory, is_item_a=False)
+        if diag_a is None or diag_b is None:
+            return True, "Feasible"
+        ux_a, uy_a, vx_a, vy_a = diag_a
+        ux_b, uy_b, vx_b, vy_b = diag_b
+
+        def _ub_diff(axis: int, n1: NodeRef, c1: int, n2: NodeRef, c2: int) -> int | None:
+            lb = self.get_lower_bound(axis, n1, n2)
+            return None if lb is None else -lb + c1 - c2
+
+        if d_code == "dp":
+            ub_dx = _ub_diff(AXIS_X, ux_a.min_node, ux_a.min_const, ux_b.max_node, ux_b.max_const)
+            ub_dy = _ub_diff(AXIS_Y, uy_b.min_node, uy_b.min_const, uy_a.max_node, uy_a.max_const)
+        elif d_code == "dm":
+            ub_dx = _ub_diff(AXIS_X, ux_b.min_node, ux_b.min_const, ux_a.max_node, ux_a.max_const)
+            ub_dy = _ub_diff(AXIS_Y, uy_a.min_node, uy_a.min_const, uy_b.max_node, uy_b.max_const)
+        elif d_code == "sp":
+            ub_dx = _ub_diff(AXIS_X, vx_a.min_node, vx_a.min_const, vx_b.max_node, vx_b.max_const)
+            ub_dy = _ub_diff(AXIS_Y, vy_a.min_node, vy_a.min_const, vy_b.max_node, vy_b.max_const)
+        elif d_code == "sm":
+            ub_dx = _ub_diff(AXIS_X, vx_b.min_node, vx_b.min_const, vx_a.max_node, vx_a.max_const)
+            ub_dy = _ub_diff(AXIS_Y, vy_b.min_node, vy_b.min_const, vy_a.max_node, vy_a.max_const)
+        else:
+            return True, "Feasible"
+
+        if ub_dx is not None and ub_dy is not None and ub_dx + ub_dy <= 0:
+            return False, (
+                f"Contradicted along diagonal '{d_code}': upper bound <= {ub_dx + ub_dy}."
+            )
+        return True, "Feasible"
+
+    def filter_extra_diagonal_directions(
+        self,
+        diag_dirs: Sequence[str],
+        item_a: Any,
+        item_b: Any,
+        category: str,
+        inventory: ClusterInventory | None,
+    ) -> tuple[list[str], dict[str, str]]:
+        """Filter diagonal SAT direction codes against the positional constraint DAG."""
+        valid: list[str] = []
+        pruned: dict[str, str] = {}
+        for d_code in diag_dirs:
+            is_valid, reason = self.check_candidate_diagonal_direction(
+                d_code, item_a, item_b, category, inventory
+            )
+            if is_valid:
+                valid.append(d_code)
+            else:
+                pruned[d_code] = reason
+        return valid, pruned
 
     def filter_candidate_directions(
         self,

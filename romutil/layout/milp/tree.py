@@ -53,8 +53,10 @@ from romutil.layout.milp.normalization import normalize_cluster_solution
 from romutil.layout.milp.solver import LayoutInfeasibleError
 from romutil.layout.milp.spatial_dag import (
     ClusterPositionalDAG,
+    DIRECTION_AXIS_MAP,
     SpatialBoundExpr,
     _extract_child_box_bounds,
+    _get_corridor_bounds,
     _room_spatial_bounds,
 )
 from romutil.layout.milp.reactive_split import (
@@ -627,6 +629,44 @@ def _has_blocked_articulation_outward_ray(
     return False
 
 
+def _filter_open_ray_directions(
+    safe_dag: ClusterPositionalDAG,
+    bounds_a: tuple[SpatialBoundExpr, SpatialBoundExpr, SpatialBoundExpr] | None,
+    ray_bounds: tuple[SpatialBoundExpr, SpatialBoundExpr, SpatialBoundExpr],
+    cand_dirs: Sequence[str],
+    *,
+    exact_axes: Collection[int] = (0, 1, 2),
+) -> list[str] | None:
+    """Filter open-ray separation directions via an unconditional DAG.
+
+    Returns None if safe_dag already guarantees separation along at least one exact axis
+    (so the disjunctive constraint can be omitted completely), an empty list if every
+    candidate direction is contradicted, or the list of feasible direction codes.
+    """
+    if bounds_a is None:
+        return list(cand_dirs)
+    valid_dirs: list[str] = []
+    for d_code in cand_dirs:
+        axis, sense = DIRECTION_AXIS_MAP[d_code]
+        if axis not in exact_axes:
+            valid_dirs.append(d_code)
+            continue
+        ba = bounds_a[axis]
+        br = ray_bounds[axis]
+        if sense:
+            lb = safe_dag.get_lower_bound(axis, br.max_node, ba.min_node)
+            if lb is not None and lb + ba.min_const - br.max_const >= 1:
+                return None
+        else:
+            lb = safe_dag.get_lower_bound(axis, ba.max_node, br.min_node)
+            if lb is not None and lb + br.min_const - ba.max_const >= 1:
+                return None
+        is_valid, _ = safe_dag.check_candidate_direction(axis, sense, ba, br)
+        if is_valid:
+            valid_dirs.append(d_code)
+    return valid_dirs
+
+
 def _solve_with_open_ray_constraints(
     node: SolveTreeNode,
     child_solutions_map: Mapping[str, NodeSolution],
@@ -652,6 +692,14 @@ def _solve_with_open_ray_constraints(
     if not active_rays:
         return None
 
+    safe_dag = ClusterPositionalDAG.from_formulation(form, allow_z_slack=True)
+    ray_bounds_map = {
+        rs: _ray_spatial_bounds(
+            rs[0], rs[1], *inv.room_extents.get(rs[0], (0, 0)), rs[2][0], rs[2][1]
+        )
+        for rs in active_rays
+    }
+
     def get_ray_box(
         ray_spec: tuple[int, tuple[int, int, int], tuple[int, int]],
     ) -> tuple[Any, Any, Any, Any, Any, Any]:
@@ -670,27 +718,81 @@ def _solve_with_open_ray_constraints(
             return (ax - eff_lo, ax + eff_hi, ay - eff_lo, ay + eff_hi, az + 1, form.m_coord)
         return (ax - eff_lo, ax + eff_hi, ay - eff_lo, ay + eff_hi, -form.m_coord, az - 1)
 
-    room_pairs = [
-        (u, ray_spec)
-        for u in form.local_rooms
-        for ray_spec in active_rays
-        if u != ray_spec[0]
-    ]
-    sb_pairs = [
-        ((sc.node_id, k), ray_spec)
-        for sc in inv.children
-        for k in range(len(inv.child_sub_boxes.get(sc.node_id, ())))
-        for ray_spec in active_rays
-    ]
-    corr_pairs = [
-        (idx, ray_spec)
-        for idx, ae in enumerate(inv.active_edges)
-        if sum(1 for c in ae.direction if c != 0) == 1
-        for ray_spec in active_rays
-        if ray_spec[0] not in ae.associated_rooms
-        and ae.src != ray_spec[0]
-        and ae.dst != ray_spec[0]
-    ]
+    room_pairs: list[tuple[int, tuple[int, tuple[int, int, int], tuple[int, int]]]] = []
+    room_dirs: dict[tuple[Any, Any], list[str]] = {}
+    for u in form.local_rooms:
+        for ray_spec in active_rays:
+            if u == ray_spec[0]:
+                continue
+            vd = _filter_open_ray_directions(
+                safe_dag,
+                _room_spatial_bounds(u, inv),
+                ray_bounds_map[ray_spec],
+                _RAY_ALLOWED_DIRS[ray_spec[1]],
+            )
+            if vd is None:
+                continue
+            if not vd:
+                return None
+            pair_r = (u, ray_spec)
+            room_pairs.append(pair_r)
+            room_dirs[pair_r] = vd
+
+    sb_pairs: list[tuple[tuple[str, int], tuple[int, tuple[int, int, int], tuple[int, int]]]] = []
+    sb_dirs: dict[tuple[Any, Any], list[str]] = {}
+    for sc in inv.children:
+        for k in range(len(inv.child_sub_boxes.get(sc.node_id, ()))):
+            key = (sc.node_id, k)
+            b_sb = _extract_child_box_bounds(key, inv, "child_sub_boxes")
+            for ray_spec in active_rays:
+                vd = _filter_open_ray_directions(
+                    safe_dag,
+                    b_sb,
+                    ray_bounds_map[ray_spec],
+                    _RAY_ALLOWED_DIRS[ray_spec[1]],
+                )
+                if vd is None:
+                    continue
+                if not vd:
+                    return None
+                pair_sb = (key, ray_spec)
+                sb_pairs.append(pair_sb)
+                sb_dirs[pair_sb] = vd
+
+    corr_pairs: list[tuple[int, tuple[int, tuple[int, int, int], tuple[int, int]]]] = []
+    corr_dirs: dict[tuple[Any, Any], list[str]] = {}
+    for idx, ae in enumerate(inv.active_edges):
+        if sum(1 for c in ae.direction if c != 0) != 1:
+            continue
+        warp_axes = getattr(ae, "warp_ramp_axes", ())
+        exact_axes = tuple(
+            ax
+            for ax in (0, 1, 2)
+            if ae.direction[ax] != 0
+            or (not ae.allow_transverse_slack and ax not in warp_axes)
+        )
+        b_corr = _get_corridor_bounds(ae, inv, full=True)
+        for ray_spec in active_rays:
+            if (
+                ray_spec[0] in ae.associated_rooms
+                or ae.src == ray_spec[0]
+                or ae.dst == ray_spec[0]
+            ):
+                continue
+            vd = _filter_open_ray_directions(
+                safe_dag,
+                b_corr,
+                ray_bounds_map[ray_spec],
+                _RAY_ALLOWED_DIRS[ray_spec[1]],
+                exact_axes=exact_axes,
+            )
+            if vd is None:
+                continue
+            if not vd:
+                return None
+            pair_c = (idx, ray_spec)
+            corr_pairs.append(pair_c)
+            corr_dirs[pair_c] = vd
 
     add_disjunctive_box_separation(
         model=form.model,
@@ -699,7 +801,7 @@ def _solve_with_open_ray_constraints(
         get_box_b=get_ray_box,
         prefix="ray_room",
         m_big=form.m_big,
-        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in room_pairs},
+        allowed_directions=room_dirs,
     )
     add_disjunctive_box_separation(
         model=form.model,
@@ -708,7 +810,7 @@ def _solve_with_open_ray_constraints(
         get_box_b=get_ray_box,
         prefix="ray_sb",
         m_big=form.m_big,
-        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in sb_pairs},
+        allowed_directions=sb_dirs,
     )
     add_disjunctive_box_separation(
         model=form.model,
@@ -717,7 +819,7 @@ def _solve_with_open_ray_constraints(
         get_box_b=get_ray_box,
         prefix="ray_corr",
         m_big=form.m_big,
-        allowed_directions={pair: _RAY_ALLOWED_DIRS[pair[1][1]] for pair in corr_pairs},
+        allowed_directions=corr_dirs,
     )
 
     try:
@@ -930,20 +1032,31 @@ def _ray_spatial_bounds(
     eff_lo: int,
     eff_hi: int,
 ) -> tuple[SpatialBoundExpr, SpatialBoundExpr, SpatialBoundExpr]:
-    """Return finite-face affine spatial bounds for an open horizontal cardinal ray from port."""
-    bz = SpatialBoundExpr(min_node=port, min_const=0, max_node=port, max_const=0)
+    """Return finite-face affine spatial bounds for an open cardinal ray from port."""
     if direction == (1, 0, 0):
         bx = SpatialBoundExpr(min_node=port, min_const=p_hi + 1, max_node=port, max_const=p_hi + 1)
         by = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        bz = SpatialBoundExpr(min_node=port, min_const=0, max_node=port, max_const=0)
     elif direction == (-1, 0, 0):
         bx = SpatialBoundExpr(min_node=port, min_const=-p_lo - 1, max_node=port, max_const=-p_lo - 1)
         by = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        bz = SpatialBoundExpr(min_node=port, min_const=0, max_node=port, max_const=0)
     elif direction == (0, 1, 0):
         bx = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
         by = SpatialBoundExpr(min_node=port, min_const=p_hi + 1, max_node=port, max_const=p_hi + 1)
-    else:
+        bz = SpatialBoundExpr(min_node=port, min_const=0, max_node=port, max_const=0)
+    elif direction == (0, -1, 0):
         bx = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
         by = SpatialBoundExpr(min_node=port, min_const=-p_lo - 1, max_node=port, max_const=-p_lo - 1)
+        bz = SpatialBoundExpr(min_node=port, min_const=0, max_node=port, max_const=0)
+    elif direction == (0, 0, 1):
+        bx = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        by = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        bz = SpatialBoundExpr(min_node=port, min_const=1, max_node=port, max_const=1)
+    else:
+        bx = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        by = SpatialBoundExpr(min_node=port, min_const=-eff_lo, max_node=port, max_const=eff_hi)
+        bz = SpatialBoundExpr(min_node=port, min_const=-1, max_node=port, max_const=-1)
     return bx, by, bz
 
 

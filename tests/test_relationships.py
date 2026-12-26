@@ -2271,3 +2271,232 @@ class TestMidgaardRegionRelationshipsCatalog:
         )
         for vnum in ground_vnums:
             assert c[vnum].z == ground_z, f"Ground room #{vnum} drifted to z={c[vnum].z} (expected {ground_z})"
+
+
+class TestContendedChildBridgePromotion:
+    """Verify _promote_axis_constraint_bridges splits contended rigid BridgeCut children."""
+
+    @staticmethod
+    def _build_grid_with_two_room_wing() -> WorldGraph:
+        # 2x5 rigid grid (10..14 north row, 20..24 south row) with wing 24 -S-> 30 -W-> 31
+        rooms: dict[int, Room] = {}
+        for x in range(5):
+            top = 10 + x
+            bot = 20 + x
+            top_exits: list[Exit] = [Exit(int(Direction.south), bot)]
+            bot_exits: list[Exit] = [Exit(int(Direction.north), top)]
+            if x > 0:
+                top_exits.append(Exit(int(Direction.west), top - 1))
+                bot_exits.append(Exit(int(Direction.west), bot - 1))
+            if x < 4:
+                top_exits.append(Exit(int(Direction.east), top + 1))
+                bot_exits.append(Exit(int(Direction.east), bot + 1))
+            if bot == 24:
+                bot_exits.append(Exit(int(Direction.south), 30))
+            rooms[top] = _make_room(top, tuple(top_exits), name=f"Top {x}", terrain=TerrainType.CITY)
+            rooms[bot] = _make_room(bot, tuple(bot_exits), name=f"Bot {x}", terrain=TerrainType.CITY)
+
+        rooms[30] = _make_room(
+            30,
+            (Exit(int(Direction.north), 24), Exit(int(Direction.west), 31)),
+            name="Wing Entry",
+            terrain=TerrainType.CITY,
+        )
+        rooms[31] = _make_room(
+            31,
+            (Exit(int(Direction.east), 30),),
+            name="Wing End",
+            terrain=TerrainType.CITY,
+        )
+        return _make_world_graph(rooms)
+
+    def test_splits_contended_bridge_child_and_satisfies_both_constraints(self) -> None:
+        from romutil.layout.hierarchy.pipeline import _promote_axis_constraint_bridges
+
+        wg = self._build_grid_with_two_room_wing()
+        rels = (
+            RoomRelationship(RelationshipKind.AXIS_CONSTRAINT, 30, 14, relation=AxisRelation.SAME_X, min_distance=0),
+            RoomRelationship(RelationshipKind.AXIS_CONSTRAINT, 31, 10, relation=AxisRelation.SAME_X, min_distance=0),
+        )
+        solver = HierarchicalLayoutSolver()
+        lg = LayoutGraph.from_world_graph(wg, rels)
+        simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(lg)
+        tree = solver.tree_builder.build_tree(simp)
+
+        def _find_rooms(node: SolveTreeNode, target: frozenset[int]) -> bool:
+            if node.rooms == target:
+                return True
+            return any(_find_rooms(ch, target) for ch in node.children)
+
+        # After bridge promotion, {30, 31} must have been split into {30} and promoted {31}.
+        assert not _find_rooms(tree.root, frozenset({30, 31}))
+        assert _find_rooms(tree.root, frozenset({30}))
+        assert _find_rooms(tree.root, frozenset({31}))
+
+        # Verify calling _promote_axis_constraint_bridges directly is idempotent here.
+        tree_again = _promote_axis_constraint_bridges(tree, simp.graph.axis_constraints)
+        assert _find_rooms(tree_again.root, frozenset({30}))
+        assert _find_rooms(tree_again.root, frozenset({31}))
+
+        sol = solver.solve(wg, LayoutOptions(timeout_seconds=15, relationships=rels))
+        assert_zero_coordinate_collisions(sol)
+        c = sol.coordinates
+        assert c[30].x == c[14].x
+        assert c[31].x == c[10].x
+        assert c[14].x - c[10].x >= 4
+
+    def test_internal_axis_constraint_does_not_split_bridge_child(self) -> None:
+        wg = self._build_grid_with_two_room_wing()
+        rels = (
+            RoomRelationship(RelationshipKind.AXIS_CONSTRAINT, 31, 30, relation=AxisRelation.WEST_OF, min_distance=1),
+        )
+        solver = HierarchicalLayoutSolver()
+        lg = LayoutGraph.from_world_graph(wg, rels)
+        simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(lg)
+        tree = solver.tree_builder.build_tree(simp)
+
+        def _find_rooms(node: SolveTreeNode, target: frozenset[int]) -> bool:
+            if node.rooms == target:
+                return True
+            return any(_find_rooms(ch, target) for ch in node.children)
+
+        assert _find_rooms(tree.root, frozenset({30, 31}))
+        assert not _find_rooms(tree.root, frozenset({31}))
+
+
+class TestDarkhavenRegionRelationshipsCatalog:
+    """Structural and solve verification for examples/relationships/darkhaven_region.json."""
+
+    @staticmethod
+    def _load_darkhaven_world_graph() -> WorldGraph:
+        from romutil.parser import parse_file
+        from scripts.build_pages import _DARKHAVEN_REGION_FILES
+
+        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        parsed_areas = [parse_file(str(smaug_dir / fname)) for fname in _DARKHAVEN_REGION_FILES]
+        return WorldGraph.from_area_data(merge_areas(parsed_areas, title="darkhaven_region"))
+
+    def test_darkhaven_region_relationships_valid_and_non_degrading(self) -> None:
+        rels = load_relationships(EXAMPLES_REL_DIR / "darkhaven_region.json")
+        assert len(rels) == 23
+
+        wg = self._load_darkhaven_world_graph()
+        horizontal_dirs = {
+            int(Direction.north),
+            int(Direction.east),
+            int(Direction.south),
+            int(Direction.west),
+            int(Direction.northeast),
+            int(Direction.northwest),
+            int(Direction.southeast),
+            int(Direction.southwest),
+        }
+        for rel in rels:
+            assert rel.src in wg.rooms, f"src vnum {rel.src} not found in darkhaven_region"
+            assert rel.dst in wg.rooms, f"dst vnum {rel.dst} not found in darkhaven_region"
+            if rel.kind is RelationshipKind.EXIT_SLOPE:
+                matching_horizontal = [
+                    ex
+                    for ex in wg.rooms[rel.src].exits
+                    if ex.dst_vnum == rel.dst and int(ex.direction) in horizontal_dirs
+                ]
+                assert matching_horizontal, (
+                    f"exit_slope {rel.src}->{rel.dst} has no horizontal exit in darkhaven_region"
+                )
+
+        base_simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
+            LayoutGraph.from_world_graph(wg)
+        )
+        hinted_simp = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
+            LayoutGraph.from_world_graph(wg, rels)
+        )
+        assert len(base_simp.severed_chords) == 10
+        assert len(hinted_simp.severed_chords) <= len(base_simp.severed_chords)
+
+    @pytest.mark.slow
+    def test_darkhaven_region_hints_solve_clean_and_satisfy_all_constraints(self) -> None:
+        rels = load_relationships(EXAMPLES_REL_DIR / "darkhaven_region.json")
+        wg = self._load_darkhaven_world_graph()
+
+        sol = HierarchicalLayoutSolver().solve(
+            wg,
+            LayoutOptions(timeout_seconds=60, relationships=rels, surface_separation=True),
+        )
+        assert len(sol.coordinates) == 665
+        assert_zero_coordinate_collisions(sol)
+        c = sol.coordinates
+
+        # Verify all 23 relationships are satisfied.
+        for rel in rels:
+            c1, c2 = c[rel.src], c[rel.dst]
+            if rel.kind is RelationshipKind.SPATIAL_LINK:
+                assert rel.displacement is not None
+                for delta, req in zip(
+                    (c2.x - c1.x, c2.y - c1.y, c2.z - c1.z),
+                    rel.displacement,
+                ):
+                    if req == 0:
+                        assert delta == 0, f"spatial_link {rel.src}->{rel.dst} violated zero axis"
+                    elif req > 0:
+                        assert delta > 0, f"spatial_link {rel.src}->{rel.dst} violated + axis"
+                    else:
+                        assert delta < 0, f"spatial_link {rel.src}->{rel.dst} violated - axis"
+            elif rel.kind is RelationshipKind.EXIT_SLOPE:
+                assert rel.slope_z is not None
+                if rel.slope_z < 0:
+                    assert c2.z < c1.z, f"exit_slope {rel.src}->{rel.dst} did not descend"
+                else:
+                    assert c2.z > c1.z, f"exit_slope {rel.src}->{rel.dst} did not ascend"
+            elif rel.kind is RelationshipKind.AXIS_CONSTRAINT:
+                assert rel.relation is not None
+                ax, op = rel.relation.to_axis_operator()
+                p1 = (c1.x, c1.y, c1.z)[ax]
+                p2 = (c2.x, c2.y, c2.z)[ax]
+                if op == "eq":
+                    assert p1 == p2, f"axis_constraint {rel.src} {rel.relation} {rel.dst} failed"
+                elif op == "gt":
+                    assert p1 - p2 >= rel.min_distance, (
+                        f"axis_constraint {rel.src} {rel.relation} {rel.dst} failed"
+                    )
+                else:
+                    assert p2 - p1 >= rel.min_distance, (
+                        f"axis_constraint {rel.src} {rel.relation} {rel.dst} failed"
+                    )
+
+        # Spot-check key landmarks and verify zero edge crossings on the city ground Z-level.
+        city_z = c[21000].z
+        assert c[3504].x == c[21075].x == c[21301].x
+        assert c[21303].x == c[21296].x and c[21303].y == c[21296].y and c[21303].z < c[21296].z
+        assert c[21297].z < c[21275].z
+        assert c[21146].y < c[21069].y and c[21146].z == c[21069].z
+        assert c[21340].y > c[21339].y and c[21340].z == c[21339].z
+
+        def _orient(ax: int, ay: int, bx: int, by: int, cx: int, cy: int) -> int:
+            return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+        ground_segs: list[tuple[int, int, int, int, int, int]] = []
+        for v, room in wg.rooms.items():
+            cv = c[v]
+            if cv.z != city_z:
+                continue
+            for ex in room.exits:
+                u = ex.dst_vnum
+                if u not in c or v >= u or int(ex.direction) == 10:
+                    continue
+                cu = c[u]
+                if cu.z == city_z:
+                    ground_segs.append((v, u, cv.x, cv.y, cu.x, cu.y))
+
+        crossings = []
+        for i in range(len(ground_segs)):
+            v1, u1, x1, y1, x2, y2 = ground_segs[i]
+            for j in range(i + 1, len(ground_segs)):
+                v2, u2, x3, y3, x4, y4 = ground_segs[j]
+                if len({v1, u1, v2, u2}) < 4:
+                    continue
+                if (
+                    _orient(x1, y1, x2, y2, x3, y3) * _orient(x1, y1, x2, y2, x4, y4) < 0
+                    and _orient(x3, y3, x4, y4, x1, y1) * _orient(x3, y3, x4, y4, x2, y2) < 0
+                ):
+                    crossings.append((ground_segs[i], ground_segs[j]))
+        assert crossings == [], f"Unexpected ground-plane crossings: {crossings}"

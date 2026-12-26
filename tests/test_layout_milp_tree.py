@@ -2495,3 +2495,130 @@ class TestCrossComponentSeveredAnchoring:
         )
         # In TERRAIN_SCALES_1_1_2 (1:1:2), city=1 (lo=1,hi=0), field=2 (lo=2,hi=1) -> step_xy = 0 + 2 + 1 = 3.
         assert packed.metadata["all_room_coordinates"][10] == Coord3D(3, 0, 0)
+
+
+class TestOpenRayDagPruning:
+    """Tests for 6-direction _ray_spatial_bounds and unconditional DAG open-ray pruning."""
+
+    def test_ray_spatial_bounds_all_six_directions(self) -> None:
+        """_ray_spatial_bounds returns exact finite-face affine bounds across all 6 cardinal axes."""
+        from romutil.layout.milp.spatial_dag import SpatialBoundExpr
+        from romutil.layout.milp.tree import _ray_spatial_bounds
+
+        # +X: x >= port + p_hi + 1, y in [port - eff_lo, port + eff_hi], z == port
+        assert _ray_spatial_bounds(7, (1, 0, 0), 1, 2, 3, 4) == (
+            SpatialBoundExpr(7, 3, 7, 3),
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, 0, 7, 0),
+        )
+        # -X: x <= port - p_lo - 1
+        assert _ray_spatial_bounds(7, (-1, 0, 0), 1, 2, 3, 4) == (
+            SpatialBoundExpr(7, -2, 7, -2),
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, 0, 7, 0),
+        )
+        # +Y: y >= port + p_hi + 1
+        assert _ray_spatial_bounds(7, (0, 1, 0), 1, 2, 3, 4) == (
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, 3, 7, 3),
+            SpatialBoundExpr(7, 0, 7, 0),
+        )
+        # -Y: y <= port - p_lo - 1
+        assert _ray_spatial_bounds(7, (0, -1, 0), 1, 2, 3, 4) == (
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, -2, 7, -2),
+            SpatialBoundExpr(7, 0, 7, 0),
+        )
+        # +Z: z >= port + 1
+        assert _ray_spatial_bounds(7, (0, 0, 1), 1, 2, 3, 4) == (
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, 1, 7, 1),
+        )
+        # -Z: z <= port - 1
+        assert _ray_spatial_bounds(7, (0, 0, -1), 1, 2, 3, 4) == (
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, -3, 7, 4),
+            SpatialBoundExpr(7, -1, 7, -1),
+        )
+
+    def test_filter_open_ray_directions_unconditional_contradicted_and_exact_axes(self) -> None:
+        """_filter_open_ray_directions omits proven-clear pairs, prunes contradicted dirs, and respects exact_axes."""
+        from romutil.layout.milp.spatial_dag import (
+            AXIS_X,
+            AXIS_Y,
+            AXIS_Z,
+            ClusterPositionalDAG,
+            SpatialBoundExpr,
+        )
+        from romutil.layout.milp.tree import _filter_open_ray_directions, _ray_spatial_bounds
+
+        ray_b = _ray_spatial_bounds(1, (1, 0, 0), 0, 0, 0, 0)  # x >= p1+1, y==p1, z==p1
+        cand = ("l", "a", "b", "u", "d")
+        pt_2 = (
+            SpatialBoundExpr(2, 0, 2, 0),
+            SpatialBoundExpr(2, 0, 2, 0),
+            SpatialBoundExpr(2, 0, 2, 0),
+        )
+
+        # bounds_a is None -> returns all candidate dirs unchanged.
+        dag_none = ClusterPositionalDAG()
+        assert _filter_open_ray_directions(dag_none, None, ray_b, cand) == list(cand)
+
+        # Unconditionally separated with sense=False (room 2 strictly west of ray: x_2 <= x_1).
+        dag_west = ClusterPositionalDAG()
+        dag_west.add_edge(AXIS_X, 2, 1, 0)
+        assert _filter_open_ray_directions(dag_west, pt_2, ray_b, cand) is None
+
+        # Unconditionally separated with sense=True (room 2 strictly above ray: z_2 >= z_1 + 1).
+        dag_above = ClusterPositionalDAG()
+        dag_above.add_edge(AXIS_Z, 1, 2, 1)
+        assert _filter_open_ray_directions(dag_above, pt_2, ray_b, cand) is None
+
+        # Partial pruning: lock z_2 == z_1 (eliminates 'u', 'd') and y_2 == y_1 (eliminates 'a', 'b'),
+        # leaving only 'l'.
+        dag_line = ClusterPositionalDAG()
+        dag_line.add_equality(AXIS_Y, 1, 2, 0)
+        dag_line.add_equality(AXIS_Z, 1, 2, 0)
+        assert _filter_open_ray_directions(dag_line, pt_2, ray_b, cand) == ["l"]
+
+        # Non-exact Y axis preserves 'a' and 'b' even though DAG locks Y equality (transverse slack).
+        assert _filter_open_ray_directions(
+            dag_line, pt_2, ray_b, cand, exact_axes=(AXIS_X, AXIS_Z)
+        ) == ["l", "a", "b"]
+
+        # All directions contradicted: room 2 strictly east of 1 on same Y and Z -> returns [].
+        dag_deadlock = ClusterPositionalDAG()
+        dag_deadlock.add_edge(AXIS_X, 1, 2, 1)
+        dag_deadlock.add_equality(AXIS_Y, 1, 2, 0)
+        dag_deadlock.add_equality(AXIS_Z, 1, 2, 0)
+        assert _filter_open_ray_directions(dag_deadlock, pt_2, ray_b, cand) == []
+
+    def test_solve_with_open_ray_constraints_returns_none_when_dag_deadlocked(self) -> None:
+        """_solve_with_open_ray_constraints exits early without calling the MILP solver on a deadlocked ray."""
+        from romutil.layout.milp.tree import _solve_with_open_ray_constraints
+
+        # Room 1 has blocked East ray (1 -> 10), and room 2 is rigidly attached East of 1 (1 -E-> 2).
+        # No separation direction can clear room 2 from the East ray of 1.
+        g = LayoutGraph(
+            rooms={v: _make_room(v) for v in (1, 2, 10)},
+            edges=(
+                LayoutEdge(src=1, dst=2, direction=Direction.east, weight=1),
+                LayoutEdge(src=1, dst=10, direction=Direction.east, weight=1),
+            ),
+        )
+        node = SolveTreeNode(
+            node_id="deadlock_ray",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+        )
+        with patch("romutil.layout.milp.tree.solve_cluster_with_cutting_planes") as mock_solve:
+            result = _solve_with_open_ray_constraints(
+                node=node,
+                child_solutions_map={},
+                blocked_port_rays=[(1, (1, 0, 0), (0, 0))],
+                graph=g,
+                options=LayoutOptions(timeout_seconds=5),
+            )
+        assert result is None
+        mock_solve.assert_not_called()

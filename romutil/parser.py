@@ -4,6 +4,7 @@ import re
 from typing import Any
 import ply.lex as lex
 import ply.yacc as yacc
+from romutil.fuss_parser import is_fussarea_buffer, parse_fussarea
 from romutil.models import (
     AreaData,
     AreaDialect,
@@ -135,8 +136,8 @@ def _extract_dialect_area_level_range(buffer: str) -> tuple[int | None, int | No
             if 0 <= lo <= hi and hi > 0:
                 return (lo, hi, f"{lo}-{hi}")
 
-    # 2. Envy / SmaugFUSS #AREADATA / #FUSSAREA ... End blocks
-    for block_match in re.finditer(r'(?ms)^#(?:FUSSAREA|AREADATA)\b[ \t]*\n(.*?)\nEnd\b', buffer):
+    # 2. Envy / SmaugFUSS #AREADATA / #FUSSAREA ... End / #ENDAREADATA blocks
+    for block_match in re.finditer(r'(?ms)^#(?:FUSSAREA|AREADATA)\b[ \t]*\n(.*?)\n(?:End|#ENDAREADATA)\b', buffer):
         body = block_match.group(1)
         m_ad_ranges = re.search(r'(?mi)^\s*Ranges\s+(-?\d+)\s+(-?\d+)', body)
         if m_ad_ranges:
@@ -1158,6 +1159,8 @@ class Parser:
 
     def parse(self, buffer: str, dialect: AreaDialect | str | None = None):
         resolved = resolve_dialect(dialect) if dialect is not None else detect_dialect(buffer)
+        if is_fussarea_buffer(buffer):
+            return parse_fussarea(buffer, dialect=resolved)
         self._active_dialect = resolved
         try:
             level_range = _extract_dialect_area_level_range(buffer)

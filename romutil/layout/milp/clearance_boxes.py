@@ -528,10 +528,12 @@ class ExactCollisionCutGrower:
         spatial_dag: ClusterPositionalDAG,
         *,
         zero_shear_dag: ClusterPositionalDAG | None = None,
+        zero_shear_locked: bool = False,
     ) -> None:
         self.inventory = inventory
         self.spatial_dag = spatial_dag
         self.zero_shear_dag = zero_shear_dag if zero_shear_dag is not None else spatial_dag
+        self.zero_shear_locked = zero_shear_locked
         self._child_cells: dict[str, set[tuple[int, int, int]]] = {}
         self._child_cells_by_z: dict[str, dict[int, set[tuple[int, int]]]] = {}
         for cid, sbs in inventory.child_sub_boxes.items():
@@ -863,7 +865,12 @@ class ExactCollisionCutGrower:
         oc_f = self._get_hole_filled_slice(cid, dz_locked, max_hole)
         has_scaled_extents = any((src_lo, src_hi, dst_lo, dst_hi, t_lo, t_hi))
         if not has_scaled_extents:
-            if not ae.allow_transverse_slack:
+            is_rigid_orthogonal = not ae.allow_transverse_slack or (
+                self.zero_shear_locked
+                and not getattr(ae, "warp_ramp_axes", ())
+                and not ae.edge_id.startswith("wr_")
+            )
+            if is_rigid_orthogonal:
                 # Neither endpoint of a non-incident orthogonal corridor can occupy O_C,
                 # so any point within +-1 along the travel axis cannot be a corridor interior cell.
                 oc_f = dilate_2d_along_axis(oc_f, axis, 1, 1)

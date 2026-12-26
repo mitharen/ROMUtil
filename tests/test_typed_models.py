@@ -642,3 +642,39 @@ class TestSurfaceTerrainTaxonomy:
 
         assert LayoutOptions().surface_separation is True
         assert LayoutOptions(surface_separation=False).surface_separation is False
+
+    @pytest.mark.parametrize(
+        "flags,expected",
+        [
+            ("indoors", True),
+            ("nomob indoors safe", True),
+            ("INDOORS", True),
+            ("dark nomob", False),
+            ("4|8", True),
+            ("AD", True),
+            ("dark | safe", False),
+            ("|", False),
+            ("", False),
+        ],
+    )
+    def test_has_indoors_flag_named_and_bitmask_variants(self, flags, expected):
+        from romutil.models import has_indoors_flag
+
+        assert has_indoors_flag(flags) is expected
+
+    def test_normalize_room_terrain_preserves_underground_with_indoors_flag(self):
+        from romutil.models import AreaDialect, TerrainType, normalize_room_terrain
+
+        assert normalize_room_terrain(sector=1, room_flags="indoors", dialect=AreaDialect.SMAUG) == TerrainType.INSIDE
+        assert (
+            normalize_room_terrain(sector=13, room_flags="dark indoors", dialect=AreaDialect.SMAUG)
+            == TerrainType.UNDERGROUND
+        )
+        assert (
+            normalize_room_terrain(sector=13, room_flags="dark", dialect=AreaDialect.SMAUG)
+            == TerrainType.UNDERGROUND
+        )
+        assert (
+            normalize_room_terrain(sector=-1, room_flags="AD", dialect=AreaDialect.ROM)
+            == TerrainType.INSIDE
+        )

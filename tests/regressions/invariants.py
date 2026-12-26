@@ -217,6 +217,45 @@ def assert_corridor_non_penetration(
             dy = cv.y - cu.y
             dz = cv.z - cu.z
 
+            if dz == 0 and abs(dx) == abs(dy) and dx != 0:
+                steps = abs(dx)
+                step_x = 1 if dx > 0 else -1
+                step_y = 1 if dy > 0 else -1
+                src_m = min(
+                    u_hi if step_x > 0 else u_lo,
+                    u_hi if step_y > 0 else u_lo,
+                )
+                dst_m = min(
+                    v_lo if step_x > 0 else v_hi,
+                    v_lo if step_y > 0 else v_hi,
+                )
+                t_start = src_m + 1
+                t_stop = steps - dst_m
+                for t in range(t_start, t_stop):
+                    px = cu.x + t * step_x
+                    py = cu.y + t * step_y
+                    pz = cu.z
+                    for w, cw in coords.items():
+                        if w == u or w == v or cw.z != pz:
+                            continue
+                        w_lo, w_hi = extents[w]
+                        if cw.x - w_lo <= px <= cw.x + w_hi and cw.y - w_lo <= py <= cw.y + w_hi:
+                            violations.append(
+                                f"Diagonal corridor ({u} <-> {v}) cell ({px}, {py}, {pz}) penetrates "
+                                f"interior room {w} at {cw}"
+                            )
+                    for kbox in boxes:
+                        if (
+                            kbox.min_x <= px <= kbox.max_x
+                            and kbox.min_y <= py <= kbox.max_y
+                            and kbox.min_z <= pz <= kbox.max_z
+                        ):
+                            violations.append(
+                                f"Diagonal corridor ({u} <-> {v}) cell ({px}, {py}, {pz}) "
+                                f"intersects keep-out box {kbox}"
+                            )
+                continue
+
             if sum(1 for d in (dx, dy, dz) if d != 0) != 1:
                 continue
 

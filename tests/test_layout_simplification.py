@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from romutil.layout import (
+    HallwayCompactor,
     HierarchicalLayoutSolver,
     LayoutEdge,
     LayoutGraph,
@@ -318,3 +319,42 @@ class TestWarpSevererStratifiedScoring:
         assert c3025.x - c3024.x >= 1
         assert c3025.y - c3024.y == 0
         assert c3025.z - c3024.z == 0
+
+    def test_layout_graph_skips_non_spatial_somewhere_exit(self) -> None:
+        """Direction 10 ('somewhere') exits stay on WorldGraph but are excluded from LayoutGraph edges and virtual anchors."""
+        ex_somewhere_1 = Exit(direction=10, dst_vnum=9999)
+        ex_somewhere_2 = Exit(direction=10, dst_vnum=9999)
+        ex_north = Exit(direction=int(Direction.north), dst_vnum=2)
+        ex_south = Exit(direction=int(Direction.south), dst_vnum=1)
+        r1 = Room(vnum=1, name="One", description="", exits=(ex_north, ex_somewhere_1))
+        r2 = Room(vnum=2, name="Two", description="", exits=(ex_south, ex_somewhere_2))
+        wg = WorldGraph(rooms={1: r1, 2: r2}, exits=(ex_north, ex_somewhere_1, ex_south, ex_somewhere_2))
+
+        lg = LayoutGraph.from_world_graph(wg)
+        assert len(wg.rooms[1].exits) == 2
+        assert len(lg.edges) == 2
+        assert all(e.direction != 10 for e in lg.edges)
+        assert 9999 not in lg.virtual_rooms
+
+    def test_hallway_compactor_preserves_diagonal_degree2_chains(self) -> None:
+        """Diagonal degree-2 chains remain uncompacted while cardinal chains still compact."""
+        rooms = {i: _make_room(i) for i in (1, 2, 3, 10, 11, 12)}
+        edges = [
+            # Diagonal NE-SW chain: 1 <-> 2 <-> 3
+            LayoutEdge(src=1, dst=2, direction=int(Direction.northeast)),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.southwest)),
+            LayoutEdge(src=2, dst=3, direction=int(Direction.northeast)),
+            LayoutEdge(src=3, dst=2, direction=int(Direction.southwest)),
+            # Cardinal E-W chain: 10 <-> 11 <-> 12
+            LayoutEdge(src=10, dst=11, direction=int(Direction.east)),
+            LayoutEdge(src=11, dst=10, direction=int(Direction.west)),
+            LayoutEdge(src=11, dst=12, direction=int(Direction.east)),
+            LayoutEdge(src=12, dst=11, direction=int(Direction.west)),
+        ]
+        lg = LayoutGraph(rooms=rooms, edges=edges)
+
+        simplified = HallwayCompactor().simplify(lg)
+        assert 2 in simplified.graph.rooms
+        assert 11 not in simplified.graph.rooms
+        assert len(simplified.corridors) == 1
+        assert simplified.corridors[0].intermediate_vnums == (11,)

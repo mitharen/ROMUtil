@@ -180,41 +180,19 @@ class TestGalleryAssetsGeneration:
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
         from scripts.build_pages import resolve_candidate_areas, generate_index_html
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 15
+        assert len(candidates) == 9
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
-            "arachnos",
             "astral",
-            "chapel",
+            "darkhaven_region",
+            "darkhaven_region_hints",
             "galaxy",
-            "midgaard",
             "midgaard_region",
             "midgaard_region_hints",
             "midgaard_region_scaled",
-            "moria",
-            "newthalos",
             "nirvana",
             "school",
-            "sewer",
-            "shire",
-            "thalos",
         }
-
-        # Verify individual showcase zones
-        single_candidates = [c for c in candidates if c[0] == "ROM 2.4 / QuickMUD"]
-        assert len(single_candidates) == 12
-        for cat, name, path, is_dir in single_candidates:
-            assert isinstance(path, Path)
-            assert path.is_file()
-            assert not is_dir
-
-        # Verify composite showcase clusters
-        comp_candidates = [c for c in candidates if c[0] == "ROM 2.4 / Composite"]
-        assert len(comp_candidates) == 3
-        comp_by_name = {c[1]: c for c in comp_candidates}
-        assert "midgaard_region" in comp_by_name
-        assert "midgaard_region_hints" in comp_by_name
-        assert "midgaard_region_scaled" in comp_by_name
 
         expected_region_files = [
             "midgaard.are",
@@ -257,6 +235,53 @@ class TestGalleryAssetsGeneration:
             "hitower.are",
             "draconia.are",
         ]
+
+        # Verify individual showcase zones exclude areas covered by midgaard_region
+        single_candidates = [c for c in candidates if c[0] == "ROM 2.4 / QuickMUD"]
+        assert len(single_candidates) == 4
+        assert {c[2].name for c in single_candidates}.isdisjoint(expected_region_files)
+        for cat, name, path, is_dir in single_candidates:
+            assert isinstance(path, Path)
+            assert path.is_file()
+            assert not is_dir
+
+        # Verify SmaugFUSS composite showcase entries resolve strictly from tests/fixtures/smaug
+        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        assert not [c for c in candidates if c[0] == "SmaugFUSS"]
+
+        smaug_comp = [c for c in candidates if c[0] == "SmaugFUSS / Composite"]
+        assert len(smaug_comp) == 2
+        smaug_by_name = {c[1]: c for c in smaug_comp}
+        expected_smaug_files = [
+            "newdark.are",
+            "midennir.are",
+            "haon.are",
+            "grave.are",
+            "pixie.are",
+            "sewer.are",
+        ]
+        for slug, expected_rels in (
+            ("darkhaven_region", ()),
+            (
+                "darkhaven_region_hints",
+                (REPO_ROOT / "examples/relationships/darkhaven_region.json",),
+            ),
+        ):
+            entry = smaug_by_name[slug]
+            assert isinstance(entry[2], list)
+            assert [p.name for p in entry[2]] == expected_smaug_files
+            assert all(p.parent == smaug_dir and p.is_file() for p in entry[2])
+            assert not entry[3]
+            assert entry.relationships == expected_rels
+            assert all(p.is_file() for p in entry.relationships)
+
+        # Verify composite showcase clusters
+        comp_candidates = [c for c in candidates if c[0] == "ROM 2.4 / Composite"]
+        assert len(comp_candidates) == 3
+        comp_by_name = {c[1]: c for c in comp_candidates}
+        assert "midgaard_region" in comp_by_name
+        assert "midgaard_region_hints" in comp_by_name
+        assert "midgaard_region_scaled" in comp_by_name
         for slug, expected_scales, expected_rels in (
             ("midgaard_region", None, ()),
             (
@@ -378,7 +403,11 @@ class TestGalleryAssetsGeneration:
         retired_fixtures = {"ackmud", "anatolia", "circlemud", "circle_world", "envy20", "merc22", "rom24", "smaug"}
         assert discovered_names.isdisjoint(retired_fixtures)
         for cat, name, path, is_dir in candidates:
-            assert cat in ("ROM 2.4 / QuickMUD", "ROM 2.4 / Composite")
+            assert cat in (
+                "ROM 2.4 / QuickMUD",
+                "ROM 2.4 / Composite",
+                "SmaugFUSS / Composite",
+            )
             if isinstance(path, list):
                 assert all(p.is_file() for p in path)
             else:
@@ -407,12 +436,12 @@ class TestGalleryAssetsGeneration:
         from scripts.build_pages import resolve_candidate_areas
         custom_dir = tmp_path / "custom_qm"
         custom_dir.mkdir()
-        thalos_src = REPO_ROOT / "tests" / "fixtures" / "areas" / "thalos.are"
-        (custom_dir / "thalos.are").write_text(thalos_src.read_text(encoding="utf-8"), encoding="utf-8")
+        school_src = REPO_ROOT / "tests" / "fixtures" / "areas" / "school.are"
+        (custom_dir / "school.are").write_text(school_src.read_text(encoding="utf-8"), encoding="utf-8")
 
         monkeypatch.setenv("QUICKMUD_AREA_DIR", str(custom_dir))
         candidates = resolve_candidate_areas()
-        assert any(c[1] == "thalos" and c[2].parent == custom_dir for c in candidates)
+        assert any(c[1] == "school" and c[2].parent == custom_dir for c in candidates)
 
     def test_render_area_success(self, tmp_path):
         from scripts.build_pages import render_area
@@ -1356,3 +1385,71 @@ class TestNegativeAndBoundaryCases:
 
         with pytest.raises(FileNotFoundError):
             validate_html_viewer_file(tmp_path / "phantom.html")
+
+
+@pytest.mark.slow
+@pytest.mark.integration
+class TestSmaugFussShowcaseIntegration:
+    """Integration verification for bundled SmaugFUSS fixtures and viewers."""
+
+    def test_smaugfuss_fixtures_merge_and_newdark_solve_and_render(self, tmp_path):
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.models import AreaDialect, merge_areas
+        from romutil.parser import parse_file
+        from romutil.renderers import render_map
+        from romutil.types import LayoutOptions, WorldGraph
+
+        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        filenames = (
+            "newdark.are",
+            "midennir.are",
+            "haon.are",
+            "grave.are",
+            "pixie.are",
+            "sewer.are",
+        )
+        parsed = []
+        for fname in filenames:
+            area_path = smaug_dir / fname
+            assert area_path.is_file(), f"Missing bundled SmaugFUSS fixture: {fname}"
+            area = parse_file(str(area_path))
+            assert area.dialect == AreaDialect.SMAUG
+            parsed.append(area)
+
+        merged = merge_areas(parsed, title="darkhaven_region")
+        assert len(merged.rooms) == 665
+
+        newdark_graph = WorldGraph.from_area_data(parsed[0])
+        assert len(newdark_graph.rooms) == 257
+
+        solver = HierarchicalLayoutSolver.production()
+        layout = solver.solve(newdark_graph, LayoutOptions(timeout_seconds=30))
+        assert len(layout.coordinates) == 257
+        coords = list(layout.coordinates.values())
+        assert len(set(coords)) == len(coords)
+
+        diag_vectors = {
+            6: (1, 1),
+            7: (-1, 1),
+            8: (1, -1),
+            9: (-1, -1),
+        }
+        for room in newdark_graph.rooms.values():
+            c1 = layout.coordinates[room.vnum]
+            for ex in room.exits:
+                if ex.direction in diag_vectors and ex.dst_vnum in layout.coordinates:
+                    c2 = layout.coordinates[ex.dst_vnum]
+                    sx, sy = diag_vectors[ex.direction]
+                    assert (c2.x - c1.x) * sx > 0
+                    assert (c2.y - c1.y) * sy > 0
+                    assert c2.z == c1.z
+
+        html_out = tmp_path / "newdark.html"
+        webgl_out = tmp_path / "newdark_3d.html"
+        svg_out = tmp_path / "newdark.svg"
+        render_map(newdark_graph, layout, html_out, fmt="html")
+        render_map(newdark_graph, layout, webgl_out, fmt="webgl")
+        render_map(newdark_graph, layout, svg_out, fmt="svg")
+        validate_html_viewer_file(html_out)
+        validate_webgl_viewer_file(webgl_out)
+        validate_svg_file(svg_out)
