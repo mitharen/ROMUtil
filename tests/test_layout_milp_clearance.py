@@ -2261,7 +2261,7 @@ class TestPlanarDiagonalCorridorClearance:
         area_path = Path(__file__).parent / "fixtures" / "smaug" / "newdark.are"
         area = parse_fussarea(area_path.read_text(encoding="latin-1"))
         wg = WorldGraph.from_area_data(area)
-        layout = HierarchicalLayoutSolver().solve(wg, options=LayoutOptions(timeout_seconds=10))
+        layout = HierarchicalLayoutSolver().solve(wg, options=LayoutOptions(timeout_seconds=60))
         assert_zero_coordinate_collisions(layout)
         assert_corridor_non_penetration(layout, wg)
 

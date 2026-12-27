@@ -52,7 +52,8 @@ flowchart TD
 
 ### Tier 3: Showcase & Gallery Builds
 
-- **Execution**: `uv run python scripts/build_pages.py --solver-timeout 10`.
+- **Execution**: `uv run python scripts/build_pages.py --fetch-only` followed by `uv run python scripts/build_pages.py --solver-timeout 10` (the build also fetches automatically unless `--no-fetch` is passed).
+- **Source Resolution**: Full-region showcase and gallery tests resolve curated upstream areas from `.corpus_cache/` (commit-pinned checkouts shared with `scripts/validate_corpus.py`), falling back cleanly when unavailable locally (skipping with instructions unless `CI=true` or `ROMUTIL_REQUIRE_SHOWCASE=true`, which fail strictly). Tier 1 unit tests and Tier 2 solver-regression tests remain self-contained offline using checked-in synthetic and regression fixtures.
 - **Scope**:
   - End-to-end compilation of static site artifacts and interactive HTML viewers into `_site/`.
   - Validates full pipeline integration (Parser $\to$ Layout Engine $\to$ Renderers) and provides visual artifact inspection for reviewers.

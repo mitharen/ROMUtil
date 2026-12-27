@@ -91,6 +91,15 @@ def validate_pages_workflow_data(data: dict[str, Any]) -> list[str]:
     if not sync_steps:
         errors.append("Missing 'uv sync' step")
 
+    # Check actions/cache for .corpus_cache
+    cache_steps = [
+        s for s in all_steps
+        if s.get("uses", "").startswith("actions/cache")
+        and str(s.get("with", {}).get("path", "")).strip() == ".corpus_cache"
+    ]
+    if not cache_steps:
+        errors.append("Missing 'actions/cache' step for '.corpus_cache'")
+
     # Check build_pages.py invocation
     build_steps = [s for s in all_steps if "scripts/build_pages.py" in s.get("run", "")]
     if not build_steps:
@@ -102,6 +111,19 @@ def validate_pages_workflow_data(data: dict[str, Any]) -> list[str]:
                 if "scripts/build_pages.py" in line:
                     if not re.search(r"\buv\s+run\b.*scripts/build_pages\.py", line):
                         errors.append(f"build_pages.py invoked without 'uv run': {line.strip()}")
+
+    fetch_indices = [
+        i for i, s in enumerate(all_steps)
+        if "scripts/build_pages.py" in s.get("run", "") and "--fetch-only" in s.get("run", "")
+    ]
+    site_indices = [
+        i for i, s in enumerate(all_steps)
+        if "scripts/build_pages.py" in s.get("run", "") and "--outdir" in s.get("run", "")
+    ]
+    if not fetch_indices:
+        errors.append("Missing 'scripts/build_pages.py --fetch-only' step")
+    elif site_indices and fetch_indices[0] >= site_indices[0]:
+        errors.append("Showcase '--fetch-only' step must precede site build step")
 
     # Check actions/upload-pages-artifact
     upload_steps = [s for s in all_steps if s.get("uses", "").startswith("actions/upload-pages-artifact")]
@@ -116,6 +138,31 @@ def validate_pages_workflow_data(data: dict[str, Any]) -> list[str]:
     if not deploy_steps:
         errors.append("Missing 'actions/deploy-pages' step")
 
+    return errors
+
+
+def validate_ci_showcase_steps(data: dict[str, Any]) -> list[str]:
+    """Validate that the CI test job caches .corpus_cache and runs --fetch-only before pytest."""
+    errors: list[str] = []
+    steps = data.get("jobs", {}).get("test", {}).get("steps", [])
+    cache_indices = [
+        i for i, s in enumerate(steps)
+        if s.get("uses", "").startswith("actions/cache")
+        and str(s.get("with", {}).get("path", "")).strip() == ".corpus_cache"
+    ]
+    fetch_indices = [
+        i for i, s in enumerate(steps)
+        if "scripts/build_pages.py" in s.get("run", "") and "--fetch-only" in s.get("run", "")
+    ]
+    pytest_indices = [i for i, s in enumerate(steps) if "pytest" in s.get("run", "")]
+    if not cache_indices:
+        errors.append("CI test job missing 'actions/cache' step for '.corpus_cache'")
+    if not fetch_indices:
+        errors.append("CI test job missing 'scripts/build_pages.py --fetch-only' step")
+    if cache_indices and fetch_indices and cache_indices[0] >= fetch_indices[0]:
+        errors.append("CI '.corpus_cache' cache step must precede '--fetch-only' step")
+    if fetch_indices and pytest_indices and fetch_indices[0] >= pytest_indices[0]:
+        errors.append("CI '--fetch-only' step must precede pytest steps")
     return errors
 
 
@@ -198,6 +245,10 @@ class TestCIWorkflowPositive:
             if "uv sync" in step.get("run", "")
         ]
         assert len(sync_steps) > 0, "Workflow must run 'uv sync'"
+
+    def test_showcase_cache_and_fetch_precede_tests(self):
+        data = load_workflow_data()
+        assert validate_ci_showcase_steps(data) == []
 
     def test_test_and_coverage_enforcement(self):
         data = load_workflow_data()
@@ -392,6 +443,35 @@ class TestCIWorkflowNegative:
         assert not any("slow" in m for m in markers)
         assert not any("integration" in m for m in markers)
 
+    def test_missing_or_misordered_showcase_steps_rejected(self):
+        data_no_cache = copy.deepcopy(load_workflow_data())
+        data_no_cache["jobs"]["test"]["steps"] = [
+            s for s in data_no_cache["jobs"]["test"]["steps"]
+            if not s.get("uses", "").startswith("actions/cache")
+        ]
+        assert any("missing 'actions/cache'" in v for v in validate_ci_showcase_steps(data_no_cache))
+
+        data_no_fetch = copy.deepcopy(load_workflow_data())
+        data_no_fetch["jobs"]["test"]["steps"] = [
+            s for s in data_no_fetch["jobs"]["test"]["steps"]
+            if "--fetch-only" not in s.get("run", "")
+        ]
+        assert any("missing 'scripts/build_pages.py --fetch-only'" in v for v in validate_ci_showcase_steps(data_no_fetch))
+
+        data_swapped = copy.deepcopy(load_workflow_data())
+        steps = data_swapped["jobs"]["test"]["steps"]
+        cache_idx = next(i for i, s in enumerate(steps) if s.get("uses", "").startswith("actions/cache"))
+        fetch_idx = next(i for i, s in enumerate(steps) if "--fetch-only" in s.get("run", ""))
+        pytest_idx = next(i for i, s in enumerate(steps) if "pytest" in s.get("run", ""))
+        steps[cache_idx], steps[fetch_idx] = steps[fetch_idx], steps[cache_idx]
+        assert any("cache step must precede" in v for v in validate_ci_showcase_steps(data_swapped))
+
+        data_late_fetch = copy.deepcopy(load_workflow_data())
+        steps2 = data_late_fetch["jobs"]["test"]["steps"]
+        fetch_idx2 = next(i for i, s in enumerate(steps2) if "--fetch-only" in s.get("run", ""))
+        steps2[fetch_idx2], steps2[pytest_idx] = steps2[pytest_idx], steps2[fetch_idx2]
+        assert any("must precede pytest" in v for v in validate_ci_showcase_steps(data_late_fetch))
+
 
 class TestPagesWorkflowPositive:
     """Positive test cases verifying required configuration in pages.yml."""
@@ -454,6 +534,27 @@ class TestPagesWorkflowPositive:
             assert re.search(r"uv\s+run\s+python\s+scripts/build_pages\.py", cmd) or re.search(
                 r"uv\s+run\s+scripts/build_pages\.py", cmd
             )
+
+    def test_showcase_cache_and_fetch_precede_build(self):
+        data = load_workflow_data(PAGES_WORKFLOW_PATH)
+        steps = data.get("jobs", {}).get("build-and-deploy", {}).get("steps", [])
+        cache_indices = [
+            i for i, s in enumerate(steps)
+            if s.get("uses", "").startswith("actions/cache")
+            and str(s.get("with", {}).get("path", "")).strip() == ".corpus_cache"
+        ]
+        fetch_indices = [
+            i for i, s in enumerate(steps)
+            if "scripts/build_pages.py" in s.get("run", "") and "--fetch-only" in s.get("run", "")
+        ]
+        site_indices = [
+            i for i, s in enumerate(steps)
+            if "scripts/build_pages.py" in s.get("run", "") and "--outdir" in s.get("run", "")
+        ]
+        assert cache_indices, "Pages workflow must cache .corpus_cache"
+        assert fetch_indices, "Pages workflow must fetch pinned showcase areas via --fetch-only"
+        assert site_indices, "Pages workflow must build Pages site into --outdir"
+        assert cache_indices[0] < fetch_indices[0] < site_indices[0]
 
     def test_upload_and_deploy_actions(self):
         data = load_workflow_data(PAGES_WORKFLOW_PATH)
@@ -532,6 +633,33 @@ class TestPagesWorkflowNegative:
         ]
         violations = validate_pages_workflow_data(data)
         assert any("Missing 'uv sync' step" in v for v in violations)
+
+    def test_missing_showcase_cache_rejected(self):
+        data = copy.deepcopy(load_workflow_data(PAGES_WORKFLOW_PATH))
+        data["jobs"]["build-and-deploy"]["steps"] = [
+            s for s in data["jobs"]["build-and-deploy"]["steps"]
+            if not s.get("uses", "").startswith("actions/cache")
+        ]
+        violations = validate_pages_workflow_data(data)
+        assert any("Missing 'actions/cache' step for '.corpus_cache'" in v for v in violations)
+
+    def test_missing_showcase_fetch_rejected(self):
+        data = copy.deepcopy(load_workflow_data(PAGES_WORKFLOW_PATH))
+        data["jobs"]["build-and-deploy"]["steps"] = [
+            s for s in data["jobs"]["build-and-deploy"]["steps"]
+            if "--fetch-only" not in s.get("run", "")
+        ]
+        violations = validate_pages_workflow_data(data)
+        assert any("Missing 'scripts/build_pages.py --fetch-only' step" in v for v in violations)
+
+    def test_misordered_showcase_fetch_rejected(self):
+        data = copy.deepcopy(load_workflow_data(PAGES_WORKFLOW_PATH))
+        steps = data["jobs"]["build-and-deploy"]["steps"]
+        fetch_idx = next(i for i, s in enumerate(steps) if "--fetch-only" in s.get("run", ""))
+        site_idx = next(i for i, s in enumerate(steps) if "--outdir" in s.get("run", ""))
+        steps[fetch_idx], steps[site_idx] = steps[site_idx], steps[fetch_idx]
+        violations = validate_pages_workflow_data(data)
+        assert any("must precede site build step" in v for v in violations)
 
     def test_missing_upload_artifact_rejected(self):
         data = copy.deepcopy(load_workflow_data(PAGES_WORKFLOW_PATH))

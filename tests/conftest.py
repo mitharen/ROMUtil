@@ -1,5 +1,6 @@
 """Shared test configuration, fixtures, and path resolution for ROMUtil."""
 
+from collections.abc import Sequence
 import os
 import subprocess
 from pathlib import Path
@@ -109,6 +110,31 @@ def sample_areas_path() -> Optional[Path]:
 def sample_areas_dir() -> str:
     """Pytest fixture providing the sample areas directory path string."""
     return SAMPLE_AREAS_DIR
+
+
+def require_showcase_area_dir(
+    source_key: str,
+    required_files: Sequence[str],
+    cache_dir: Optional[Path] = None,
+) -> Path:
+    """Resolve a complete showcase area directory, skipping locally or failing in CI if absent."""
+    from scripts.build_pages import find_showcase_area_dir
+
+    area_dir = find_showcase_area_dir(source_key, required_files, cache_dir=cache_dir)
+    if area_dir is not None:
+        return area_dir
+
+    ci_required = (
+        os.environ.get("CI", "").strip().lower() in ("1", "true", "yes")
+        or os.environ.get("ROMUTIL_REQUIRE_SHOWCASE", "").strip().lower() in ("1", "true", "yes")
+    )
+    message = (
+        f"Showcase areas for '{source_key}' are not fetched. "
+        "Run 'uv run python scripts/build_pages.py --fetch-only' to populate .corpus_cache/."
+    )
+    if ci_required:
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 def pytest_configure(config: pytest.Config) -> None:
