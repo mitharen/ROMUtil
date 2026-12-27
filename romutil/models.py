@@ -117,8 +117,8 @@ DIALECT_SECTOR_TABLES: dict[AreaDialect, dict[int, TerrainType]] = {
     AreaDialect.DIKU: dict(_BASE_SECTORS),
     AreaDialect.CIRCLE: {
         **_BASE_SECTORS,
-        8: TerrainType.UNDERWATER,
-        9: TerrainType.AIR,
+        8: TerrainType.AIR,
+        9: TerrainType.UNDERWATER,
     },
     AreaDialect.ENVY: {
         **_BASE_SECTORS,

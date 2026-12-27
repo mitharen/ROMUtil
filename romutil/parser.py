@@ -32,6 +32,15 @@ def detect_dialect(buffer: str) -> AreaDialect:
     """Detect the MUD area format dialect from raw file text before normalization."""
     if not buffer or not buffer.strip():
         return AreaDialect.ROM
+    starts_with_vnum = bool(re.match(r'\A(?:[ \t\r\n]|(?:\*[^\n]*\n))*#\d+\b', buffer))
+    if starts_with_vnum and not re.search(r'(?m)^D(?:[6-9]|10)\b', buffer):
+        if (
+            re.search(r'(?m)^\d+\s+\S+\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+\s*$', buffer)
+            or re.search(r'(?m)^\d+\s+[a-z]+\s+-?\d+', buffer)
+            or (re.search(r'(?m)^\$~\s*$', buffer) and not re.search(r'(?m)^#99999\b', buffer))
+        ):
+            return AreaDialect.CIRCLE
+        return AreaDialect.DIKU
     if re.search(r'(?m)^#(?:FUSSAREA|AUTHORS?|RANGES|REPAIRS|RESETMSG)\b', buffer) or re.search(
         r'(?m)^D(?:[6-9]|10)\b', buffer
     ):
@@ -49,18 +58,6 @@ def detect_dialect(buffer: str) -> AreaDialect:
         return AreaDialect.ANATOLIA
     if re.search(r'(?m)^#(?:ROOMDATA|MOBDATA|OBJECTDATA|GAMES)\b', buffer):
         return AreaDialect.ENVY
-    has_section = re.search(
-        r'(?m)^#(?:AREA|AREADATA|ROOMS|HELPS|SOCIALS|MOBILES|OBJECTS|RESETS|SHOPS|SPECIALS)\b',
-        buffer,
-    )
-    if not has_section and re.search(r'(?m)^#\d+\b', buffer):
-        if (
-            re.search(r'(?m)^\d+\s+\S+\s+-?\d+\s+-?\d+\s+-?\d+\s+-?\d+\s*$', buffer)
-            or re.search(r'(?m)^\d+\s+[a-z]+\s+-?\d+', buffer)
-            or (re.search(r'(?m)^\$~\s*$', buffer) and not re.search(r'(?m)^#99999\b', buffer))
-        ):
-            return AreaDialect.CIRCLE
-        return AreaDialect.DIKU
     if re.search(r'(?m)^#AREA[ \t]+[^\n~]*~', buffer):
         return AreaDialect.MERC
     return AreaDialect.ROM
@@ -193,11 +190,11 @@ def _extract_dialect_area_level_range(buffer: str) -> tuple[int | None, int | No
     return (None, None, None)
 
 
-def normalize_dialect_buffer(buffer: str) -> str:
+def normalize_dialect_buffer(buffer: str, dialect: AreaDialect | None = None) -> str:
     """Normalize dialect variations across Merc, Envy, Diku, CircleMUD, and ACK!MUD.
 
     Handles:
-    - ACK!MUD colour markup tokens (@@<char>, @@@) sanitized into clean plain text.
+    - ACK!MUD colour markup tokens (@@<char>, @@@) sanitized into clean plain text (when dialect is None or ACK).
     - ACK!MUD 4.3 tagged #AREA headers (K, V, O, L, Q, etc.) converted into canonical 4-line format.
     - Envy #AREADATA ... End header converted into standard #AREA format.
     - Merc inline or single-line #AREA headers converted to 4-line standard format.
@@ -212,8 +209,9 @@ def normalize_dialect_buffer(buffer: str) -> str:
     if not buffer or not buffer.strip():
         return buffer
 
-    # 1. Sanitize ACK!MUD colour codes across the entire buffer
-    buffer = sanitize_ackmud_colour(buffer)
+    # 1. Sanitize ACK!MUD colour codes when dialect is ACK or unspecified
+    if dialect in (None, AreaDialect.ACK):
+        buffer = sanitize_ackmud_colour(buffer)
 
     # 2. Normalize piped bitmask flags
     def replace_pipe_flags(match):
@@ -397,12 +395,21 @@ def normalize_dialect_buffer(buffer: str) -> str:
     # 4. Strip dialect-specific non-standard sections
     buffer = re.sub(r'#(?:GAMES|CLANS|ECONOMY|OLC|PRACTICERS|RESETCONT|AUTHORS?|RANGES|RESETMSG|FLAGS|REPAIRS)\b.*?(?=\n#|\Z)', '', buffer, flags=re.DOTALL)
 
-    # 5. If no #ROOMS or #ROOMDATA header but room VNUMs exist in standalone room files, prepend #ROOMS
-    if not re.search(r'#(?:ROOMS?|ROOMDATA)\b', buffer) and not re.search(r'#(?:HELPS|SOCIALS|MOBILES|OBJECTS|RESETMESSAGE|FLAG)\b', buffer):
+    # 5. Strip tbaMUD DG-Script room trigger attachment lines (T <vnum>) following room S terminators
+    buffer = re.sub(r'(?m)(^S[ \t]*\n)(?:T[ \t]+\d+[ \t]*(?:\n|$))+', r'\1', buffer)
+
+    # 6. If no #ROOMS or #ROOMDATA header but room VNUMs exist in standalone room files, prepend #ROOMS
+    is_standalone_rooms = False
+    starts_with_vnum = bool(re.match(r'\A(?:[ \t\r\n]|(?:\*[^\n]*\n))*#\d+\b', buffer))
+    if starts_with_vnum or (
+        not re.search(r'#(?:ROOMS?|ROOMDATA)\b', buffer)
+        and not re.search(r'#(?:HELPS|SOCIALS|MOBILES|OBJECTS|RESETMESSAGE|FLAG)\b', buffer)
+    ):
         if re.search(r'^\#\d+\b', buffer, re.MULTILINE):
             buffer = re.sub(r'\A(?:[ \t\r\n]|(?:\*[^\n]*\n))+', '', buffer)
             buffer = re.sub(r'(?m)^\*[^\n]*\n(?=\s*#\d+)', '', buffer)
             buffer = re.sub(r'(^\#\d+\b)', r'#ROOMS\n\1', buffer, count=1, flags=re.MULTILINE)
+            is_standalone_rooms = True
 
     # 7. Normalize CircleMUD / Diku EOF delimiters ($~, trailing $) and strip sentinels (#99999\n$~, #0\n$~)
     buffer = re.sub(r'\n\#\d+\s*\n?\$~?\s*$', '\n#$\n', buffer)
@@ -420,11 +427,19 @@ def normalize_dialect_buffer(buffer: str) -> str:
     # Normalize #ROOMDATA and #ROOM to #ROOMS
     buffer = re.sub(r'#(?:ROOMDATA|ROOM)\b', '#ROOMS', buffer)
 
-    buffer = re.sub(r'#(?:ROOMS?|ROOMDATA)\s*\n.*?(?=\n#[A-Z$]|\Z)', fix_rooms_terminator, buffer, flags=re.DOTALL)
+    if is_standalone_rooms:
+        if re.search(r'\n#\$\s*$', buffer):
+            if not re.search(r'\n#0\s*\n#\$\s*$', buffer):
+                buffer = re.sub(r'\n#\$\s*$', '\n#0\n#$\n', buffer)
+        elif not re.search(r'\n#0\s*$', buffer.rstrip()):
+            buffer = buffer.rstrip() + '\n#0\n'
+    else:
+        buffer = re.sub(r'#(?:ROOMS?|ROOMDATA)\s*\n.*?(?=\n#[A-Z$]|\Z)', fix_rooms_terminator, buffer, flags=re.DOTALL)
 
     return buffer
 
 class Lexer:
+    _sanitize_ack: bool = True
     states = (
         ('line', 'exclusive'),
         ('string', 'exclusive'),
@@ -585,7 +600,9 @@ class Lexer:
 
     def t_string_STRING(self, t):
         r'(?:[^~]|\.)*~'
-        t.value = sanitize_ackmud_colour(t.value[:-1].strip())
+        t.value = t.value[:-1].strip()
+        if self._sanitize_ack:
+            t.value = sanitize_ackmud_colour(t.value)
         t.lexer.begin('INITIAL')
         return t
 
@@ -607,7 +624,9 @@ class Lexer:
 
     def t_line_TOEOL(self, t):
         r'\S[^\n]*'
-        t.value = sanitize_ackmud_colour(t.value.strip())
+        t.value = t.value.strip()
+        if self._sanitize_ack:
+            t.value = sanitize_ackmud_colour(t.value)
         t.lexer.begin('INITIAL')
         return t
 
@@ -975,30 +994,47 @@ class Parser:
         if p[15]:
             for opt in p[15]:
                 if isinstance(opt, Exit):
+                    if self._active_dialect in (AreaDialect.CIRCLE, AreaDialect.DIKU) and opt.dst_vnum < 0:
+                        continue
                     exits.append(opt)
                 elif isinstance(opt, (tuple, list)) and len(opt) == 2 and isinstance(opt[0], int) and isinstance(opt[1], int):
+                    if self._active_dialect in (AreaDialect.CIRCLE, AreaDialect.DIKU) and opt[1] < 0:
+                        continue
                     exits.append(Exit(direction=opt[0], dst_vnum=opt[1]))
                 elif isinstance(opt, ExtraDescr):
                     extras.append(opt)
                 elif opt is not None:
                     extras.append(opt)
 
+        extra_params = p[12] or []
+        if (
+            self._active_dialect == AreaDialect.CIRCLE
+            and len(extra_params) == 3
+            and isinstance(extra_params[-1], int)
+        ):
+            sector_val = extra_params[-1]
+        else:
+            sector_val = p[11]
+
         p[0] = Room(
             vnum=p[1],
             name=p[4],
             description=p[7],
             room_flags=p[10],
-            sector=p[11],
+            sector=sector_val,
             exits=tuple(exits),
             extras=tuple(extras),
-            terrain=normalize_room_terrain(p[11], p[10], self._active_dialect),
+            terrain=normalize_room_terrain(sector_val, p[10], self._active_dialect),
         )
         log.debug(f'Room: {p[4]}')
 
     def p_room_extra_params(self, p):
         '''room_extra_params : room_extra_param room_extra_params
                              | '''
-        pass
+        if len(p) == 3:
+            p[0] = [p[1], *p[2]]
+        else:
+            p[0] = []
 
     def p_room_extra_param(self, p):
         '''room_extra_param : NUMBER
@@ -1153,7 +1189,8 @@ class Parser:
 
     def __init__(self, write_tables=False):
         self.tokens = Lexer.tokens
-        self.lexer = Lexer().build()
+        self._lexer_obj = Lexer()
+        self.lexer = self._lexer_obj.build()
         self.parser = yacc.yacc(module=self, write_tables=write_tables, debug=False)
         self._active_dialect: AreaDialect = AreaDialect.ROM
 
@@ -1164,7 +1201,8 @@ class Parser:
         self._active_dialect = resolved
         try:
             level_range = _extract_dialect_area_level_range(buffer)
-            normalized = normalize_dialect_buffer(buffer)
+            self._lexer_obj._sanitize_ack = resolved == AreaDialect.ACK
+            normalized = normalize_dialect_buffer(buffer, dialect=resolved)
             area_data = self.parser.parse(normalized, lexer=self.lexer, debug=False)
             if isinstance(area_data, AreaData):
                 min_lvl, max_lvl, lvl_label = level_range
@@ -1252,6 +1290,7 @@ class Parser:
                     )
             return area_data
         finally:
+            self._lexer_obj._sanitize_ack = True
             self._active_dialect = AreaDialect.ROM
 
 
@@ -1481,7 +1520,6 @@ def parse_circlemud_directory(
         if not rooms:
             continue
 
-        all_rooms.extend(rooms)
         room_vnums = [r.vnum for r in rooms]
         min_vnum = min(room_vnums)
         max_vnum = max(room_vnums)
@@ -1506,6 +1544,24 @@ def parse_circlemud_directory(
             )
             resets = ()
 
+        all_rooms.extend(
+            Room(
+                vnum=r.vnum,
+                name=r.name,
+                description=r.description,
+                room_flags=r.room_flags,
+                sector=r.sector,
+                exits=r.exits,
+                extras=r.extras,
+                area_name=r.area_name or header.name,
+                area_file=r.area_file or wf.name,
+                terrain=r.terrain,
+                area_min_level=r.area_min_level,
+                area_max_level=r.area_max_level,
+                area_level_label=r.area_level_label,
+            )
+            for r in rooms
+        )
         matched_headers.append(header)
         all_resets.extend(resets)
 
@@ -1556,7 +1612,11 @@ def parse_circlemud_directory(
                 exits=r.exits,
                 extras=r.extras,
                 area_name=r.area_name or combined_header.name,
+                area_file=r.area_file,
                 terrain=r.terrain,
+                area_min_level=r.area_min_level,
+                area_max_level=r.area_max_level,
+                area_level_label=r.area_level_label,
             )
             for r in all_rooms
         ]
