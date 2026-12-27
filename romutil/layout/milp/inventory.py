@@ -2233,12 +2233,27 @@ def _build_warp_ramp_edges(
     existing_active_edges: Sequence[ActiveEdge],
     room_extents: Mapping[int, tuple[int, int]],
     seen_edges: set[frozenset[int]],
+    graph: LayoutGraph | None = None,
 ) -> tuple[tuple[ActiveEdge, ...], tuple[SoftAttractionEdge, ...]]:
     """Convert LCA warp-ramp chords into warp-ramp ActiveEdges or soft L1 attraction edges."""
     raw_chords = node.metadata.get("warp_ramp_chords", ())
     chords = [c for c in raw_chords if isinstance(c, WarpRampChord)]
     if not chords:
         return (), ()
+
+    occupied_rays: dict[tuple[int, tuple[int, int, int]], set[int]] = collections.defaultdict(set)
+    if graph is not None:
+        for e in graph.edges:
+            if e.cut or e.src == e.dst:
+                continue
+            try:
+                ed = get_edge_displacement(e)
+            except ValueError:
+                continue
+            if ed == (0, 0, 0):
+                continue
+            occupied_rays[(e.src, ed)].add(e.dst)
+            occupied_rays[(e.dst, (-ed[0], -ed[1], -ed[2]))].add(e.src)
 
     all_child_owned: set[int] = set()
     child_owned_by_cid: dict[str, set[int]] = {}
@@ -2355,6 +2370,13 @@ def _build_warp_ramp_edges(
             and all(ax in (0, 1, 2) and disp[ax] == 0 for ax in warp_axes)
             and any(d != 0 for d in disp)
         )
+        is_planar_ramp = dz == 0 and 2 not in warp_axes
+        if compatible and is_planar_ramp:
+            inv_disp = (-dx, -dy, -dz)
+            if (occupied_rays.get((chord.src, disp), set()) - {chord.dst}) or (
+                occupied_rays.get((chord.dst, inv_disp), set()) - {chord.src}
+            ):
+                compatible = False
         pending_edges: list[tuple[int, NodeRef, NodeRef, int]] = []
         if compatible:
             for axis, d_val in enumerate(disp):
@@ -2380,6 +2402,9 @@ def _build_warp_ramp_edges(
         if compatible:
             for axis, u_dag, v_dag, w in pending_edges:
                 stage0_dag.add_edge(axis, u_dag, v_dag, w)
+            if is_planar_ramp:
+                occupied_rays[(chord.src, disp)].add(chord.dst)
+                occupied_rays[(chord.dst, (-dx, -dy, -dz))].add(chord.src)
             warp_edges.append(
                 ActiveEdge(
                     edge_id=f"wr_{chord.src}_{chord.dst}",
@@ -2741,6 +2766,7 @@ def inventory_cluster(
         existing_active_edges=active_edges,
         room_extents=room_extents,
         seen_edges=seen_edges,
+        graph=graph,
     )
     active_edges = (*active_edges, *warp_active_edges)
     axis_constraints = _build_axis_constraints(

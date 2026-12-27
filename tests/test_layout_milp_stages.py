@@ -2418,6 +2418,104 @@ class TestStage4Solver:
             with pytest.raises(LayoutSolverError, match="returned non-optimal status"):
                 solve_and_extract(formulation=formulation, solver_name="cbc")
 
+    def test_cutting_planes_preserves_unsat_and_physical_collision_errors(self) -> None:
+        """Infeasibility after slack-reset deadlocks or iteration > 0 clearance cuts preserves UnresolvableCollisionError."""
+        from romutil.layout.milp.cluster import (
+            UnresolvableCollisionError,
+            solve_cluster_with_cutting_planes,
+        )
+        from romutil.layout.milp.solver import LayoutInfeasibleError
+
+        node = SolveTreeNode(node_id="n_inf", node_type="leaf", rooms=frozenset({1, 2}))
+        graph = _make_graph([1, 2], [(1, 2, Direction.east, 1)])
+        inv = inventory_cluster(node=node, child_solutions={}, graph=graph)
+        formulation = formulate_cluster_model(inventory=inv)
+
+        viol = ClearanceViolation(
+            category="room_room",
+            item_a=1,
+            item_b=2,
+            description="rooms overlap",
+            overlap_volume=1,
+        )
+
+        # Case 1: iteration == 0 structural LayoutInfeasibleError with no prior deadlock -> stays LayoutInfeasibleError
+        with patch(
+            "romutil.layout.milp.cluster.solve_and_extract",
+            side_effect=LayoutInfeasibleError("structural infeasible"),
+        ):
+            with pytest.raises(LayoutInfeasibleError, match="structural infeasible"):
+                solve_cluster_with_cutting_planes(
+                    node=node,
+                    formulation=formulation,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+
+        # Case 2: slack-unlock snapshots cb.unsatisfiable_collisions before reset clears them
+        form_slack = formulate_cluster_model(inventory=inv)
+        fake_cb = MagicMock()
+        fake_cb.unsatisfiable_collisions = [viol]
+        fake_cb.unsatisfiable_collision_reasons = [{"r": "cycle weight 1"}]
+        fake_cb._surface_cut_batches = []
+        fake_cb.has_pending_surface_batch = False
+        fake_cb.activate_zero_shear_spatial_dag = MagicMock()
+
+        def _fake_reset(**_kw: object) -> None:
+            fake_cb.unsatisfiable_collisions = []
+            fake_cb.unsatisfiable_collision_reasons = []
+
+        fake_cb.reset_for_z_slack_unlock.side_effect = _fake_reset
+        fake_cb.reset_cuts_and_rebuild_dag.side_effect = _fake_reset
+        form_slack.clearance_builder = fake_cb
+
+        with (
+            patch.object(form_slack, "has_transverse_slack", return_value=True),
+            patch.object(form_slack, "unlock_vertical_transverse_slack", return_value=True),
+            patch.object(form_slack, "unlock_horizontal_transverse_slack", return_value=False),
+            patch.object(form_slack, "unlock_z_transverse_slack", return_value=False),
+            patch.object(form_slack, "enforce_min_transverse_slack"),
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=LayoutInfeasibleError("post-slack infeasible"),
+            ),
+        ):
+            with pytest.raises(UnresolvableCollisionError) as exc_info:
+                solve_cluster_with_cutting_planes(
+                    node=node,
+                    formulation=form_slack,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+        assert fake_cb.reset_cuts_and_rebuild_dag.called
+        assert fake_cb.unsatisfiable_collisions == []
+        assert exc_info.value.collisions == (viol,)
+        assert exc_info.value.pruned_reasons == ({"r": "cycle weight 1"},)
+
+        # Case 3: iteration > 0 with recorded physical collisions and empty cb.unsatisfiable_collisions
+        dummy_ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        form_iter = formulate_cluster_model(inventory=inv)
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[dummy_ext, LayoutInfeasibleError("cut-constrained infeasible")],
+            ),
+            patch(
+                "romutil.layout.milp.cluster._detect_and_partition_violations",
+                return_value=([viol], [], [], []),
+            ),
+            patch.object(form_iter.clearance_builder, "inject_clearance_cuts", return_value=1),
+        ):
+            with pytest.raises(UnresolvableCollisionError) as exc_phys:
+                solve_cluster_with_cutting_planes(
+                    node=node,
+                    formulation=form_iter,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+        assert exc_phys.value.collisions == (viol,)
+
 
 class TestStage5Normalization:
     """Unit tests for Stage 5: Coordinate Normalization."""
@@ -3249,6 +3347,119 @@ class TestTypedChildHandlers:
         assert len(res.active_edges) == 0
         assert "c_no_sol" not in res.aligned_children
         assert "c_miss" not in res.aligned_children
+
+    def test_expand_child_resolves_rays_for_bridge_cut_pieces_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """_expand_child runs ray resolution on split BridgeCut/severed pieces and skips plain pieces."""
+        import romutil.layout.milp.tree as tree_mod
+        from romutil.layout.ir import SolveTree
+        from romutil.layout.milp.tree import HierarchicalTreeSolver
+
+        graph = _make_graph(
+            [1, 2, 3, 4],
+            [(1, 2, Direction.east, 1), (2, 3, Direction.east, 1), (3, 4, Direction.east, 1)],
+        )
+        orig_child = SolveTreeNode(
+            node_id="orig_b",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(bridge_edge=(1, 2), direction=int(Direction.east)),
+            },
+        )
+        base_bridge = SolveTreeNode(
+            node_id="orig_b__base",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(bridge_edge=(1, 2), direction=int(Direction.east)),
+            },
+        )
+        wing_bridge = SolveTreeNode(
+            node_id="orig_b__wing",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({3}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(bridge_edge=(2, 3), direction=int(Direction.east)),
+            },
+        )
+        wing_plain = SolveTreeNode(
+            node_id="orig_b__plain",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({3}),
+            metadata={},
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4}),
+            children=(orig_child,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        sev_calls: list[str] = []
+        surf_calls: list[str] = []
+        wing_fixed_sol = NodeSolution(node_id="orig_b__wing", local_coordinates={3: Coord3D(0, 1, 0)})
+        base_raw_sol = NodeSolution(node_id="orig_b__base", local_coordinates={2: Coord3D(0, 0, 0)})
+        wing_raw_sol = NodeSolution(node_id="orig_b__wing", local_coordinates={3: Coord3D(0, 0, 0)})
+        plain_raw_sol = NodeSolution(node_id="orig_b__plain", local_coordinates={3: Coord3D(0, 0, 0)})
+        orig_raw_sol = NodeSolution(node_id="orig_b", local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)})
+
+        split_pair = (base_bridge, wing_bridge)
+
+        def _fake_split(child: SolveTreeNode, *_args: object, **_kwargs: object):
+            return split_pair if child.node_id == "orig_b" else None
+
+        def _fake_solve_cluster(node: SolveTreeNode, *_args: object, **_kwargs: object) -> NodeSolution:
+            if node.node_id == "orig_b":
+                return orig_raw_sol
+            if node.node_id == "orig_b__base":
+                return base_raw_sol
+            if node.node_id == "orig_b__wing":
+                return wing_raw_sol
+            if node.node_id == "orig_b__plain":
+                return plain_raw_sol
+            c_sols = _kwargs.get("child_solutions", {})
+            assert isinstance(c_sols, dict)
+            if "orig_b__wing" in c_sols:
+                assert c_sols["orig_b__wing"] is wing_fixed_sol
+            return NodeSolution(
+                node_id="root",
+                local_coordinates={1: Coord3D(0, 0, 0), 4: Coord3D(3, 0, 0)},
+                metadata={"child_offsets": {k: Coord3D(1, 0, 0) for k in c_sols}},
+            )
+
+        def _fake_sev(node: SolveTreeNode, **_kwargs: object) -> NodeSolution | None:
+            sev_calls.append(node.node_id)
+            return wing_fixed_sol if node.node_id == "orig_b__wing" else None
+
+        def _fake_surf(node: SolveTreeNode, **_kwargs: object) -> NodeSolution | None:
+            surf_calls.append(node.node_id)
+            return None
+
+        monkeypatch.setattr(tree_mod, "_try_split_ray_blocked_child", _fake_split)
+        monkeypatch.setattr(tree_mod, "solve_cluster", _fake_solve_cluster)
+        monkeypatch.setattr(tree_mod, "_try_resolve_severed_bridge_ray_blockage", _fake_sev)
+        monkeypatch.setattr(tree_mod, "_try_resolve_surface_bridge_ray_blockage", _fake_surf)
+
+        # Positive: BridgeCut base and wing both run ray resolution and wing_fixed_sol is used
+        HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert "orig_b__base" in sev_calls
+        assert "orig_b__wing" in sev_calls
+        assert "orig_b__base" in surf_calls
+        assert "orig_b__wing" in surf_calls
+
+        # Negative: plain non-BridgeCut wing without severed_bridge_edges skips ray resolution
+        sev_calls.clear()
+        surf_calls.clear()
+        split_pair = (base_bridge, wing_plain)
+        HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert "orig_b__plain" not in sev_calls
+        assert "orig_b__plain" not in surf_calls
 
 
 class TestStagedTransverseSlackFormulation:

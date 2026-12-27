@@ -152,19 +152,32 @@ SMAUG_COMPOSITE_SHOWCASE_AREAS = (
     ),
 )
 
-_SANCTUS_FILES = ("1.wld", "2.wld", "3.wld")
-
-_JARETH_REGION_FILES = (
-    "257.wld", "256.wld", "258.wld", "260.wld", "263.wld", "253.wld", "265.wld", "255.wld",
-    "282.wld", "299.wld", "266.wld", "252.wld", "259.wld", "326.wld", "324.wld",
+_TBAMUD_MIDGAARD_REGION_FILES = (
+    "30.wld", "9.wld", "12.wld", "15.wld", "25.wld", "26.wld", "31.wld", "32.wld",
+    "33.wld", "35.wld", "36.wld", "40.wld", "41.wld", "54.wld", "55.wld", "56.wld",
+    "60.wld", "61.wld", "62.wld", "63.wld", "64.wld", "65.wld", "79.wld", "150.wld",
+    "343.wld", "346.wld",
 )
 
-_MCGINTEY_REGION_FILES = ("315.wld", "316.wld", "317.wld", "318.wld", "322.wld")
+_KAAN_CONTINENT_FILES = (
+    "257.wld", "252.wld", "253.wld", "255.wld", "256.wld", "258.wld", "259.wld",
+    "260.wld", "261.wld", "263.wld", "264.wld", "265.wld", "266.wld", "282.wld",
+    "289.wld", "299.wld", "315.wld", "316.wld", "317.wld", "318.wld", "319.wld",
+    "320.wld", "321.wld", "322.wld", "324.wld", "326.wld",
+)
+
+_CAMELOT_FILES = ("7.wld", "16.wld", "17.wld", "22.wld")
+
+_DETTA_REGION_FILES = ("11.wld", "19.wld", "27.wld", "118.wld")
+
+_SANCTUS_FILES = ("1.wld", "2.wld", "3.wld")
 
 TBAMUD_COMPOSITE_SHOWCASE_AREAS = (
+    ("tbaMUD / Composite", "tbamud_midgaard_region", _TBAMUD_MIDGAARD_REGION_FILES),
+    ("tbaMUD / Composite", "kaan_continent", _KAAN_CONTINENT_FILES),
+    ("tbaMUD / Composite", "camelot", _CAMELOT_FILES),
+    ("tbaMUD / Composite", "detta_region", _DETTA_REGION_FILES),
     ("tbaMUD / Composite", "sanctus", _SANCTUS_FILES),
-    ("tbaMUD / Composite", "jareth_region", _JARETH_REGION_FILES),
-    ("tbaMUD / Composite", "mcgintey_region", _MCGINTEY_REGION_FILES),
 )
 
 

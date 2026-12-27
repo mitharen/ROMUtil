@@ -255,6 +255,81 @@ class TestSplittableAndInterfaces:
         assert set(iface) == {10, 11}
         assert set(coords) == {10, 11}
 
+    def test_owning_poles_two_cut_shell_unpack_and_severed_propagation(self) -> None:
+        """Proactively split owning_poles sub-children unpack as 2-cut shells and propagate severed edges."""
+        from romutil.layout.milp.reactive_split import (
+            _build_piece_node,
+            _is_two_cut_shell,
+            _unpack_child_shells,
+        )
+
+        rooms = {v: _room(v) for v in (1, 2, 10, 11, 12, 20, 21)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.east, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.east, 1),
+                    (1, 12, Direction.north, 1),
+                    (12, 2, Direction.south, 1),
+                    (10, 20, Direction.south, 1),
+                    (20, 21, Direction.south, 1),
+                ]
+            ),
+        )
+        # Sub-child has BridgeCut contract but carries 2-tuple owning_poles -> treated as 2-cut shell
+        owning_sub = SolveTreeNode(
+            node_id="spqr_5_a",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({10, 11}),
+            children=(),
+            metadata={
+                **_bridge_meta(1, 10, Direction.east),
+                "owning_poles": (1, 2),
+                "severed_bridge_edges": ((10, 12),),
+            },
+        )
+        plain_one_cut = SolveTreeNode(
+            node_id="plain_bridge",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({20, 21}),
+            children=(),
+            metadata=_bridge_meta(10, 20, Direction.south),
+        )
+        parent_shell = SolveTreeNode(
+            node_id="outer_shell",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset({12}),
+            children=(owning_sub, plain_one_cut),
+            metadata=_split_pair_meta(1, 2),
+        )
+
+        assert _is_two_cut_shell(owning_sub) is True
+        assert _is_two_cut_shell(plain_one_cut) is False
+
+        core_rooms, kept_subs, unpacked = _unpack_child_shells(
+            parent_shell, s_rooms={10}, t_rooms={11}, graph=graph
+        )
+        assert {10, 11, 12}.issubset(core_rooms)
+        assert [u.node_id for u in unpacked] == ["spqr_5_a"]
+        assert [k.node_id for k in kept_subs] == ["plain_bridge"]
+
+        piece = _build_piece_node(
+            node_id="piece_s",
+            orig_child=parent_shell,
+            rooms=frozenset({10, 12}),
+            sub_children=kept_subs,
+            parent_attach_rooms={1, 2},
+            sibling_rooms={11},
+            severed_edges={(10, 11)},
+            graph=graph,
+            orig_root_id="outer_shell",
+            extra_source_nodes=unpacked,
+        )
+        assert set(piece.metadata["severed_bridge_edges"]) == {(10, 11), (10, 12)}
+
+
 
 class TestDirectionalSplitter:
     """Tests for Pass 1 1-edge cut, sc_group atomicity, and Pass 2 Edmonds-Karp directed min-cut."""
@@ -1481,6 +1556,107 @@ class TestDiagnosticsAndHybridTriggers:
         ).process(aligned_children={"mock_anc"}, equated_children=set())
         assert icb_anc_res.active_edges == ()
 
+    def test_diagnose_unresolvable_collision_supporting_sibling_priority(self) -> None:
+        """Non-colliding supporting siblings are suggested (adjacent first) when colliding children cannot split."""
+        rooms = {v: _room(v) for v in (1, 2, 10, 20, 21, 30, 31, 40, 41)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.east, 1),
+                    (1, 20, Direction.north, 1),
+                    (20, 21, Direction.east, 1),
+                    (21, 2, Direction.south, 1),
+                    (1, 30, Direction.south, 1),
+                    (30, 31, Direction.east, 1),
+                    (31, 2, Direction.north, 1),
+                    (2, 40, Direction.east, 1),
+                    (40, 41, Direction.east, 1),
+                ]
+            ),
+        )
+        # Colliding child is atomic (1-cut), adjacent sibling is splittable (2-cut), far sibling is splittable (2-cut)
+        colliding_atomic = SolveTreeNode(
+            "col_atom", TreeNodeType.BLOCK, frozenset({10}), (), _bridge_meta(1, 10, Direction.east)
+        )
+        adj_support = SolveTreeNode(
+            "adj_sup", TreeNodeType.SERIES_LOOP, frozenset({20, 21}), (), _split_pair_meta(1, 2)
+        )
+        far_support = SolveTreeNode(
+            "far_sup", TreeNodeType.SERIES_LOOP, frozenset({30, 31}), (), _split_pair_meta(1, 2)
+        )
+        col_split = SolveTreeNode(
+            "col_split", TreeNodeType.SERIES_LOOP, frozenset({40, 41}), (), _split_pair_meta(1, 2)
+        )
+        sols = {
+            "col_atom": _node_sol("col_atom", {10: Coord3D(0, 0, 0)}, {1: Coord3D(-1, 0, 0)}),
+            "adj_sup": _node_sol("adj_sup", {20: Coord3D(0, 0, 0), 21: Coord3D(1, 0, 0)}, {1: Coord3D(0, -1, 0), 2: Coord3D(1, -1, 0)}),
+            "far_sup": _node_sol("far_sup", {30: Coord3D(0, 0, 0), 31: Coord3D(1, 0, 0)}, {1: Coord3D(0, 1, 0), 2: Coord3D(1, 1, 0)}),
+            "col_split": _node_sol("col_split", {40: Coord3D(0, 0, 0), 41: Coord3D(1, 0, 0)}, {1: Coord3D(-1, 0, 0), 2: Coord3D(2, 0, 0)}),
+        }
+        parent = SolveTreeNode(
+            "parent",
+            TreeNodeType.RIGID_CLUSTER,
+            frozenset({1, 2}),
+            (colliding_atomic, adj_support, far_support),
+        )
+        inv = ClusterInventory(
+            node=parent,
+            rooms=(1, 2),
+            children=parent.children,
+            child_solutions=sols,
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge("e_atom", 1, ("col_atom", 10), (1, 0, 0), 1, frozenset({1}), frozenset({"col_atom"})),
+                ActiveEdge("e_adj", ("col_atom", 10), ("adj_sup", 20), (0, 1, 0), 1, frozenset(), frozenset({"col_atom", "adj_sup"})),
+                ActiveEdge("e_adj2", ("adj_sup", 21), 2, (0, -1, 0), 1, frozenset({2}), frozenset({"adj_sup"})),
+                ActiveEdge("e_far1", 1, ("far_sup", 30), (0, -1, 0), 1, frozenset({1}), frozenset({"far_sup"})),
+                ActiveEdge("e_far2", ("far_sup", 31), 2, (0, 1, 0), 1, frozenset({2}), frozenset({"far_sup"})),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            graph=graph,
+        )
+        exc = UnresolvableCollisionError(
+            "deadlock",
+            node_id="parent",
+            collisions=(),
+            colliding_entities=(("child", "col_atom"),),
+        )
+        cands = diagnose_unresolvable_collision(exc, parent.children, inv, sols, graph)
+        assert cands
+        # Adjacent supporting sibling ranks ahead of non-adjacent supporting sibling
+        cand_ids = [cid for cid, *_ in cands]
+        assert cand_ids.index("adj_sup") < cand_ids.index("far_sup")
+
+        # When a colliding child IS splittable, it still ranks before supporting siblings
+        parent_with_col = SolveTreeNode(
+            "parent2",
+            TreeNodeType.RIGID_CLUSTER,
+            frozenset({1, 2}),
+            (colliding_atomic, adj_support, far_support, col_split),
+        )
+        inv2 = replace(
+            inv,
+            node=parent_with_col,
+            children=parent_with_col.children,
+            active_edges=inv.active_edges + (
+                ActiveEdge("e_cs1", 1, ("col_split", 40), (1, 0, 0), 1, frozenset({1}), frozenset({"col_split"})),
+                ActiveEdge("e_cs2", ("col_split", 41), 2, (1, 0, 0), 1, frozenset({2}), frozenset({"col_split"})),
+            ),
+        )
+        exc2 = UnresolvableCollisionError(
+            "deadlock2",
+            node_id="parent2",
+            collisions=(),
+            colliding_entities=(("child", "col_split"),),
+        )
+        cands2 = diagnose_unresolvable_collision(exc2, parent_with_col.children, inv2, sols, graph)
+        assert cands2[0][0] == "col_split"
+
+
 
 class TestGeneralizedWarpRamps:
     """Verify LCA propagation, inventory classification, 3-axis MILP slack, and ray unblocking."""
@@ -1574,6 +1750,52 @@ class TestGeneralizedWarpRamps:
 
         # Ensure WarpSeverer tag consistency feeds cleanly when zero contradictions remain.
         assert WarpSeverer().simplify(LayoutGraph(rooms=g_rooms, edges=g_edges)).severed_chords == ()
+
+    def test_planar_same_ray_warp_ramp_downgraded_to_soft_attraction(self) -> None:
+        """Planar same-Z WarpRampChords colliding with an existing ray downgrade to SoftAttractionEdge."""
+        from romutil.layout.ir import WarpRampChord
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 5, 6)}
+        edges = (
+            # Active edge 1 -> South -> 2 occupies (1, South)
+            LayoutEdge(src=1, dst=2, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.north), weight=1),
+            LayoutEdge(src=2, dst=3, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=3, dst=2, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=3, dst=4, direction=int(Direction.north), weight=1),
+            LayoutEdge(src=4, dst=3, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=4, dst=5, direction=int(Direction.up), weight=1),
+            LayoutEdge(src=5, dst=4, direction=int(Direction.down), weight=1),
+            LayoutEdge(src=3, dst=6, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=6, dst=3, direction=int(Direction.north), weight=1),
+            # Cut chords:
+            # 1) Planar same-Z chord 1 -> South -> 4 conflicts with active 1 -> South -> 2
+            LayoutEdge(src=1, dst=4, direction=int(Direction.south), weight=1, cut=True),
+            # 2) Z-ramp chord 1 -> South -> 5 shares (1, South) but has warp_ramp_axes=(2,) so kept
+            LayoutEdge(src=1, dst=5, direction=int(Direction.south), weight=1, cut=True),
+            # 3) Unblocked planar chord 1 -> East -> 6 has free (1, East) and (6, West) so kept
+            LayoutEdge(src=1, dst=6, direction=int(Direction.east), weight=1, cut=True),
+        )
+        inv_node = SolveTreeNode(
+            node_id="warp_ray_n",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4, 5, 6}),
+            metadata={
+                "warp_ramp_chords": (
+                    WarpRampChord(src=1, dst=4, direction=int(Direction.south), warp_ramp_axes=(0,), weight=1),
+                    WarpRampChord(src=1, dst=5, direction=int(Direction.south), warp_ramp_axes=(2,), weight=1),
+                    WarpRampChord(src=1, dst=6, direction=int(Direction.east), warp_ramp_axes=(1,), weight=1),
+                )
+            },
+        )
+        inv = inventory_cluster(inv_node, {}, LayoutGraph(rooms=rooms, edges=edges), LayoutOptions())
+        active_warps = {(ae.src, ae.dst): ae.warp_ramp_axes for ae in inv.active_edges if ae.warp_ramp_axes}
+        soft_pairs = {(se.src, se.dst) for se in inv.soft_attraction_edges}
+        assert (1, 4) not in active_warps
+        assert (1, 4) in soft_pairs
+        assert active_warps.get((1, 5)) == (2,)
+        assert active_warps.get((1, 6)) == (1,)
+
 
     def test_formulation_three_axis_warp_slack_objective_and_stage0_invariance(self) -> None:
         """All three warp-ramp axes create slack, update _get_corridor_box, and stay invariant in Stage 0."""
@@ -2588,6 +2810,239 @@ class TestSplitPairOpenRayRecovery:
         with pytest.raises(LayoutInfeasibleError):
             HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
         assert attempts == 2
+
+    def test_reactive_split_origin_allowed_and_plain_bridge_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """_try_resolve_split_pair_ray_blockage accepts is_split_pair_origin pieces and rejects plain BridgeCut nodes."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.east, 1),
+                    (3, 4, Direction.east, 1),
+                ]
+            ),
+        )
+        # Reactively split piece with BridgeCut contract + reactive_split_origin
+        origin_piece = SolveTreeNode(
+            node_id="sp_origin_rs0",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2, 3}),
+            metadata={
+                **_bridge_meta(1, 2, Direction.east),
+                "reactive_split_origin": "sp_root",
+                "boundary_ports": (1, 4),
+            },
+        )
+        # Plain BridgeCut without reactive_split_origin
+        plain_bridge = SolveTreeNode(
+            node_id="plain_bridge",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2, 3}),
+            metadata=_bridge_meta(1, 2, Direction.east),
+        )
+        # Self-blocked ray: room 2 has outward West exit to 1, but room 3 sits West of 2 at (0, 0, 0)
+        blocked_sol = NodeSolution(
+            node_id="sp_origin_rs0",
+            local_coordinates={2: Coord3D(1, 0, 0), 3: Coord3D(0, 0, 0)},
+            port_coordinates={1: Coord3D(0, 0, 0), 4: Coord3D(2, 0, 0)},
+        )
+        fixed_sol = NodeSolution(
+            node_id="sp_origin_rs0",
+            local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+        )
+        captured: dict[str, object] = {}
+
+        def _fake_open_ray(**kwargs: object) -> NodeSolution:
+            captured["node_id"] = kwargs["node"].node_id  # type: ignore[attr-defined]
+            return fixed_sol
+
+        monkeypatch.setattr(tree_mod, "_solve_with_open_ray_constraints", _fake_open_ray)
+
+        assert is_split_pair_origin(origin_piece) is True
+        res = tree_mod._try_resolve_split_pair_ray_blockage(
+            node=origin_piece,
+            node_sol=blocked_sol,
+            child_solutions_map={},
+            graph=graph,
+            options=LayoutOptions(timeout_seconds=10),
+        )
+        assert res is fixed_sol
+        assert captured["node_id"] == "sp_origin_rs0"
+
+        assert is_split_pair_origin(plain_bridge) is False
+        assert (
+            tree_mod._try_resolve_split_pair_ray_blockage(
+                node=plain_bridge,
+                node_sol=replace(blocked_sol, node_id="plain_bridge"),
+                child_solutions_map={},
+                graph=graph,
+                options=LayoutOptions(timeout_seconds=10),
+            )
+            is None
+        )
+
+    def test_self_blocked_corridor_child_descends_zero_room_wrapper_before_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Self-intersecting corridor_child collision unblocks a 0-room SplitPairCut wrapper via its grandchild before splitting."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.east, 1),
+                    (3, 4, Direction.east, 1),
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                ]
+            ),
+        )
+        grandchild = SolveTreeNode(
+            node_id="sp_gc",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        wrapper = SolveTreeNode(
+            node_id="sp_wrap",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset(),
+            children=(grandchild,),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10, 11}),
+            children=(wrapper,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        real_solve_cluster = tree_mod.solve_cluster
+        diag_calls = 0
+        root_attempts = 0
+        fixed_gc_sol = NodeSolution(
+            node_id="sp_gc",
+            local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+            metadata={"gc_fixed": True},
+        )
+        fixed_wrap_sol = NodeSolution(
+            node_id="sp_wrap",
+            local_coordinates={},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+            metadata={
+                "wrap_fixed": True,
+                "all_room_coordinates": {2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)},
+            },
+        )
+
+        def _fake_solve_cluster(
+            node: SolveTreeNode, *args: object, **kwargs: object
+        ) -> NodeSolution:
+            nonlocal root_attempts
+            if node.node_id == "sp_wrap":
+                c_sols = kwargs.get("child_solutions")
+                if isinstance(c_sols, dict) and c_sols.get("sp_gc") is fixed_gc_sol:
+                    return fixed_wrap_sol
+                return NodeSolution(
+                    node_id="sp_wrap",
+                    local_coordinates={},
+                    port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+                    metadata={"all_room_coordinates": {2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)}},
+                )
+            if node.node_id == "root":
+                root_attempts += 1
+                if root_attempts == 1:
+                    inv_err = ClusterInventory(
+                        node=root,
+                        rooms=(1, 4, 10, 11),
+                        children=(wrapper,),
+                        child_solutions={"sp_wrap": fixed_wrap_sol},
+                        boundary_ports=frozenset(),
+                        active_edges=(
+                            ActiveEdge(
+                                "e_self",
+                                ("sp_wrap", 2),
+                                1,
+                                (-1, 0, 0),
+                                1,
+                                frozenset({1}),
+                                frozenset({"sp_wrap"}),
+                            ),
+                        ),
+                        child_alignments=(),
+                        gateway_anchors={},
+                        aligned_children=frozenset(),
+                        equated_children=frozenset(),
+                        graph=graph,
+                    )
+                    viol = ClearanceViolation(
+                        category="corridor_child",
+                        item_a=0,
+                        item_b=("sp_wrap", 0),
+                        description="self-blocked corridor intersects wrapper sub-box",
+                        overlap_volume=1,
+                    )
+                    raise UnresolvableCollisionError(
+                        "self-blocked",
+                        node_id="root",
+                        collisions=(viol,),
+                        colliding_entities=(("child", "sp_wrap"),),
+                        inventory=inv_err,
+                    )
+                c_sols = kwargs.get("child_solutions")
+                assert isinstance(c_sols, dict)
+                assert c_sols["sp_wrap"] is fixed_wrap_sol
+                return NodeSolution(
+                    node_id="root",
+                    local_coordinates={
+                        1: Coord3D(0, 0, 0),
+                        4: Coord3D(3, 0, 0),
+                        10: Coord3D(0, 1, 0),
+                        11: Coord3D(1, 1, 0),
+                    },
+                    metadata={"child_offsets": {"sp_wrap": Coord3D(1, 0, 0)}},
+                )
+            return real_solve_cluster(node, *args, **kwargs)
+
+        def _fake_diag(*_args: object, **_kwargs: object) -> list:
+            nonlocal diag_calls
+            diag_calls += 1
+            return []
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", _fake_solve_cluster)
+        monkeypatch.setattr(tree_mod, "diagnose_unresolvable_collision", _fake_diag)
+        monkeypatch.setattr(
+            tree_mod,
+            "_try_resolve_split_pair_ray_blockage",
+            lambda node, **_kw: fixed_gc_sol if node.node_id == "sp_gc" else None,
+        )
+
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert root_attempts == 2
+        assert diag_calls == 0  # resolved self-blocked wrapper BEFORE calling reactive split diagnostic
+        assert tree_sol.node_solutions["sp_wrap"] is fixed_wrap_sol
+        assert tree_sol.node_solutions["sp_gc"] is fixed_gc_sol
+
 
 
 class TestSurfaceBridgeOpenRayRecovery:

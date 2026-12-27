@@ -791,6 +791,9 @@ def solve_cluster_with_cutting_planes(
     unit_crossing_cuts_injected = False
     physical_converged = False
     intermediate_timeouts = 0
+    last_physical_violations: list[ClearanceViolation] = []
+    saved_unsat_collisions: list[ClearanceViolation] = []
+    saved_unsat_reasons: list[dict[str, str]] = []
 
     has_slack = isinstance(formulation, ClusterFormulation) and formulation.has_transverse_slack()
     slack_stage = 0 if has_slack else 3
@@ -833,6 +836,12 @@ def solve_cluster_with_cutting_planes(
         nonlocal surface_cuts_attempted, surface_batch_limit, surface_rollbacks, surface_cuts_exhausted
         cb = getattr(formulation, "clearance_builder", None)
         if cb is not None:
+            raw_unsat_snap = getattr(cb, "unsatisfiable_collisions", ())
+            if isinstance(raw_unsat_snap, (list, tuple)) and raw_unsat_snap:
+                saved_unsat_collisions[:] = list(raw_unsat_snap)
+                raw_reasons_snap = getattr(cb, "unsatisfiable_collision_reasons", ())
+                if isinstance(raw_reasons_snap, (list, tuple)):
+                    saved_unsat_reasons[:] = [dict(r) for r in raw_reasons_snap]
             if allow_z_slack and hasattr(cb, "reset_for_z_slack_unlock"):
                 cb.reset_for_z_slack_unlock()
             elif not allow_z_slack and hasattr(cb, "reset_cuts_and_rebuild_dag"):
@@ -990,6 +999,30 @@ def solve_cluster_with_cutting_planes(
                             node.node_id,
                             str(exc),
                         )
+                    if saved_unsat_collisions:
+                        inv_obj = getattr(formulation, "inventory", None)
+                        active_edges_obj = (
+                            getattr(inv_obj, "active_edges", ())
+                            if isinstance(inv_obj, ClusterInventory)
+                            else ()
+                        )
+                        raise UnresolvableCollisionError(
+                            str(exc),
+                            node_id=node.node_id,
+                            collisions=saved_unsat_collisions,
+                            colliding_entities=_extract_colliding_entities(
+                                saved_unsat_collisions, active_edges_obj
+                            ),
+                            pruned_reasons=saved_unsat_reasons,
+                            inventory=inv_obj if isinstance(inv_obj, ClusterInventory) else None,
+                        )
+                    if iteration > 0 and last_physical_violations:
+                        _raise_collision_error(
+                            formulation,
+                            node.node_id,
+                            str(exc),
+                            fallback_collisions=last_physical_violations,
+                        )
                     raise
                 except LayoutSolverError:
                     cb = getattr(formulation, "clearance_builder", None)
@@ -1069,6 +1102,8 @@ def solve_cluster_with_cutting_planes(
                 _detect_and_partition_violations(formulation, extraction)
             )
             has_compacted_crossing = bool(compacted_crossings)
+            if physical_collisions or corridor_crossings:
+                last_physical_violations = [*physical_collisions, *corridor_crossings]
 
             # Fast single-pass exit when iteration 0 is already optimal and violation-free.
             if (

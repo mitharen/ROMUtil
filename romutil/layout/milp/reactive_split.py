@@ -106,6 +106,9 @@ def _is_one_cut_node(node: SolveTreeNode) -> bool:
 
 def _is_two_cut_shell(node: SolveTreeNode) -> bool:
     """Return True if node is a nested 2-cut shell eligible for selective unpacking."""
+    raw_owning = node.metadata.get("owning_poles")
+    if isinstance(raw_owning, (tuple, list)) and len(raw_owning) == 2:
+        return True
     if _is_one_cut_node(node):
         return False
     if isinstance(node.cut_contract, SplitPairCut):
@@ -826,7 +829,24 @@ def diagnose_unresolvable_collision(
         for c in effective_children
         if c.node_id in colliding_cids and is_splittable_child(c, inventory, child_solutions)
     ]
-    if not splittable_colliding:
+    colliding_rooms = {
+        ent_id
+        for kind, ent_id in exc.colliding_entities
+        if kind == "room" and isinstance(ent_id, int)
+    }
+    adjacent_cids: set[str] = set()
+    for ae in inventory.active_edges:
+        touches_colliding = bool(ae.associated_children & colliding_cids) or bool(
+            ae.associated_rooms & colliding_rooms
+        )
+        if touches_colliding:
+            adjacent_cids.update(ae.associated_children - colliding_cids)
+    splittable_supporting = [
+        c
+        for c in effective_children
+        if c.node_id not in colliding_cids and is_splittable_child(c, inventory, child_solutions)
+    ]
+    if not splittable_colliding and not splittable_supporting:
         return []
 
     # Parse minimum DAG contradiction cycle weights per axis across pruned_reasons.
@@ -841,9 +861,17 @@ def diagnose_unresolvable_collision(
             if ax not in axis_min_weight or weight < axis_min_weight[ax]:
                 axis_min_weight[ax] = weight
 
-    # Pick largest colliding splittable child first (by core rooms, then subtree rooms).
+    # Pick largest colliding splittable child first, then adjacent/supporting splittable siblings.
     splittable_colliding.sort(
         key=lambda c: (
+            -len(_collect_core_candidate_rooms(c)),
+            -len(_collect_subtree_rooms(c)),
+            c.node_id,
+        )
+    )
+    splittable_supporting.sort(
+        key=lambda c: (
+            0 if c.node_id in adjacent_cids else 1,
             -len(_collect_core_candidate_rooms(c)),
             -len(_collect_subtree_rooms(c)),
             c.node_id,
@@ -852,7 +880,7 @@ def diagnose_unresolvable_collision(
 
     candidates: list[tuple[str, set[int], set[int], tuple[int, int, int]]] = []
     unit_dirs = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
-    for child in splittable_colliding:
+    for child in (*splittable_colliding, *splittable_supporting):
         cid = child.node_id
         iface, coords = get_child_interface_rooms(child, inventory, child_solutions)
         if len(iface) < 2:
@@ -1141,6 +1169,9 @@ def _unpack_child_shells(
                 sc_poles[sc.node_id] = contract.poles
             elif "poles" in sc.metadata and len(sc.metadata["poles"]) == 2:
                 raw_p = sc.metadata["poles"]
+                sc_poles[sc.node_id] = (int(raw_p[0]), int(raw_p[1]))
+            elif "owning_poles" in sc.metadata and len(sc.metadata["owning_poles"]) == 2:
+                raw_p = sc.metadata["owning_poles"]
                 sc_poles[sc.node_id] = (int(raw_p[0]), int(raw_p[1]))
 
         cur_poles = set(get_child_boundary_ports(cur)) - set(cur.rooms)
@@ -1473,10 +1504,8 @@ def _build_piece_node(
         meta["boundary_ports"] = tuple(sorted(b_ports))
 
     all_severed = set(severed_edges)
-    for e_raw in orig_child.metadata.get("severed_bridge_edges", ()):
-        all_severed.add((min(int(e_raw[0]), int(e_raw[1])), max(int(e_raw[0]), int(e_raw[1]))))
-    for sc in sub_children:
-        for e_raw in sc.metadata.get("severed_bridge_edges", ()):
+    for src_n in (orig_child, *extra_source_nodes, *sub_children):
+        for e_raw in src_n.metadata.get("severed_bridge_edges", ()):
             all_severed.add((min(int(e_raw[0]), int(e_raw[1])), max(int(e_raw[0]), int(e_raw[1]))))
     if all_severed:
         meta["severed_bridge_edges"] = tuple(sorted(all_severed))

@@ -1403,7 +1403,7 @@ def _try_resolve_split_pair_ray_blockage(
     solver_name: str = "cbc",
 ) -> NodeSolution | None:
     """Re-solve a SplitPairCut cluster with open outward-ray clearance on blocked ports."""
-    if not isinstance(node.cut_contract, SplitPairCut):
+    if not (isinstance(node.cut_contract, SplitPairCut) or is_split_pair_origin(node)):
         return None
 
     subtree_rooms = _collect_subtree_rooms(node)
@@ -2177,33 +2177,72 @@ class HierarchicalTreeSolver(TreeSolver):
             split_pair = _try_split_ray_blocked_child(child_node, child_sol, g)
             if split_pair is None:
                 return [(child_node, child_sol)]
+
+            def _resolve_expanded_rays(
+                p_node: SolveTreeNode,
+                p_sol: NodeSolution,
+                p_c_sols: Mapping[str, NodeSolution],
+            ) -> NodeSolution:
+                if not (
+                    isinstance(p_node.cut_contract, BridgeCut)
+                    or p_node.metadata.get("severed_bridge_edges")
+                ):
+                    return p_sol
+                cur_sol = p_sol
+                resolved = _try_resolve_severed_bridge_ray_blockage(
+                    node=p_node,
+                    node_sol=cur_sol,
+                    child_solutions_map=p_c_sols,
+                    graph=g,
+                    options=options,
+                    solver_name=self.solver_name,
+                )
+                if resolved is not None:
+                    cur_sol = resolved
+                if isinstance(p_node.cut_contract, BridgeCut):
+                    surf_resolved = _try_resolve_surface_bridge_ray_blockage(
+                        node=p_node,
+                        node_sol=cur_sol,
+                        child_solutions_map=p_c_sols,
+                        graph=g,
+                        options=options,
+                        solver_name=self.solver_name,
+                    )
+                    if surf_resolved is not None:
+                        cur_sol = surf_resolved
+                return cur_sol
+
             base_node, wing_node = split_pair
+            base_c_sols = {
+                sc.node_id: solutions[sc.node_id]
+                for sc in base_node.children
+                if sc.node_id in solutions
+            }
             base_sol = solve_cluster(
                 node=base_node,
-                child_solutions={
-                    sc.node_id: solutions[sc.node_id]
-                    for sc in base_node.children
-                    if sc.node_id in solutions
-                },
+                child_solutions=base_c_sols,
                 graph=g,
                 options=options,
                 solver_name=self.solver_name,
             )
+            base_sol = _resolve_expanded_rays(base_node, base_sol, base_c_sols)
             if wing_node.node_id in solutions:
                 return _expand_child(base_node, base_sol, g, depth + 1) + [
                     (wing_node, solutions[wing_node.node_id])
                 ]
+            wing_c_sols = {
+                sc.node_id: solutions[sc.node_id]
+                for sc in wing_node.children
+                if sc.node_id in solutions
+            }
             wing_sol = solve_cluster(
                 node=wing_node,
-                child_solutions={
-                    sc.node_id: solutions[sc.node_id]
-                    for sc in wing_node.children
-                    if sc.node_id in solutions
-                },
+                child_solutions=wing_c_sols,
                 graph=g,
                 options=options,
                 solver_name=self.solver_name,
             )
+            wing_sol = _resolve_expanded_rays(wing_node, wing_sol, wing_c_sols)
             return _expand_child(base_node, base_sol, g, depth + 1) + _expand_child(
                 wing_node, wing_sol, g, depth + 1
             )
@@ -2309,10 +2348,12 @@ class HierarchicalTreeSolver(TreeSolver):
             unpacked_art_children: list[SolveTreeNode] = []
             ray_resolved_cids: set[str] = set()
             ray_updated_cids: set[str] = set()
+            ray_updated_descendants: dict[str, dict[str, NodeSolution]] = {}
 
             def _try_resolve_blocked_split_pair_children(
                 cur_children: Sequence[SolveTreeNode],
                 cur_child_sols: dict[str, NodeSolution],
+                target_cids: set[str] | None = None,
             ) -> bool:
                 resolved_any = False
                 for c in sorted(
@@ -2320,9 +2361,11 @@ class HierarchicalTreeSolver(TreeSolver):
                     key=lambda ch: (len(ch.rooms) + len(ch.children), ch.node_id),
                 ):
                     cid = c.node_id
+                    if target_cids is not None and cid not in target_cids:
+                        continue
                     if cid in ray_resolved_cids or cid not in cur_child_sols:
                         continue
-                    if not isinstance(c.cut_contract, SplitPairCut):
+                    if not (isinstance(c.cut_contract, SplitPairCut) or is_split_pair_origin(c)):
                         continue
                     if not all(gc.node_id in solutions for gc in c.children):
                         continue
@@ -2336,6 +2379,47 @@ class HierarchicalTreeSolver(TreeSolver):
                         options=options,
                         solver_name=self.solver_name,
                     )
+                    if (
+                        resolved is None
+                        and not c.rooms
+                        and isinstance(c.cut_contract, SplitPairCut)
+                    ):
+                        updated_gcs: dict[str, NodeSolution] = {}
+                        for gc in c.children:
+                            if not isinstance(gc.cut_contract, SplitPairCut):
+                                continue
+                            if gc.node_id not in solutions:
+                                continue
+                            if not all(ggc.node_id in solutions for ggc in gc.children):
+                                continue
+                            ggc_sols = {ggc.node_id: solutions[ggc.node_id] for ggc in gc.children}
+                            gc_resolved = _try_resolve_split_pair_ray_blockage(
+                                node=gc,
+                                node_sol=solutions[gc.node_id],
+                                child_solutions_map=ggc_sols,
+                                graph=g,
+                                options=options,
+                                solver_name=self.solver_name,
+                            )
+                            if gc_resolved is not None:
+                                updated_gcs[gc.node_id] = gc_resolved
+                        if updated_gcs:
+                            new_gc_sols = {
+                                gc.node_id: updated_gcs.get(gc.node_id, solutions[gc.node_id])
+                                for gc in c.children
+                            }
+                            try:
+                                resolved = solve_cluster(
+                                    node=c,
+                                    child_solutions=new_gc_sols,
+                                    graph=g,
+                                    options=options,
+                                    solver_name=self.solver_name,
+                                )
+                            except LayoutSolverError:
+                                resolved = None
+                            if resolved is not None:
+                                ray_updated_descendants[cid] = updated_gcs
                     if resolved is not None:
                         cur_child_sols[cid] = resolved
                         ray_updated_cids.add(cid)
@@ -2356,6 +2440,7 @@ class HierarchicalTreeSolver(TreeSolver):
                         and cid not in unpacked_ids
                     ):
                         solutions[cid] = effective_child_solutions[cid]
+                        solutions.update(ray_updated_descendants.get(cid, {}))
 
             def _try_unpack_blocked_articulation_children(
                 cur_children: Sequence[SolveTreeNode],
@@ -2765,8 +2850,32 @@ class HierarchicalTreeSolver(TreeSolver):
                             solver_name=self.solver_name,
                         )
                     except UnresolvableCollisionError as exc:
+                        inv_err = exc.inventory or inv_round
+                        self_blocked_cids: set[str] = set()
+                        if inv_err is not None:
+                            for viol in exc.collisions:
+                                if (
+                                    viol.category == "corridor_child"
+                                    and isinstance(viol.item_a, int)
+                                    and 0 <= viol.item_a < len(inv_err.active_edges)
+                                    and isinstance(viol.item_b, tuple)
+                                    and len(viol.item_b) == 2
+                                    and isinstance(viol.item_b[0], str)
+                                ):
+                                    cid_hit = viol.item_b[0]
+                                    if cid_hit in inv_err.active_edges[viol.item_a].associated_children:
+                                        self_blocked_cids.add(cid_hit)
+                        if (
+                            self_blocked_cids
+                            and round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
+                            and _try_resolve_blocked_split_pair_children(
+                                effective_children,
+                                effective_child_solutions,
+                                target_cids=self_blocked_cids,
+                            )
+                        ):
+                            continue
                         if can_split_more:
-                            inv_err = exc.inventory or inv_round
                             candidates = diagnose_unresolvable_collision(
                                 exc,
                                 effective_children,

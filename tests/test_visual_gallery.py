@@ -181,11 +181,13 @@ class TestGalleryAssetsGeneration:
         from scripts.build_pages import (
             SHOWCASE_AREAS,
             SMAUG_SHOWCASE_AREAS,
+            _CAMELOT_FILES,
             _DARKHAVEN_REGION_FILES,
+            _DETTA_REGION_FILES,
+            _KAAN_CONTINENT_FILES,
             _MIDGAARD_REGION_FILES,
-            _JARETH_REGION_FILES,
-            _MCGINTEY_REGION_FILES,
             _SANCTUS_FILES,
+            _TBAMUD_MIDGAARD_REGION_FILES,
             generate_index_html,
             resolve_candidate_areas,
         )
@@ -199,19 +201,34 @@ class TestGalleryAssetsGeneration:
         )
 
         tbamud_dir = require_showcase_area_dir(
-            "tbamud", (*_SANCTUS_FILES, *_JARETH_REGION_FILES, *_MCGINTEY_REGION_FILES)
+            "tbamud",
+            (
+                *_TBAMUD_MIDGAARD_REGION_FILES,
+                *_KAAN_CONTINENT_FILES,
+                *_CAMELOT_FILES,
+                *_DETTA_REGION_FILES,
+                *_SANCTUS_FILES,
+            ),
         )
 
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 15
+        assert len(candidates) == 17
         tba_comp = [c for c in candidates if c[0] == "tbaMUD / Composite"]
-        assert {c[1] for c in tba_comp} == {"sanctus", "jareth_region", "mcgintey_region"}
+        assert {c[1] for c in tba_comp} == {
+            "tbamud_midgaard_region",
+            "kaan_continent",
+            "camelot",
+            "detta_region",
+            "sanctus",
+        }
         for c in tba_comp:
             assert isinstance(c[2], list) and all(p.parent == tbamud_dir and p.is_file() for p in c[2])
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
-            "jareth_region",
-            "mcgintey_region",
+            "tbamud_midgaard_region",
+            "kaan_continent",
+            "camelot",
+            "detta_region",
             "sanctus",
             "astral",
             "darkhaven_region",
@@ -1656,11 +1673,13 @@ class TestBuildTimeShowcaseCheckout:
         from scripts.build_pages import (
             SHOWCASE_AREAS,
             SMAUG_SHOWCASE_AREAS,
+            _CAMELOT_FILES,
             _DARKHAVEN_REGION_FILES,
+            _DETTA_REGION_FILES,
+            _KAAN_CONTINENT_FILES,
             _MIDGAARD_REGION_FILES,
-            _JARETH_REGION_FILES,
-            _MCGINTEY_REGION_FILES,
             _SANCTUS_FILES,
+            _TBAMUD_MIDGAARD_REGION_FILES,
             get_cached_repo_area_dir,
             resolve_candidate_areas,
         )
@@ -1670,7 +1689,13 @@ class TestBuildTimeShowcaseCheckout:
         monkeypatch.delenv("TBAMUD_AREA_DIR", raising=False)
         tba_dir = get_cached_repo_area_dir("tbamud", tmp_path)
         tba_dir.mkdir(parents=True)
-        for fname in (*_SANCTUS_FILES, *_JARETH_REGION_FILES, *_MCGINTEY_REGION_FILES):
+        for fname in (
+            *_TBAMUD_MIDGAARD_REGION_FILES,
+            *_KAAN_CONTINENT_FILES,
+            *_CAMELOT_FILES,
+            *_DETTA_REGION_FILES,
+            *_SANCTUS_FILES,
+        ):
             (tba_dir / fname).write_text("", encoding="utf-8")
 
         qm_dir = get_cached_repo_area_dir("quickmud", tmp_path)
@@ -1687,7 +1712,7 @@ class TestBuildTimeShowcaseCheckout:
             candidates = resolve_candidate_areas(cache_dir=tmp_path, fetch=False)
             mock_fetch.assert_not_called()
 
-        assert len(candidates) == 15
+        assert len(candidates) == 17
         for cand in candidates:
             if cand.category.startswith("SmaugFUSS"):
                 expected_dir = sf_dir
@@ -1763,13 +1788,25 @@ class TestTbaMudShowcaseIntegration:
         from romutil.models import AreaDialect, TerrainType
         from romutil.parser import parse_file
         from scripts.build_pages import (
-            _JARETH_REGION_FILES,
-            _MCGINTEY_REGION_FILES,
+            _CAMELOT_FILES,
+            _DETTA_REGION_FILES,
+            _KAAN_CONTINENT_FILES,
             _SANCTUS_FILES,
+            _TBAMUD_MIDGAARD_REGION_FILES,
         )
         from tests.conftest import require_showcase_area_dir
 
-        files = (*_SANCTUS_FILES, *_JARETH_REGION_FILES, *_MCGINTEY_REGION_FILES)
+        files = tuple(
+            dict.fromkeys(
+                (
+                    *_TBAMUD_MIDGAARD_REGION_FILES,
+                    *_KAAN_CONTINENT_FILES,
+                    *_CAMELOT_FILES,
+                    *_DETTA_REGION_FILES,
+                    *_SANCTUS_FILES,
+                )
+            )
+        )
         wld_dir = require_showcase_area_dir("tbamud", files)
         terrains = set()
         for fname in files:

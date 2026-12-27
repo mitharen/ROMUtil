@@ -1072,3 +1072,176 @@ class TestSeveredCorridorUncompaction:
         )
         assert seg.intermediate_surface == (True, False)
         assert isinstance(seg.intermediate_surface, tuple)
+
+    def test_uncompact_parallel_corridors_and_fallback_pair_matching(self) -> None:
+        """Parallel corridors sharing endpoints uncompact only the severed non-ramp segment; pair fallback works without corridor metadata."""
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (10, 20, 11, 12, 13, 14, 15, 16, 30, 31, 32)
+        }
+        orig = LayoutGraph(
+            rooms=rooms,
+            edges=self._bidir_edges([
+                (10, 11, Direction.east),
+                (11, 12, Direction.east),
+                (12, 20, Direction.east),
+                (10, 13, Direction.up),
+                (13, 14, Direction.up),
+                (14, 20, Direction.up),
+                (10, 15, Direction.north),
+                (15, 16, Direction.north),
+                (16, 20, Direction.north),
+                (30, 31, Direction.east),
+                (31, 32, Direction.east),
+            ]),
+        )
+        corr_active = CorridorSegment(10, 20, int(Direction.east), (11, 12))
+        corr_severed = CorridorSegment(10, 20, int(Direction.up), (13, 14))
+        corr_ramp = CorridorSegment(10, 20, int(Direction.north), (15, 16))
+        corr_fallback = CorridorSegment(30, 32, int(Direction.east), (31,))
+
+        active_edge = LayoutEdge(
+            src=10,
+            dst=20,
+            direction=int(Direction.east),
+            weight=3,
+            metadata={"corridor": corr_active, "is_corridor": True, "is_compacted": True},
+        )
+        severed_edge = LayoutEdge(
+            src=10,
+            dst=20,
+            direction=int(Direction.up),
+            weight=3,
+            cut=True,
+            metadata={"corridor": corr_severed, "is_corridor": True, "is_compacted": True},
+        )
+        ramp_edge = LayoutEdge(
+            src=10,
+            dst=20,
+            direction=int(Direction.north),
+            weight=3,
+            cut=True,
+            metadata={
+                "corridor": corr_ramp,
+                "is_corridor": True,
+                "is_compacted": True,
+                "warp_ramp_axes": (2,),
+            },
+        )
+        # No "corridor" metadata -> exercises endpoint-pair fallback matching
+        fallback_cut = LayoutEdge(
+            src=30,
+            dst=32,
+            direction=int(Direction.east),
+            weight=2,
+            cut=True,
+            metadata={"is_compacted": True},
+        )
+        simp = SimplifiedGraph(
+            graph=LayoutGraph(
+                rooms={v: rooms[v] for v in (10, 20, 30, 32)},
+                edges=(active_edge,),
+            ),
+            corridors=(corr_active, corr_severed, corr_ramp, corr_fallback),
+            severed_chords=(severed_edge, ramp_edge, fallback_cut),
+        )
+
+        res = uncompact_severed_corridors(orig, simp)
+
+        # Only corr_severed (13, 14) and corr_fallback (31) are restored
+        assert {13, 14, 31}.issubset(res.graph.rooms)
+        assert {11, 12, 15, 16}.isdisjoint(res.graph.rooms)
+        assert res.corridors == (corr_active, corr_ramp)
+        active_triples = {(e.src, e.dst, e.direction) for e in res.graph.edges if not e.cut}
+        assert (10, 20, int(Direction.east)) in active_triples
+        assert (10, 13, int(Direction.up)) in active_triples
+        assert (13, 14, int(Direction.up)) in active_triples
+        assert (14, 20, int(Direction.up)) not in active_triples
+        assert (30, 31, int(Direction.east)) in active_triples
+        assert (31, 32, int(Direction.east)) not in active_triples
+        severed_triples = {(e.src, e.dst, e.direction) for e in res.severed_chords}
+        assert (10, 20, int(Direction.north)) in severed_triples
+        assert (14, 20, int(Direction.up)) in severed_triples
+        assert (31, 32, int(Direction.east)) in severed_triples
+
+    def test_uncompact_severs_ray_blocked_start_end(self) -> None:
+        """When start_vnum's ray is occupied and end_vnum's ray is free, cut start_vnum <-> first_inter."""
+        # Models 261.wld staircase: 10 -U-> 11 occupies (11, Down), while (14, Up) is free.
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (10, 11, 12, 13, 14)
+        }
+        orig = LayoutGraph(
+            rooms=rooms,
+            edges=self._bidir_edges([
+                (10, 11, Direction.up),
+                (11, 12, Direction.down),
+                (12, 13, Direction.down),
+                (13, 14, Direction.down),
+            ]),
+        )
+        corr = CorridorSegment(11, 14, int(Direction.down), (12, 13))
+        kept = LayoutEdge(src=10, dst=11, direction=int(Direction.up), weight=1)
+        kept_rev = LayoutEdge(src=11, dst=10, direction=int(Direction.down), weight=1)
+        severed = LayoutEdge(
+            src=11,
+            dst=14,
+            direction=int(Direction.down),
+            weight=3,
+            cut=True,
+            metadata={"corridor": corr, "is_corridor": True, "is_compacted": True},
+        )
+        simp = SimplifiedGraph(
+            graph=LayoutGraph(
+                rooms={v: rooms[v] for v in (10, 11, 14)},
+                edges=(kept, kept_rev),
+            ),
+            corridors=(corr,),
+            severed_chords=(severed,),
+        )
+
+        res = uncompact_severed_corridors(orig, simp)
+
+        assert {12, 13}.issubset(res.graph.rooms)
+        active = {(e.src, e.dst, e.direction) for e in res.graph.edges if not e.cut}
+        assert (11, 12, int(Direction.down)) not in active
+        assert (12, 11, int(Direction.up)) not in active
+        assert (12, 13, int(Direction.down)) in active
+        assert (13, 14, int(Direction.down)) in active
+        # Room 11 must have only one active Down edge (to 10, not to 12)
+        down_from_11 = [e for e in res.graph.edges if not e.cut and e.src == 11 and e.direction == int(Direction.down)]
+        assert [(e.src, e.dst) for e in down_from_11] == [(11, 10)]
+        assert {(e.src, e.dst) for e in res.severed_chords} == {(11, 12), (12, 11)}
+
+    def test_chained_simplifier_post_uncompact_dedup_when_both_ends_blocked(self) -> None:
+        """When both ends of a severed compacted corridor are ray-blocked, post-uncompaction dedup eliminates duplicate rays."""
+        rooms = {
+            v: Room(vnum=v, name=f"R{v}", description="", sector=0, terrain=TerrainType.INSIDE)
+            for v in (10, 11, 12, 20, 30)
+        }
+        edges = (
+            LayoutEdge(src=10, dst=20, direction=int(Direction.east), weight=5),
+            LayoutEdge(src=20, dst=10, direction=int(Direction.west), weight=5),
+            LayoutEdge(src=12, dst=30, direction=int(Direction.west), weight=5),
+            LayoutEdge(src=30, dst=12, direction=int(Direction.east), weight=5),
+            LayoutEdge(src=10, dst=11, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=11, dst=10, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=11, dst=12, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=12, dst=11, direction=int(Direction.west), weight=1),
+        )
+        res = ChainedSimplifier([HallwayCompactor(), WarpSeverer()]).simplify(
+            LayoutGraph(rooms=rooms, edges=edges), LayoutOptions()
+        )
+        assert 11 in res.graph.rooms
+        assert res.corridors == ()
+        # No room may carry two active edges along the same ray after simplification
+        seen_rays: set[tuple[int, int]] = set()
+        for e in res.graph.edges:
+            if e.cut:
+                continue
+            key = (e.src, int(e.direction))
+            assert key not in seen_rays, f"Duplicate active ray {key}"
+            seen_rays.add(key)
+        assert any(e.src == 10 and e.dst == 20 for e in res.graph.edges if not e.cut)
+        assert any(e.src == 12 and e.dst == 30 for e in res.graph.edges if not e.cut)
+        assert {(e.src, e.dst) for e in res.severed_chords} == {(10, 11), (11, 10), (11, 12), (12, 11)}

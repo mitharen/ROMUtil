@@ -352,24 +352,50 @@ def uncompact_severed_corridors(
     if not simplified.corridors or not simplified.severed_chords:
         return simplified
 
-    active_compacted_pairs: set[tuple[int, int]] = {
-        (min(e.src, e.dst), max(e.src, e.dst))
-        for e in simplified.graph.edges
-        if not e.cut and bool(e.metadata.get("is_compacted"))
-    }
-    severed_nonramp_pairs: set[tuple[int, int]] = {
-        (min(e.src, e.dst), max(e.src, e.dst))
-        for e in simplified.severed_chords
-        if (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
-        and not e.metadata.get("warp_ramp_axes")
-    }
+    active_corridors: set[CorridorSegment] = set()
+    active_compacted_pairs: set[tuple[int, int]] = set()
+    pairs_with_corridor_meta: set[tuple[int, int]] = set()
+    for e in simplified.graph.edges:
+        if e.cut:
+            continue
+        corr_meta = e.metadata.get("corridor")
+        pair = (min(e.src, e.dst), max(e.src, e.dst))
+        if isinstance(corr_meta, CorridorSegment):
+            active_corridors.add(corr_meta)
+            pairs_with_corridor_meta.add(pair)
+        elif bool(e.metadata.get("is_compacted")):
+            active_compacted_pairs.add(pair)
+
+    severed_nonramp_corridors: set[CorridorSegment] = set()
+    severed_nonramp_pairs: set[tuple[int, int]] = set()
+    for e in simplified.severed_chords:
+        if e.metadata.get("warp_ramp_axes"):
+            continue
+        corr_meta = e.metadata.get("corridor")
+        pair = (min(e.src, e.dst), max(e.src, e.dst))
+        if isinstance(corr_meta, CorridorSegment):
+            severed_nonramp_corridors.add(corr_meta)
+            pairs_with_corridor_meta.add(pair)
+        elif bool(e.metadata.get("is_compacted")):
+            severed_nonramp_pairs.add(pair)
 
     selected_corridors: list[CorridorSegment] = []
+    selected_corridor_set: set[CorridorSegment] = set()
+    selected_fallback_pairs: set[tuple[int, int]] = set()
     remaining_corridors: list[CorridorSegment] = []
     for corr in simplified.corridors:
         pair = (min(corr.start_vnum, corr.end_vnum), max(corr.start_vnum, corr.end_vnum))
-        if pair in severed_nonramp_pairs and pair not in active_compacted_pairs:
+        if corr in severed_nonramp_corridors and corr not in active_corridors:
             selected_corridors.append(corr)
+            selected_corridor_set.add(corr)
+        elif (
+            pair not in pairs_with_corridor_meta
+            and pair in severed_nonramp_pairs
+            and pair not in active_compacted_pairs
+        ):
+            selected_corridors.append(corr)
+            selected_corridor_set.add(corr)
+            selected_fallback_pairs.add(pair)
         else:
             remaining_corridors.append(corr)
 
@@ -377,10 +403,6 @@ def uncompact_severed_corridors(
         return simplified
 
     remaining_corridors.sort(key=lambda c: (c.start_vnum, c.end_vnum))
-    selected_pairs = {
-        (min(c.start_vnum, c.end_vnum), max(c.start_vnum, c.end_vnum))
-        for c in selected_corridors
-    }
 
     restored_rooms = dict(simplified.graph.rooms)
     for corr in selected_corridors:
@@ -388,23 +410,23 @@ def uncompact_severed_corridors(
             if v in original_graph.rooms:
                 restored_rooms[v] = original_graph.rooms[v]
 
-    kept_edges: list[LayoutEdge] = [
-        e
-        for e in simplified.graph.edges
-        if not (
-            (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
-            and (min(e.src, e.dst), max(e.src, e.dst)) in selected_pairs
+    def _matches_selected_corridor(e: LayoutEdge) -> bool:
+        corr_meta = e.metadata.get("corridor")
+        if isinstance(corr_meta, CorridorSegment):
+            return corr_meta in selected_corridor_set
+        return (
+            bool(e.metadata.get("is_compacted"))
+            and (min(e.src, e.dst), max(e.src, e.dst)) in selected_fallback_pairs
         )
+
+    kept_edges: list[LayoutEdge] = [
+        e for e in simplified.graph.edges if not _matches_selected_corridor(e)
     ]
 
     updated_severed_chords: list[LayoutEdge] = [
         e
         for e in simplified.severed_chords
-        if not (
-            not e.metadata.get("warp_ramp_axes")
-            and (bool(e.metadata.get("is_compacted")) or "corridor" in e.metadata)
-            and (min(e.src, e.dst), max(e.src, e.dst)) in selected_pairs
-        )
+        if not (not e.metadata.get("warp_ramp_axes") and _matches_selected_corridor(e))
     ]
     severed_keys: set[tuple[int, int, int]] = {
         (s.src, s.dst, int(s.direction)) for s in updated_severed_chords
@@ -414,23 +436,44 @@ def uncompact_severed_corridors(
         (e.src, e.dst, int(e.direction)) for e in kept_edges
     }
 
+    occupied_rays: set[tuple[int, tuple[int, int, int]]] = set()
+    for e in kept_edges:
+        if e.cut or e.src == e.dst:
+            continue
+        try:
+            disp = get_edge_displacement(e)
+        except ValueError:
+            continue
+        if disp != (0, 0, 0):
+            occupied_rays.add((e.src, disp))
+            occupied_rays.add((e.dst, (-disp[0], -disp[1], -disp[2])))
+
     for corr in selected_corridors:
         if not corr.intermediate_vnums:
             continue
-        last_inter = corr.intermediate_vnums[-1]
         inv_dir = int(Direction(corr.direction).invert())
         inter_set = set(corr.intermediate_vnums)
+        corr_disp = direction_to_displacement(corr.direction)
+        inv_disp = (-corr_disp[0], -corr_disp[1], -corr_disp[2])
+        start_blocked = (corr.start_vnum, corr_disp) in occupied_rays
+        end_blocked = (corr.end_vnum, inv_disp) in occupied_rays
+        if start_blocked and not end_blocked:
+            cut_u, cut_v = corr.start_vnum, corr.intermediate_vnums[0]
+            occupied_rays.add((corr.end_vnum, inv_disp))
+        else:
+            cut_u, cut_v = corr.intermediate_vnums[-1], corr.end_vnum
+            occupied_rays.add((corr.start_vnum, corr_disp))
         for oe in original_graph.edges:
             if oe.src not in inter_set and oe.dst not in inter_set:
                 continue
             key = (oe.src, oe.dst, int(oe.direction))
             if (
-                oe.src == last_inter
-                and oe.dst == corr.end_vnum
+                oe.src == cut_u
+                and oe.dst == cut_v
                 and int(oe.direction) == int(corr.direction)
             ) or (
-                oe.src == corr.end_vnum
-                and oe.dst == last_inter
+                oe.src == cut_v
+                and oe.dst == cut_u
                 and int(oe.direction) == inv_dir
             ):
                 if key not in severed_keys:
