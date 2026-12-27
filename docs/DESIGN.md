@@ -397,9 +397,9 @@ uv run romutil --circle-dir <world_dir> [-outbase <name>]
 
 ### 4.5. Dynamic Map Generation & Web Deployment
 
-Map assets are compiled dynamically rather than checked into version control:
-- **Build Automation (`scripts/build_pages.py`)**: Traverses discovered area files, test fixtures, and curated composite clusters (including variants configured with custom terrain scaling or external room relationship files) to compile standalone interactive HTML viewers and isometric SVG maps into an ephemeral `_site/` distribution directory.
-- **GitHub Pages Deployment Workflow (`.github/workflows/pages.yml`)**: Deploys the compiled site artifact directly to GitHub Pages via Actions.
+Map assets and showcase source corpora are resolved dynamically rather than checked into version control:
+- **Build Automation (`scripts/build_pages.py`)**: Resolves curated showcase areas and composite clusters from commit-pinned upstream repositories (reusing the repository registry and shallow-checkout logic from [`scripts/validate_corpus.py`](../scripts/validate_corpus.py) inside local gitignored `.corpus_cache/`, fetched via `--fetch-only` or automatically during builds unless `--no-fetch` is passed, with environment-variable and local-directory overrides) to compile standalone interactive HTML viewers and isometric SVG maps into an ephemeral `_site/` distribution directory.
+- **CI & GitHub Pages Workflows (`.github/workflows/ci.yml`, `.github/workflows/pages.yml`)**: Cache `.corpus_cache/` and fetch pinned showcase repositories prior to running full-region verification tests and deploying the compiled site artifact to GitHub Pages via Actions.
 
 ---
 

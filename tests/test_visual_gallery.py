@@ -178,7 +178,23 @@ class TestGalleryAssetsGeneration:
         assert (sample_gallery_artifacts / "smurf.html").exists()
 
     def test_pages_builder_discovery_and_index_generation(self, tmp_path):
-        from scripts.build_pages import resolve_candidate_areas, generate_index_html
+        from scripts.build_pages import (
+            SHOWCASE_AREAS,
+            SMAUG_SHOWCASE_AREAS,
+            _DARKHAVEN_REGION_FILES,
+            _MIDGAARD_REGION_FILES,
+            generate_index_html,
+            resolve_candidate_areas,
+        )
+        from tests.conftest import require_showcase_area_dir
+
+        quickmud_dir = require_showcase_area_dir(
+            "quickmud", (*SHOWCASE_AREAS, *_MIDGAARD_REGION_FILES)
+        )
+        smaug_dir = require_showcase_area_dir(
+            "smaugfuss", (*SMAUG_SHOWCASE_AREAS, *_DARKHAVEN_REGION_FILES)
+        )
+
         candidates = resolve_candidate_areas()
         assert len(candidates) == 12
         candidate_names = {c[1] for c in candidates}
@@ -245,11 +261,10 @@ class TestGalleryAssetsGeneration:
         assert {c[2].name for c in single_candidates}.isdisjoint(expected_region_files)
         for cat, name, path, is_dir in single_candidates:
             assert isinstance(path, Path)
-            assert path.is_file()
+            assert path.parent == quickmud_dir and path.is_file()
             assert not is_dir
 
-        # Verify SmaugFUSS standalone and composite showcase entries resolve strictly from tests/fixtures/smaug
-        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        # Verify SmaugFUSS standalone and composite showcase entries resolve strictly from the SmaugFUSS source dir
         expected_smaug_files = [
             "newdark.are",
             "midennir.are",
@@ -682,7 +697,8 @@ class TestGalleryAssetsGeneration:
 
     def test_composite_showcase_cluster_metadata(self):
         """Assert constituent filenames and terrain scale presets for midgaard_region showcase clusters."""
-        from scripts.build_pages import COMPOSITE_SHOWCASE_AREAS, resolve_candidate_areas
+        from scripts.build_pages import COMPOSITE_SHOWCASE_AREAS, _MIDGAARD_REGION_FILES, resolve_candidate_areas
+        from tests.conftest import require_showcase_area_dir
 
         expected_filenames = (
             "midgaard.are",
@@ -725,8 +741,6 @@ class TestGalleryAssetsGeneration:
             "hitower.are",
             "draconia.are",
         )
-        candidates = resolve_candidate_areas()
-
         for slug, expected_scales, expected_rels in (
             ("midgaard_region", None, None),
             ("midgaard_region_hints", None, ("examples/relationships/midgaard_region.json",)),
@@ -780,6 +794,14 @@ class TestGalleryAssetsGeneration:
             assert (cluster_entry[4] if len(cluster_entry) > 4 else None) == expected_scales
             assert (cluster_entry[5] if len(cluster_entry) > 5 else None) == expected_rels
 
+        require_showcase_area_dir("quickmud", _MIDGAARD_REGION_FILES)
+        candidates = resolve_candidate_areas()
+
+        for slug, expected_scales, expected_rels in (
+            ("midgaard_region", None, None),
+            ("midgaard_region_hints", None, ("examples/relationships/midgaard_region.json",)),
+            ("midgaard_region_scaled", "1:1:2", None),
+        ):
             comp_candidate = next((c for c in candidates if c[1] == slug), None)
             assert comp_candidate is not None
             assert comp_candidate.terrain_scales == expected_scales
@@ -998,8 +1020,9 @@ class TestGalleryAssetsGeneration:
         from romutil.models import merge_areas
         from romutil.parser import parse_file
         from romutil.types import WorldGraph
+        from tests.conftest import require_showcase_area_dir
 
-        areas_dir = REPO_ROOT / "tests" / "fixtures" / "areas"
+        areas_dir = require_showcase_area_dir("quickmud", _MIDGAARD_REGION_FILES)
         expected_room_counts = {
             "midgaard.are": 143,
             "hood.are": 70,
@@ -1421,8 +1444,11 @@ class TestSmaugFussShowcaseIntegration:
         from romutil.renderers import render_map
         from romutil.types import LayoutOptions, WorldGraph
         from scripts.build_pages import SMAUG_SHOWCASE_AREAS, _DARKHAVEN_REGION_FILES
+        from tests.conftest import require_showcase_area_dir
 
-        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        smaug_dir = require_showcase_area_dir(
+            "smaugfuss", (*_DARKHAVEN_REGION_FILES, *SMAUG_SHOWCASE_AREAS)
+        )
         expected_region_counts = {
             "newdark.are": 257,
             "midennir.are": 91,
@@ -1523,3 +1549,170 @@ class TestSmaugFussShowcaseIntegration:
         validate_html_viewer_file(ng_html)
         validate_webgl_viewer_file(ng_webgl)
         validate_svg_file(ng_svg)
+
+
+class TestBuildTimeShowcaseCheckout:
+    """Fast offline unit tests for pinned showcase fetching, discovery, and CI gating."""
+
+    def test_get_showcase_repo_entry_and_unknown_key_rejected(self):
+        from scripts.build_pages import (
+            get_cached_repo_area_dir,
+            get_showcase_repo_entry,
+            resolve_showcase_source_dirs,
+        )
+
+        qm = get_showcase_repo_entry("quickmud")
+        sf = get_showcase_repo_entry("smaugfuss")
+        assert qm.name == "QuickMUD"
+        assert sf.name == "SmaugFUSS"
+        assert get_cached_repo_area_dir("quickmud", Path("/tmp/cache")) == (
+            Path("/tmp/cache") / qm.slug.replace("/", "_") / qm.area_path
+        )
+        assert get_cached_repo_area_dir("smaugfuss", Path("/tmp/cache")) == (
+            Path("/tmp/cache") / sf.slug.replace("/", "_") / sf.area_path
+        )
+
+        with pytest.raises(ValueError, match="Unknown showcase source key"):
+            get_showcase_repo_entry("nonexistent")
+        with pytest.raises(ValueError, match="Unknown showcase source key"):
+            resolve_showcase_source_dirs("nonexistent")
+
+    def test_fetch_showcase_areas_clones_pinned_repos(self, tmp_path, monkeypatch):
+        from scripts.build_pages import fetch_showcase_areas, get_showcase_repo_entry
+
+        monkeypatch.delenv("QUICKMUD_AREA_DIR", raising=False)
+        monkeypatch.delenv("SMAUGFUSS_AREA_DIR", raising=False)
+
+        qm_entry = get_showcase_repo_entry("quickmud")
+        sf_entry = get_showcase_repo_entry("smaugfuss")
+
+        def fake_clone(entry, cache_dir, verbose=False):
+            repo_dir = cache_dir / entry.slug.replace("/", "_")
+            (repo_dir / entry.area_path).mkdir(parents=True, exist_ok=True)
+            return repo_dir
+
+        with patch("scripts.build_pages.clone_or_checkout_repo", side_effect=fake_clone) as mock_clone:
+            fetched = fetch_showcase_areas(cache_dir=tmp_path)
+
+        assert mock_clone.call_count == 2
+        assert [call.args[0] for call in mock_clone.call_args_list] == [qm_entry, sf_entry]
+        assert all(call.args[1] == tmp_path for call in mock_clone.call_args_list)
+        assert fetched["quickmud"] == tmp_path / qm_entry.slug.replace("/", "_") / qm_entry.area_path
+        assert fetched["smaugfuss"] == tmp_path / sf_entry.slug.replace("/", "_") / sf_entry.area_path
+
+    def test_fetch_showcase_areas_respects_env_overrides(self, tmp_path, monkeypatch):
+        from scripts.build_pages import fetch_showcase_areas
+
+        qm_override = tmp_path / "custom_qm"
+        sf_override = tmp_path / "custom_sf"
+        qm_override.mkdir()
+        sf_override.mkdir()
+        monkeypatch.setenv("QUICKMUD_AREA_DIR", str(qm_override))
+        monkeypatch.setenv("SMAUGFUSS_AREA_DIR", str(sf_override))
+
+        with patch("scripts.build_pages.clone_or_checkout_repo") as mock_clone:
+            fetched = fetch_showcase_areas(cache_dir=tmp_path)
+
+        mock_clone.assert_not_called()
+        assert fetched == {"quickmud": qm_override, "smaugfuss": sf_override}
+
+    def test_fetch_showcase_areas_missing_area_path_raises(self, tmp_path, monkeypatch):
+        from scripts.build_pages import fetch_showcase_areas
+
+        monkeypatch.delenv("QUICKMUD_AREA_DIR", raising=False)
+        empty_repo = tmp_path / "empty_repo"
+        empty_repo.mkdir()
+
+        with patch("scripts.build_pages.clone_or_checkout_repo", return_value=empty_repo):
+            with pytest.raises(RuntimeError, match="does not exist"):
+                fetch_showcase_areas(cache_dir=tmp_path, sources=("quickmud",))
+
+        with pytest.raises(ValueError, match="Unknown showcase source key"):
+            fetch_showcase_areas(cache_dir=tmp_path, sources=("unknown",))
+
+    def test_resolve_candidate_areas_from_mock_cache_and_fetch_flag(self, tmp_path, monkeypatch):
+        from scripts.build_pages import (
+            SHOWCASE_AREAS,
+            SMAUG_SHOWCASE_AREAS,
+            _DARKHAVEN_REGION_FILES,
+            _MIDGAARD_REGION_FILES,
+            get_cached_repo_area_dir,
+            resolve_candidate_areas,
+        )
+
+        monkeypatch.delenv("QUICKMUD_AREA_DIR", raising=False)
+        monkeypatch.delenv("SMAUGFUSS_AREA_DIR", raising=False)
+
+        qm_dir = get_cached_repo_area_dir("quickmud", tmp_path)
+        sf_dir = get_cached_repo_area_dir("smaugfuss", tmp_path)
+        qm_dir.mkdir(parents=True)
+        sf_dir.mkdir(parents=True)
+
+        for fname in (*SHOWCASE_AREAS, *_MIDGAARD_REGION_FILES):
+            (qm_dir / fname).write_text("", encoding="utf-8")
+        for fname in (*SMAUG_SHOWCASE_AREAS, *_DARKHAVEN_REGION_FILES):
+            (sf_dir / fname).write_text("", encoding="utf-8")
+
+        with patch("scripts.build_pages.fetch_showcase_areas") as mock_fetch:
+            candidates = resolve_candidate_areas(cache_dir=tmp_path, fetch=False)
+            mock_fetch.assert_not_called()
+
+        assert len(candidates) == 12
+        for cand in candidates:
+            expected_dir = sf_dir if cand.category.startswith("SmaugFUSS") else qm_dir
+            if isinstance(cand.source_path, list):
+                assert all(p.parent == expected_dir for p in cand.source_path)
+            else:
+                assert cand.source_path.parent == expected_dir
+
+        with patch("scripts.build_pages.fetch_showcase_areas") as mock_fetch:
+            resolve_candidate_areas(cache_dir=tmp_path, fetch=True)
+            mock_fetch.assert_called_once_with(cache_dir=tmp_path)
+
+    def test_main_fetch_only_and_no_fetch_flags(self, tmp_path):
+        from scripts.build_pages import main
+
+        with patch("scripts.build_pages.fetch_showcase_areas", return_value={"quickmud": tmp_path}) as mock_fetch:
+            with patch("scripts.build_pages.resolve_candidate_areas") as mock_resolve:
+                with patch("scripts.build_pages.render_area") as mock_render:
+                    with patch(
+                        "sys.argv",
+                        ["build_pages.py", "--fetch-only", "--cache-dir", str(tmp_path)],
+                    ):
+                        main()
+        mock_fetch.assert_called_once_with(cache_dir=tmp_path)
+        mock_resolve.assert_not_called()
+        mock_render.assert_not_called()
+
+        with patch("scripts.build_pages.resolve_candidate_areas", return_value=[]) as mock_resolve:
+            with patch("scripts.build_pages.generate_index_html"):
+                with patch(
+                    "sys.argv",
+                    ["build_pages.py", "--outdir", str(tmp_path), "--no-fetch", "--cache-dir", str(tmp_path)],
+                ):
+                    main()
+        mock_resolve.assert_called_once_with(cache_dir=tmp_path, fetch=False)
+
+    def test_require_showcase_area_dir_present_skip_and_ci_fail(self, tmp_path, monkeypatch):
+        from tests.conftest import require_showcase_area_dir
+
+        monkeypatch.delenv("CI", raising=False)
+        monkeypatch.delenv("ROMUTIL_REQUIRE_SHOWCASE", raising=False)
+
+        with patch("scripts.build_pages.find_showcase_area_dir", return_value=tmp_path):
+            assert require_showcase_area_dir("quickmud", ("midgaard.are",)) == tmp_path
+
+        with patch("scripts.build_pages.find_showcase_area_dir", return_value=None):
+            with pytest.raises(pytest.skip.Exception, match="not fetched"):
+                require_showcase_area_dir("quickmud", ("midgaard.are",))
+
+        monkeypatch.setenv("CI", "true")
+        with patch("scripts.build_pages.find_showcase_area_dir", return_value=None):
+            with pytest.raises(pytest.fail.Exception, match="not fetched"):
+                require_showcase_area_dir("quickmud", ("midgaard.are",))
+
+        monkeypatch.delenv("CI", raising=False)
+        monkeypatch.setenv("ROMUTIL_REQUIRE_SHOWCASE", "1")
+        with patch("scripts.build_pages.find_showcase_area_dir", return_value=None):
+            with pytest.raises(pytest.fail.Exception, match="not fetched"):
+                require_showcase_area_dir("smaugfuss", ("newdark.are",))

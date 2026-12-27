@@ -38,6 +38,17 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      - name: Cache showcase area repositories
+        uses: actions/cache@v4
+        with:
+          path: .corpus_cache
+          key: showcase-areas-${{ hashFiles('scripts/validate_corpus.py', 'scripts/build_pages.py') }}
+          restore-keys: |
+            showcase-areas-
+
+      - name: Fetch pinned showcase areas
+        run: uv run python scripts/build_pages.py --fetch-only
+
       - name: Build Pages site and map artifacts
         run: |
           uv run python scripts/build_pages.py --outdir _site

@@ -1950,13 +1950,15 @@ class TestMidgaardRegionRelationshipsCatalog:
 
     def test_midgaard_region_relationships_valid_and_non_degrading(self) -> None:
         from scripts.build_pages import _MIDGAARD_REGION_FILES
+        from tests.conftest import require_showcase_area_dir
 
         rels = load_relationships(EXAMPLES_REL_DIR / "midgaard_region.json")
         assert len(rels) > 0
 
+        areas_dir = require_showcase_area_dir("quickmud", _MIDGAARD_REGION_FILES)
         parser = Parser()
         parsed_areas = [
-            parser.parse((AREAS_DIR / fname).read_text(encoding="latin-1"))
+            parser.parse((areas_dir / fname).read_text(encoding="latin-1"))
             for fname in _MIDGAARD_REGION_FILES
         ]
         wg = WorldGraph.from_area_data(merge_areas(parsed_areas, title="midgaard_region"))
@@ -2371,8 +2373,9 @@ class TestDarkhavenRegionRelationshipsCatalog:
     def _load_darkhaven_world_graph() -> WorldGraph:
         from romutil.parser import parse_file
         from scripts.build_pages import _DARKHAVEN_REGION_FILES
+        from tests.conftest import require_showcase_area_dir
 
-        smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
+        smaug_dir = require_showcase_area_dir("smaugfuss", _DARKHAVEN_REGION_FILES)
         parsed_areas = [parse_file(str(smaug_dir / fname)) for fname in _DARKHAVEN_REGION_FILES]
         return WorldGraph.from_area_data(merge_areas(parsed_areas, title="darkhaven_region"))
 

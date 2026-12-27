@@ -14,11 +14,29 @@ import sys
 import time
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.validate_corpus import (
+    REPOSITORY_REGISTRY,
+    RepoEntry,
+    clone_or_checkout_repo,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 log = logging.getLogger("build_pages")
 
-# Curated authentic showcase areas bundled in tests/fixtures/areas/
+DEFAULT_CACHE_DIR = REPO_ROOT / ".corpus_cache"
+SHOWCASE_REPOS: dict[str, str] = {
+    "quickmud": "QuickMUD",
+    "smaugfuss": "SmaugFUSS",
+}
+SHOWCASE_ENV_VARS: dict[str, str] = {
+    "quickmud": "QUICKMUD_AREA_DIR",
+    "smaugfuss": "SMAUGFUSS_AREA_DIR",
+}
+
+# Curated showcase areas sourced from pinned upstream QuickMUD checkout (or local fallback)
 SHOWCASE_AREAS = (
     "astral.are",
     "galaxy.are",
@@ -170,34 +188,140 @@ class CandidateArea(tuple):
         return inst
 
 
-def resolve_candidate_areas() -> list[CandidateArea]:
-    """Discover curated showcase areas and composite clusters for page generation."""
+def get_showcase_repo_entry(source_key: str) -> RepoEntry:
+    """Resolve a showcase source key to its pinned RepoEntry from validate_corpus."""
+    if source_key not in SHOWCASE_REPOS:
+        supported = ", ".join(sorted(SHOWCASE_REPOS))
+        raise ValueError(f"Unknown showcase source key {source_key!r}. Supported: {supported}")
+    repo_name = SHOWCASE_REPOS[source_key]
+    for entry in REPOSITORY_REGISTRY:
+        if entry.name == repo_name:
+            return entry
+    raise ValueError(f"Repository {repo_name!r} not found in REPOSITORY_REGISTRY")
+
+
+def get_cached_repo_area_dir(source_key: str, cache_dir: Path | None = None) -> Path:
+    """Return the expected cached area directory path for a showcase source."""
+    entry = get_showcase_repo_entry(source_key)
+    target_cache = cache_dir if cache_dir is not None else DEFAULT_CACHE_DIR
+    safe_name = entry.slug.replace("/", "_")
+    return target_cache / safe_name / entry.area_path
+
+
+def fetch_showcase_areas(
+    cache_dir: Path | None = None,
+    sources: Sequence[str] | None = None,
+    verbose: bool = False,
+) -> dict[str, Path]:
+    """Ensure pinned upstream showcase repositories are checked out into cache_dir.
+
+    Respects QUICKMUD_AREA_DIR / SMAUGFUSS_AREA_DIR environment overrides when they
+    point to an existing directory, skipping network checkout for that source.
+    """
+    target_cache = cache_dir if cache_dir is not None else DEFAULT_CACHE_DIR
+    selected_sources = tuple(sources) if sources is not None else tuple(SHOWCASE_REPOS.keys())
+    resolved_dirs: dict[str, Path] = {}
+
+    for source_key in selected_sources:
+        entry = get_showcase_repo_entry(source_key)
+        env_var = SHOWCASE_ENV_VARS[source_key]
+        env_val = os.environ.get(env_var, "").strip()
+        if env_val:
+            env_path = Path(env_val)
+            if env_path.is_dir():
+                log.info(f"[{entry.name}] Using {env_var} override: {env_path}")
+                resolved_dirs[source_key] = env_path
+                continue
+
+        repo_dir = clone_or_checkout_repo(entry, target_cache, verbose=verbose)
+        area_dir = repo_dir / entry.area_path
+        if not area_dir.is_dir():
+            raise RuntimeError(
+                f"Configured area directory '{entry.area_path}' does not exist in checked-out "
+                f"showcase repository {entry.name} ({repo_dir})"
+            )
+        resolved_dirs[source_key] = area_dir
+
+    return resolved_dirs
+
+
+def resolve_showcase_source_dirs(source_key: str, cache_dir: Path | None = None) -> list[Path]:
+    """Build priority-ordered candidate area directories for a showcase source."""
+    if source_key not in SHOWCASE_REPOS:
+        supported = ", ".join(sorted(SHOWCASE_REPOS))
+        raise ValueError(f"Unknown showcase source key {source_key!r}. Supported: {supported}")
+
+    dirs: list[Path] = []
+    env_var = SHOWCASE_ENV_VARS[source_key]
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        dirs.append(Path(env_val))
+
+    dirs.append(get_cached_repo_area_dir(source_key, cache_dir))
+    sibling_name = "QuickMUD" if source_key == "quickmud" else "SmaugFUSS"
+    dirs.append(REPO_ROOT.parent / sibling_name / "area")
+    fixture_subdir = "areas" if source_key == "quickmud" else "smaug"
+    dirs.append(REPO_ROOT / "tests" / "fixtures" / fixture_subdir)
+    return dirs
+
+
+def find_showcase_area_dir(
+    source_key: str,
+    required_files: Sequence[str],
+    cache_dir: Path | None = None,
+) -> Path | None:
+    """Return the first candidate directory containing all required_files for source_key."""
+    for candidate_dir in resolve_showcase_source_dirs(source_key, cache_dir):
+        if candidate_dir.is_dir() and all((candidate_dir / fname).is_file() for fname in required_files):
+            return candidate_dir
+    return None
+
+
+def _resolve_single_area_file(filename: str, source_dirs: Sequence[Path]) -> Path | None:
+    """Return the first matching file path across priority-ordered source directories."""
+    for sdir in source_dirs:
+        if sdir.is_dir():
+            candidate_file = sdir / filename
+            if candidate_file.is_file():
+                return candidate_file
+    return None
+
+
+def _resolve_composite_files(filenames: Sequence[str], source_dirs: Sequence[Path]) -> list[Path] | None:
+    """Resolve composite area files, preferring a single complete directory before per-file fallback."""
+    for sdir in source_dirs:
+        if sdir.is_dir():
+            paths = [sdir / fname for fname in filenames]
+            if all(p.is_file() for p in paths):
+                return paths
+
+    resolved_files: list[Path] = []
+    for fname in filenames:
+        candidate_file = _resolve_single_area_file(fname, source_dirs)
+        if candidate_file is not None:
+            resolved_files.append(candidate_file)
+    if len(resolved_files) == len(filenames):
+        return resolved_files
+    return None
+
+
+def _discover_source_candidates(
+    source_key: str,
+    single_category: str,
+    single_areas: Sequence[str],
+    composite_areas: Sequence[tuple],
+    cache_dir: Path | None = None,
+) -> list[CandidateArea]:
+    """Discover standalone and composite showcase entries strictly within one source family."""
+    source_dirs = resolve_showcase_source_dirs(source_key, cache_dir)
     candidates: list[CandidateArea] = []
 
-    # Check local fixture areas or external QuickMUD area directory
-    sample_dirs = [
-        REPO_ROOT / "tests" / "fixtures" / "areas",
-    ]
-    quickmud_env = os.environ.get("QUICKMUD_AREA_DIR", "").strip()
-    if quickmud_env:
-        sample_dirs.insert(0, Path(quickmud_env))
-    sample_dirs.append(REPO_ROOT.parent / "QuickMUD" / "area")
+    for name in single_areas:
+        area_file = _resolve_single_area_file(name, source_dirs)
+        if area_file is not None:
+            candidates.append(CandidateArea(single_category, area_file.stem, area_file, False))
 
-    found_names = set()
-    for sdir in sample_dirs:
-        if sdir.is_dir():
-            for name in SHOWCASE_AREAS:
-                if name in found_names:
-                    continue
-                area_file = sdir / name
-                if area_file.is_file():
-                    candidates.append(CandidateArea("ROM 2.4 / QuickMUD", area_file.stem, area_file, False))
-                    found_names.add(name)
-            if candidates:
-                break
-
-    # Discover composite showcase areas
-    for item in COMPOSITE_SHOWCASE_AREAS:
+    for item in composite_areas:
         cat = item[0]
         comp_name = item[1]
         filenames = item[2]
@@ -206,76 +330,51 @@ def resolve_candidate_areas() -> list[CandidateArea]:
         comp_rels = item[5] if len(item) > 5 else None
         resolved_rels = tuple(REPO_ROOT / p for p in comp_rels) if comp_rels else ()
 
-        # Check if all constituent files exist within a single directory first
-        found_cluster: list[Path] | None = None
-        for sdir in sample_dirs:
-            if sdir.is_dir():
-                paths = [sdir / fname for fname in filenames]
-                if all(p.is_file() for p in paths):
-                    found_cluster = paths
-                    break
-        if found_cluster is not None:
+        resolved_paths = _resolve_composite_files(filenames, source_dirs)
+        if resolved_paths is not None:
             candidates.append(
                 CandidateArea(
                     cat,
                     comp_name,
-                    found_cluster,
+                    resolved_paths,
                     False,
                     solver_timeout=comp_timeout,
                     terrain_scales=comp_scales,
                     relationships=resolved_rels,
                 )
             )
-        else:
-            resolved_files: list[Path] = []
-            for fname in filenames:
-                for sdir in sample_dirs:
-                    if sdir.is_dir():
-                        candidate_file = sdir / fname
-                        if candidate_file.is_file():
-                            resolved_files.append(candidate_file)
-                            break
-            if len(resolved_files) == len(filenames):
-                candidates.append(
-                    CandidateArea(
-                        cat,
-                        comp_name,
-                        resolved_files,
-                        False,
-                        solver_timeout=comp_timeout,
-                        terrain_scales=comp_scales,
-                        relationships=resolved_rels,
-                    )
-                )
 
-    # Discover SmaugFUSS standalone and composite showcase areas strictly from tests/fixtures/smaug
-    smaug_dir = REPO_ROOT / "tests" / "fixtures" / "smaug"
-    if smaug_dir.is_dir():
-        for name in SMAUG_SHOWCASE_AREAS:
-            area_file = smaug_dir / name
-            if area_file.is_file():
-                candidates.append(CandidateArea("SmaugFUSS", area_file.stem, area_file, False))
-        for item in SMAUG_COMPOSITE_SHOWCASE_AREAS:
-            cat = item[0]
-            comp_name = item[1]
-            filenames = item[2]
-            comp_timeout = item[3] if len(item) > 3 else None
-            comp_scales = item[4] if len(item) > 4 else None
-            comp_rels = item[5] if len(item) > 5 else None
-            resolved_rels = tuple(REPO_ROOT / p for p in comp_rels) if comp_rels else ()
-            paths = [smaug_dir / fname for fname in filenames]
-            if all(p.is_file() for p in paths):
-                candidates.append(
-                    CandidateArea(
-                        cat,
-                        comp_name,
-                        paths,
-                        False,
-                        solver_timeout=comp_timeout,
-                        terrain_scales=comp_scales,
-                        relationships=resolved_rels,
-                    )
-                )
+    return candidates
+
+
+def resolve_candidate_areas(
+    cache_dir: Path | None = None,
+    fetch: bool = False,
+) -> list[CandidateArea]:
+    """Discover curated showcase areas and composite clusters for page generation."""
+    if fetch:
+        fetch_showcase_areas(cache_dir=cache_dir)
+
+    candidates: list[CandidateArea] = []
+    candidates.extend(
+        _discover_source_candidates(
+            "quickmud",
+            "ROM 2.4 / QuickMUD",
+            SHOWCASE_AREAS,
+            COMPOSITE_SHOWCASE_AREAS,
+            cache_dir=cache_dir,
+        )
+    )
+    # Discover SmaugFUSS standalone and composite showcase areas strictly from SmaugFUSS source dirs
+    candidates.extend(
+        _discover_source_candidates(
+            "smaugfuss",
+            "SmaugFUSS",
+            SMAUG_SHOWCASE_AREAS,
+            SMAUG_COMPOSITE_SHOWCASE_AREAS,
+            cache_dir=cache_dir,
+        )
+    )
 
     candidates.sort(key=lambda c: c[1])
     return candidates
@@ -573,10 +672,31 @@ def main():
         default=None,
         help="CBC solver timeout in seconds for composite clusters (overrides --solver-timeout)",
     )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=DEFAULT_CACHE_DIR,
+        help="Local cache directory for pinned upstream showcase repository checkouts (default: .corpus_cache).",
+    )
+    parser.add_argument(
+        "--fetch-only",
+        action="store_true",
+        help="Fetch pinned upstream showcase repositories into --cache-dir and exit without building maps.",
+    )
+    parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Skip automatic fetching of pinned upstream showcase repositories before candidate discovery.",
+    )
     args = parser.parse_args()
 
+    if args.fetch_only:
+        fetched = fetch_showcase_areas(cache_dir=args.cache_dir)
+        log.info(f"Showcase repositories ready: {sorted(fetched.keys())}")
+        return
+
     args.outdir.mkdir(parents=True, exist_ok=True)
-    candidates = resolve_candidate_areas()
+    candidates = resolve_candidate_areas(cache_dir=args.cache_dir, fetch=not args.no_fetch)
     log.info(f"Found {len(candidates)} candidate areas for site generation.")
 
     rendered = []
