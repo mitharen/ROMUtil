@@ -2234,6 +2234,7 @@ def _build_warp_ramp_edges(
     room_extents: Mapping[int, tuple[int, int]],
     seen_edges: set[frozenset[int]],
     graph: LayoutGraph | None = None,
+    child_sub_boxes: Mapping[str, tuple[BoundingBox3D, ...]] | None = None,
 ) -> tuple[tuple[ActiveEdge, ...], tuple[SoftAttractionEdge, ...]]:
     """Convert LCA warp-ramp chords into warp-ramp ActiveEdges or soft L1 attraction edges."""
     raw_chords = node.metadata.get("warp_ramp_chords", ())
@@ -2287,6 +2288,7 @@ def _build_warp_ramp_edges(
         return None
 
     stage0_dag = PositionalConstraintDAG()
+    relaxed_dag = PositionalConstraintDAG()
     for c_align in child_alignments:
         for axis, attr in enumerate(AXIS_NAMES):
             w = int(getattr(c_align.base_coord, attr)) - int(
@@ -2295,21 +2297,87 @@ def _build_warp_ramp_edges(
             stage0_dag.add_equality(
                 axis, c_align.base_child_id, c_align.target_child_id, w
             )
+            relaxed_dag.add_equality(
+                axis, c_align.base_child_id, c_align.target_child_id, w
+            )
 
     for ae in existing_active_edges:
         sn, so = resolve_endpoint_node_offset_from_solutions(ae.src, child_solutions)
         dn, do = resolve_endpoint_node_offset_from_solutions(ae.dst, child_solutions)
         for axis, d_val in enumerate(ae.direction):
             if d_val > 0:
-                stage0_dag.add_edge(
-                    axis, sn, dn, ae.get_axis_min_length(axis) * d_val + so[axis] - do[axis]
-                )
+                w_edge = ae.get_axis_min_length(axis) * d_val + so[axis] - do[axis]
+                stage0_dag.add_edge(axis, sn, dn, w_edge)
+                relaxed_dag.add_edge(axis, sn, dn, w_edge)
             elif d_val < 0:
-                stage0_dag.add_edge(
-                    axis, dn, sn, ae.get_axis_min_length(axis) * (-d_val) + do[axis] - so[axis]
-                )
+                w_edge = ae.get_axis_min_length(axis) * (-d_val) + do[axis] - so[axis]
+                stage0_dag.add_edge(axis, dn, sn, w_edge)
+                relaxed_dag.add_edge(axis, dn, sn, w_edge)
             elif axis not in getattr(ae, "warp_ramp_axes", ()):
                 stage0_dag.add_equality(axis, sn, dn, so[axis] - do[axis])
+                if not ae.allow_transverse_slack:
+                    relaxed_dag.add_equality(axis, sn, dn, so[axis] - do[axis])
+
+    def _is_self_blocked_by_own_sub_boxes(
+        *,
+        p_ax: int,
+        min_len: int,
+        endpoints: Sequence[
+            tuple[
+                str,
+                NodeRef,
+                tuple[int, int, int],
+                tuple[int, int],
+                NodeRef,
+                tuple[int, int, int],
+                tuple[int, int],
+                int,
+            ]
+        ],
+    ) -> bool:
+        for cid, my_node, my_off, my_ext, other_node, other_off, other_ext, out_sign in endpoints:
+            my_margin_out = (
+                (my_ext[1] + 1 if out_sign > 0 else my_ext[0] + 1) if p_ax < 2 else 1
+            )
+            other_margin_in = (
+                (other_ext[0] + 1 if out_sign > 0 else other_ext[1] + 1) if p_ax < 2 else 1
+            )
+            for sb in (child_sub_boxes or {}).get(cid, ()):
+                sb_min = (sb.min_x, sb.min_y, sb.min_z)
+                sb_max = (sb.max_x, sb.max_y, sb.max_z)
+                if not all(
+                    sb_min[ax] <= my_off[ax] <= sb_max[ax]
+                    for ax in (0, 1, 2)
+                    if ax != p_ax
+                ):
+                    continue
+                if out_sign > 0:
+                    if sb_max[p_ax] < my_off[p_ax] + my_margin_out:
+                        continue
+                    if (
+                        sb_min[p_ax] <= my_off[p_ax] + min_len - other_margin_in
+                        or not relaxed_dag.can_add_edge(
+                            p_ax,
+                            other_node,
+                            my_node,
+                            other_off[p_ax] - other_margin_in - sb_min[p_ax] + 1,
+                        )
+                    ):
+                        return True
+                else:
+                    if sb_min[p_ax] > my_off[p_ax] - my_margin_out:
+                        continue
+                    if (
+                        sb_max[p_ax] >= my_off[p_ax] - min_len + other_margin_in
+                        or not relaxed_dag.can_add_edge(
+                            p_ax,
+                            my_node,
+                            other_node,
+                            sb_max[p_ax] + 1 - other_off[p_ax] - other_margin_in,
+                        )
+                    ):
+                        return True
+        return False
 
     warp_edges: list[ActiveEdge] = []
     soft_edges: list[SoftAttractionEdge] = []
@@ -2377,6 +2445,31 @@ def _build_warp_ramp_edges(
                 occupied_rays.get((chord.dst, inv_disp), set()) - {chord.src}
             ):
                 compatible = False
+        if compatible and sum(1 for c in disp if c != 0) == 1:
+            p_ax = next(ax for ax, c in enumerate(disp) if c != 0)
+            p_sign = disp[p_ax]
+            ep_checks: list[
+                tuple[
+                    str,
+                    NodeRef,
+                    tuple[int, int, int],
+                    tuple[int, int],
+                    NodeRef,
+                    tuple[int, int, int],
+                    tuple[int, int],
+                    int,
+                ]
+            ] = []
+            if src_cid is not None:
+                ep_checks.append((src_cid, sn, so, src_ext, dn, do, dst_ext, p_sign))
+            if dst_cid is not None:
+                ep_checks.append((dst_cid, dn, do, dst_ext, sn, so, src_ext, -p_sign))
+            if ep_checks and _is_self_blocked_by_own_sub_boxes(
+                p_ax=p_ax,
+                min_len=min_len,
+                endpoints=ep_checks,
+            ):
+                compatible = False
         pending_edges: list[tuple[int, NodeRef, NodeRef, int]] = []
         if compatible:
             for axis, d_val in enumerate(disp):
@@ -2402,6 +2495,7 @@ def _build_warp_ramp_edges(
         if compatible:
             for axis, u_dag, v_dag, w in pending_edges:
                 stage0_dag.add_edge(axis, u_dag, v_dag, w)
+                relaxed_dag.add_edge(axis, u_dag, v_dag, w)
             if is_planar_ramp:
                 occupied_rays[(chord.src, disp)].add(chord.dst)
                 occupied_rays[(chord.dst, (-dx, -dy, -dz))].add(chord.src)
@@ -2767,6 +2861,7 @@ def inventory_cluster(
         room_extents=room_extents,
         seen_edges=seen_edges,
         graph=graph,
+        child_sub_boxes=child_sub_boxes,
     )
     active_edges = (*active_edges, *warp_active_edges)
     axis_constraints = _build_axis_constraints(

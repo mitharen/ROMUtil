@@ -1719,6 +1719,9 @@ def _resynthesize_split_child_solution(
     orig_child_ids = {c.node_id for c in orig_child.children}
     orig_subtree_rooms = _collect_subtree_rooms(orig_child)
     parent_sub_boxes = parent_sol.metadata.get("child_sub_boxes", {})
+    exclude_corridor_cells: frozenset[Coord3D] = frozenset(
+        parent_sol.metadata.get("boundary_corridor_cells", ())
+    )
     unpacked_set = set(unpacked_ids) | {orig_child.node_id}
 
     for p_node, p_sol in pieces:
@@ -1791,10 +1794,10 @@ def _resynthesize_split_child_solution(
             else:
                 t_start, t_stop = 1, dist
             for step in range(t_start, t_stop):
-                all_coords_in_parent.setdefault(
-                    f"corridor_{a}_{b}_{step}",
-                    Coord3D(pa.x + step * dx, pa.y + step * dy, pa.z + step * dz),
-                )
+                pt = Coord3D(pa.x + step * dx, pa.y + step * dy, pa.z + step * dz)
+                if pt in exclude_corridor_cells:
+                    continue
+                all_coords_in_parent.setdefault(f"corridor_{a}_{b}_{step}", pt)
 
     # Include stretched corridor cells along inter-piece split bridges
     for p_node, _p_sol in pieces:
@@ -1866,12 +1869,23 @@ def _resynthesize_split_child_solution(
                     )
             for key, pt in ch_sol.metadata.get("all_room_coordinates", {}).items():
                 if key not in cur_node.rooms:
-                    cur_all_in_parent.setdefault(
-                        key, Coord3D(ch_off.x + pt.x, ch_off.y + pt.y, ch_off.z + pt.z)
-                    )
+                    translated = Coord3D(ch_off.x + pt.x, ch_off.y + pt.y, ch_off.z + pt.z)
+                    if (
+                        isinstance(key, str)
+                        and key.startswith("corridor_")
+                        and translated in exclude_corridor_cells
+                    ):
+                        continue
+                    cur_all_in_parent.setdefault(key, translated)
 
         if cur_node.node_id == orig_child.node_id:
             for key, pt in all_coords_in_parent.items():
+                if (
+                    isinstance(key, str)
+                    and key.startswith("corridor_")
+                    and pt in exclude_corridor_cells
+                ):
+                    continue
                 cur_all_in_parent.setdefault(key, pt)
         else:
             cur_sub_and_ports = _collect_subtree_rooms(cur_node) | get_child_boundary_ports(cur_node)
@@ -2694,11 +2708,13 @@ class HierarchicalTreeSolver(TreeSolver):
                     if split_res is None:
                         return False
                     split_seq += 1
-                    piece_s, piece_t, unpacked_nodes = split_res
+                    piece_nodes, unpacked_nodes = split_res
 
+                    solved_pairs: list[tuple[SolveTreeNode, NodeSolution]] = []
                     try:
-                        s_sol = _solve_node(piece_s, g, cache_solution=False)
-                        t_sol = _solve_node(piece_t, g, cache_solution=False)
+                        for p_n in piece_nodes:
+                            p_s = _solve_node(p_n, g, cache_solution=False)
+                            solved_pairs.append((p_n, p_s))
                     except LayoutSolverError:
                         return False
 
@@ -2707,7 +2723,7 @@ class HierarchicalTreeSolver(TreeSolver):
                         or target_child.node_id
                     )
                     new_pieces: list[tuple[SolveTreeNode, NodeSolution]] = []
-                    for p_n, p_s in ((piece_s, s_sol), (piece_t, t_sol)):
+                    for p_n, p_s in solved_pairs:
                         expanded = _expand_child(p_n, p_s, g)
                         for ep_n, ep_s in expanded:
                             if ep_n.metadata.get("reactive_split_origin") != orig_root_id:
@@ -2840,152 +2856,213 @@ class HierarchicalTreeSolver(TreeSolver):
                             inv_round, effective_children, effective_child_solutions
                         )
                     )
-
-                    try:
-                        solved_this_round = solve_cluster(
-                            node=effective_node,
-                            child_solutions=effective_child_solutions,
-                            graph=g,
-                            options=options,
-                            solver_name=self.solver_name,
+                    n_sub_round = sum(len(sbs) for sbs in inv_round.child_sub_boxes.values())
+                    n_eff_round = len(effective_node.rooms) + max(
+                        len(effective_children), n_sub_round // 4
+                    )
+                    is_speculative_complex = can_split_more and n_eff_round > 20
+                    defer_cids: frozenset[str] | None = None
+                    if is_speculative_complex:
+                        splittable_ids = {
+                            c.node_id
+                            for c in effective_children
+                            if is_splittable_child(c, inv_round, effective_child_solutions)
+                        }
+                        splittable_origins = {
+                            c.metadata.get("reactive_split_origin")
+                            for c in effective_children
+                            if c.node_id in splittable_ids
+                            and c.metadata.get("reactive_split_origin") is not None
+                        }
+                        defer_cids = frozenset(
+                            splittable_ids
+                            | {
+                                c.node_id
+                                for c in effective_children
+                                if c.metadata.get("reactive_split_origin") in splittable_origins
+                            }
                         )
-                    except UnresolvableCollisionError as exc:
-                        inv_err = exc.inventory or inv_round
-                        self_blocked_cids: set[str] = set()
-                        if inv_err is not None:
-                            for viol in exc.collisions:
-                                if (
-                                    viol.category == "corridor_child"
-                                    and isinstance(viol.item_a, int)
-                                    and 0 <= viol.item_a < len(inv_err.active_edges)
-                                    and isinstance(viol.item_b, tuple)
-                                    and len(viol.item_b) == 2
-                                    and isinstance(viol.item_b[0], str)
-                                ):
-                                    cid_hit = viol.item_b[0]
-                                    if cid_hit in inv_err.active_edges[viol.item_a].associated_children:
-                                        self_blocked_cids.add(cid_hit)
-                        if (
-                            self_blocked_cids
-                            and round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
-                            and _try_resolve_blocked_split_pair_children(
-                                effective_children,
-                                effective_child_solutions,
-                                target_cids=self_blocked_cids,
+
+                    solved_this_round: NodeSolution | None = None
+                    retry_next_round = False
+                    break_outer = False
+                    allow_iter0_planar = not is_speculative_complex
+                    round_defer_cids = defer_cids
+                    while True:
+                        try:
+                            solved_this_round = solve_cluster(
+                                node=effective_node,
+                                child_solutions=effective_child_solutions,
+                                graph=g,
+                                options=options,
+                                solver_name=self.solver_name,
+                                allow_iter0_planar_escalation=allow_iter0_planar,
+                                defer_sheared_polish_children=round_defer_cids,
                             )
-                        ):
-                            continue
-                        if can_split_more:
-                            candidates = diagnose_unresolvable_collision(
-                                exc,
-                                effective_children,
-                                inv_err,
-                                effective_child_solutions,
-                                g,
-                            )
-                            if any(
-                                _apply_reactive_split(cid, s_rooms, t_rooms, u_dir)
-                                for cid, s_rooms, t_rooms, u_dir in candidates
+                            break
+                        except UnresolvableCollisionError as exc:
+                            inv_err = exc.inventory or inv_round
+                            self_blocked_cids: set[str] = set()
+                            if inv_err is not None:
+                                for viol in exc.collisions:
+                                    if (
+                                        viol.category == "corridor_child"
+                                        and isinstance(viol.item_a, int)
+                                        and 0 <= viol.item_a < len(inv_err.active_edges)
+                                        and isinstance(viol.item_b, tuple)
+                                        and len(viol.item_b) == 2
+                                        and isinstance(viol.item_b[0], str)
+                                    ):
+                                        cid_hit = viol.item_b[0]
+                                        if cid_hit in inv_err.active_edges[viol.item_a].associated_children:
+                                            self_blocked_cids.add(cid_hit)
+                            if (
+                                self_blocked_cids
+                                and round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
+                                and _try_resolve_blocked_split_pair_children(
+                                    effective_children,
+                                    effective_child_solutions,
+                                    target_cids=self_blocked_cids,
+                                )
                             ):
+                                retry_next_round = True
+                                break
+                            if can_split_more:
+                                candidates = diagnose_unresolvable_collision(
+                                    exc,
+                                    effective_children,
+                                    inv_err,
+                                    effective_child_solutions,
+                                    g,
+                                )
+                                if any(
+                                    _apply_reactive_split(cid, s_rooms, t_rooms, u_dir)
+                                    for cid, s_rooms, t_rooms, u_dir in candidates
+                                ):
+                                    retry_next_round = True
+                                    break
+                            if exc.speculative_stage2_abort and round_defer_cids:
+                                round_defer_cids = None
+                                allow_iter0_planar = True
                                 continue
-                        if (
-                            round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
-                            and _try_resolve_blocked_split_pair_children(
+                            if (
+                                round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
+                                and _try_resolve_blocked_split_pair_children(
+                                    effective_children, effective_child_solutions
+                                )
+                            ):
+                                retry_next_round = True
+                                break
+                            if best_valid_state is not None:
+                                cluster_sol_opt = _restore_best_valid_state()
+                                break_outer = True
+                                break
+                            unpack_res = _try_unpack_blocked_articulation_children(
                                 effective_children, effective_child_solutions
                             )
-                        ):
-                            continue
-                        if best_valid_state is not None:
-                            cluster_sol_opt = _restore_best_valid_state()
+                            if unpack_res is None:
+                                raise
+                            (
+                                unpacked_solve_node,
+                                cluster_sol_opt,
+                                active_children,
+                                active_child_sols,
+                                unpacked_art_children,
+                            ) = unpack_res
+                            effective_children[:] = active_children
+                            effective_child_solutions.clear()
+                            effective_child_solutions.update(active_child_sols)
+                            for art_c in unpacked_art_children:
+                                split_map.pop(art_c.node_id, None)
+                                reactive_unpacked_ids.pop(art_c.node_id, None)
+                            break_outer = True
                             break
-                        unpack_res = _try_unpack_blocked_articulation_children(
-                            effective_children, effective_child_solutions
-                        )
-                        if unpack_res is None:
-                            raise
-                        (
-                            unpacked_solve_node,
-                            cluster_sol_opt,
-                            active_children,
-                            active_child_sols,
-                            unpacked_art_children,
-                        ) = unpack_res
-                        effective_children[:] = active_children
-                        effective_child_solutions.clear()
-                        effective_child_solutions.update(active_child_sols)
-                        for art_c in unpacked_art_children:
-                            split_map.pop(art_c.node_id, None)
-                            reactive_unpacked_ids.pop(art_c.node_id, None)
-                        break
-                    except LayoutInfeasibleError:
-                        if can_split_more:
-                            splittable_inf = [
-                                c
-                                for c in effective_children
-                                if is_splittable_child(
-                                    c, inv_round, effective_child_solutions
-                                )
-                            ]
-                            split_ok = False
-                            for _diag_attempt in range(_MAX_DIAGNOSTIC_RETRIES):
-                                diag_candidates = solve_3d_deformation_diagnostic(
-                                    inventory=inv_round,
-                                    splittable_children=splittable_inf,
-                                    solver_name=self.solver_name,
-                                    graph=g,
-                                    failed_splits=failed_splits,
-                                )
-                                if not diag_candidates:
-                                    break
-                                for cid, s_rooms, t_rooms, u_dir in diag_candidates:
-                                    if _try_apply_split_request(
-                                        cid,
-                                        s_rooms,
-                                        t_rooms,
-                                        u_dir,
-                                        inv_round,
-                                        preserve_lp_sign=True,
-                                    ):
-                                        split_ok = True
+                        except LayoutInfeasibleError:
+                            if can_split_more:
+                                splittable_inf = [
+                                    c
+                                    for c in effective_children
+                                    if is_splittable_child(
+                                        c, inv_round, effective_child_solutions
+                                    )
+                                ]
+                                split_ok = False
+                                for _diag_attempt in range(_MAX_DIAGNOSTIC_RETRIES):
+                                    diag_candidates = solve_3d_deformation_diagnostic(
+                                        inventory=inv_round,
+                                        splittable_children=splittable_inf,
+                                        solver_name=self.solver_name,
+                                        graph=g,
+                                        failed_splits=failed_splits,
+                                    )
+                                    if not diag_candidates:
+                                        break
+                                    for cid, s_rooms, t_rooms, u_dir in diag_candidates:
+                                        if _try_apply_split_request(
+                                            cid,
+                                            s_rooms,
+                                            t_rooms,
+                                            u_dir,
+                                            inv_round,
+                                            preserve_lp_sign=True,
+                                        ):
+                                            split_ok = True
+                                            break
+                                    if split_ok:
                                         break
                                 if split_ok:
+                                    retry_next_round = True
                                     break
-                            if split_ok:
-                                continue
-                        if (
-                            round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
-                            and _try_resolve_blocked_split_pair_children(
+                                if not allow_iter0_planar:
+                                    allow_iter0_planar = True
+                                    continue
+                            if (
+                                round_idx < _MAX_REACTIVE_SPLIT_ROUNDS
+                                and _try_resolve_blocked_split_pair_children(
+                                    effective_children, effective_child_solutions
+                                )
+                            ):
+                                retry_next_round = True
+                                break
+                            if best_valid_state is not None:
+                                cluster_sol_opt = _restore_best_valid_state()
+                                break_outer = True
+                                break
+                            unpack_res = _try_unpack_blocked_articulation_children(
                                 effective_children, effective_child_solutions
                             )
-                        ):
-                            continue
-                        if best_valid_state is not None:
-                            cluster_sol_opt = _restore_best_valid_state()
+                            if unpack_res is None:
+                                raise
+                            (
+                                unpacked_solve_node,
+                                cluster_sol_opt,
+                                active_children,
+                                active_child_sols,
+                                unpacked_art_children,
+                            ) = unpack_res
+                            effective_children[:] = active_children
+                            effective_child_solutions.clear()
+                            effective_child_solutions.update(active_child_sols)
+                            for art_c in unpacked_art_children:
+                                split_map.pop(art_c.node_id, None)
+                                reactive_unpacked_ids.pop(art_c.node_id, None)
+                            break_outer = True
                             break
-                        unpack_res = _try_unpack_blocked_articulation_children(
-                            effective_children, effective_child_solutions
-                        )
-                        if unpack_res is None:
+                        except LayoutSolverError:
+                            if best_valid_state is not None:
+                                cluster_sol_opt = _restore_best_valid_state()
+                                break_outer = True
+                                break
+                            if not allow_iter0_planar:
+                                allow_iter0_planar = True
+                                continue
                             raise
-                        (
-                            unpacked_solve_node,
-                            cluster_sol_opt,
-                            active_children,
-                            active_child_sols,
-                            unpacked_art_children,
-                        ) = unpack_res
-                        effective_children[:] = active_children
-                        effective_child_solutions.clear()
-                        effective_child_solutions.update(active_child_sols)
-                        for art_c in unpacked_art_children:
-                            split_map.pop(art_c.node_id, None)
-                            reactive_unpacked_ids.pop(art_c.node_id, None)
+
+                    if break_outer:
                         break
-                    except LayoutSolverError:
-                        if best_valid_state is not None:
-                            cluster_sol_opt = _restore_best_valid_state()
-                            break
-                        raise
+                    if retry_next_round:
+                        continue
+                    assert solved_this_round is not None
 
                     inv_post = inventory_cluster(
                         node=effective_node,
@@ -3058,6 +3135,21 @@ class HierarchicalTreeSolver(TreeSolver):
                     if unpacked_solve_node is not None
                     else _with_split_promoted_axis_constraints(node, effective_children)
                 )
+                if cluster_sol_opt.metadata.get("_deferred_sheared_polish"):
+                    try:
+                        cluster_sol_opt = solve_cluster(
+                            node=effective_node,
+                            child_solutions=effective_child_solutions,
+                            graph=g,
+                            options=options,
+                            solver_name=self.solver_name,
+                        )
+                    except LayoutSolverError:
+                        pass
+                if "_deferred_sheared_polish" in cluster_sol_opt.metadata:
+                    clean_meta = dict(cluster_sol_opt.metadata)
+                    clean_meta.pop("_deferred_sheared_polish", None)
+                    cluster_sol_opt = replace(cluster_sol_opt, metadata=clean_meta)
                 cluster_sol = _maybe_resolve_rays(
                     effective_node, cluster_sol_opt, effective_child_solutions
                 )

@@ -1490,6 +1490,7 @@ def _build_piece_node(
     for sc in sub_children:
         if "boundary_ports" in sc.metadata:
             b_ports.update(sc.metadata["boundary_ports"])
+        b_ports.update(get_child_boundary_ports(sc) - subtree_rooms)
     for u, v in severed_edges:
         if u in subtree_rooms and u not in rooms:
             b_ports.add(u)
@@ -1829,6 +1830,22 @@ def _find_directional_cut(
     if not severed_edges:
         return None
 
+    side_s_core, side_t_core, children_s, children_t, unpacked_nodes = (
+        _repack_uncut_unpacked_nodes(
+            side_s_core=side_s_core,
+            side_t_core=side_t_core,
+            children_s=children_s,
+            children_t=children_t,
+            subtree_s=subtree_s,
+            subtree_t=subtree_t,
+            s_ext=chosen_side_s_all & ext_ports,
+            t_ext=chosen_side_t_all & ext_ports,
+            unpacked_nodes=unpacked_nodes,
+            severed_edges=severed_edges,
+            graph=graph,
+        )
+    )
+
     return (
         side_s_core,
         side_t_core,
@@ -1841,6 +1858,187 @@ def _find_directional_cut(
     )
 
 
+def _collect_descendant_node_ids(node: SolveTreeNode) -> set[str]:
+    out: set[str] = set()
+    for ch in node.children:
+        out.add(ch.node_id)
+        out.update(_collect_descendant_node_ids(ch))
+    return out
+
+
+def _repack_uncut_unpacked_nodes(
+    side_s_core: set[int],
+    side_t_core: set[int],
+    children_s: list[SolveTreeNode],
+    children_t: list[SolveTreeNode],
+    subtree_s: set[int],
+    subtree_t: set[int],
+    s_ext: set[int],
+    t_ext: set[int],
+    unpacked_nodes: Sequence[SolveTreeNode],
+    severed_edges: set[tuple[int, int]],
+    graph: LayoutGraph,
+) -> tuple[set[int], set[int], list[SolveTreeNode], list[SolveTreeNode], list[SolveTreeNode]]:
+    """Re-pack unpacked 2-cut children left completely uncut on one side of the chosen cut."""
+    severed_rooms = {r for e in severed_edges for r in e}
+    uncut_adj: dict[int, set[int]] = collections.defaultdict(set)
+    for edge in graph.edges:
+        if edge.cut:
+            continue
+        uncut_adj[edge.src].add(edge.dst)
+        uncut_adj[edge.dst].add(edge.src)
+
+    cur_s_core = set(side_s_core)
+    cur_t_core = set(side_t_core)
+    cur_s_kids = list(children_s)
+    cur_t_kids = list(children_t)
+    absorbed_ids: set[str] = set()
+    remaining_unpacked: list[SolveTreeNode] = []
+
+    for u in unpacked_nodes:
+        if u.node_id in absorbed_ids:
+            continue
+        sub = _collect_subtree_rooms(u)
+        if not sub or (sub & severed_rooms):
+            remaining_unpacked.append(u)
+            continue
+        if sub <= subtree_s:
+            cur_core, cur_kids, side_ext, opp_sub, opp_ext = (
+                cur_s_core,
+                cur_s_kids,
+                s_ext,
+                subtree_t,
+                t_ext,
+            )
+        elif sub <= subtree_t:
+            cur_core, cur_kids, side_ext, opp_sub, opp_ext = (
+                cur_t_core,
+                cur_t_kids,
+                t_ext,
+                subtree_s,
+                s_ext,
+            )
+        else:
+            remaining_unpacked.append(u)
+            continue
+        if not (cur_core - sub):
+            remaining_unpacked.append(u)
+            continue
+        u_ports = get_child_boundary_ports(u) - sub
+        if not (u_ports <= (cur_core - sub) | side_ext):
+            remaining_unpacked.append(u)
+            continue
+        ext_nbrs = {nbr for r in sub for nbr in uncut_adj.get(r, ()) if nbr not in sub}
+        if ext_nbrs & (opp_sub | opp_ext):
+            remaining_unpacked.append(u)
+            continue
+        desc_ids = _collect_descendant_node_ids(u)
+        ext_kids = [c for c in cur_kids if c.node_id not in desc_ids]
+        if any(
+            (get_child_boundary_ports(c) - _collect_subtree_rooms(c)) & sub
+            for c in ext_kids
+        ):
+            remaining_unpacked.append(u)
+            continue
+        cur_core -= sub
+        cur_kids[:] = ext_kids + [u]
+        absorbed_ids.add(u.node_id)
+        absorbed_ids.update(desc_ids)
+
+    return cur_s_core, cur_t_core, cur_s_kids, cur_t_kids, remaining_unpacked
+
+
+def _partition_side_connected_components(
+    side_core: set[int],
+    side_children: Sequence[SolveTreeNode],
+    parent_attach_rooms: set[int],
+    severed_edges: set[tuple[int, int]],
+    graph: LayoutGraph,
+) -> list[tuple[frozenset[int], list[SolveTreeNode]]]:
+    """Split a reactive-split side into connected components using un-severed edges and shared parent ports."""
+    entities: list[tuple[str, int]] = [("r", r) for r in sorted(side_core)] + [
+        ("c", i) for i in range(len(side_children))
+    ]
+    if len(entities) <= 1:
+        return [(frozenset(side_core), list(side_children))]
+
+    severed_pair_set = {frozenset(e) for e in severed_edges}
+    owner: dict[int, tuple[str, int]] = {r: ("r", r) for r in side_core}
+    for idx, sc in enumerate(side_children):
+        for r in _collect_subtree_rooms(sc):
+            owner[r] = ("c", idx)
+
+    adj: dict[tuple[str, int], set[tuple[str, int]]] = collections.defaultdict(set)
+    for edge in graph.edges:
+        if edge.cut:
+            continue
+        if frozenset({edge.src, edge.dst}) in severed_pair_set:
+            continue
+        if _safe_displacement(edge) is None:
+            continue
+        o_src = owner.get(edge.src)
+        o_dst = owner.get(edge.dst)
+        if o_src is not None and o_dst is not None:
+            if o_src != o_dst:
+                adj[o_src].add(o_dst)
+                adj[o_dst].add(o_src)
+        elif o_src is not None and edge.dst in parent_attach_rooms:
+            p_node = ("p", edge.dst)
+            adj[o_src].add(p_node)
+            adj[p_node].add(o_src)
+        elif o_dst is not None and edge.src in parent_attach_rooms:
+            p_node = ("p", edge.src)
+            adj[o_dst].add(p_node)
+            adj[p_node].add(o_dst)
+
+    for idx, sc in enumerate(side_children):
+        c_node = ("c", idx)
+        for bp in get_child_boundary_ports(sc):
+            o_bp = owner.get(bp)
+            if o_bp is not None and o_bp != c_node:
+                adj[c_node].add(o_bp)
+                adj[o_bp].add(c_node)
+            else:
+                p_node = ("p", bp)
+                if p_node in adj:
+                    adj[c_node].add(p_node)
+                    adj[p_node].add(c_node)
+
+    visited: set[tuple[str, int]] = set()
+    components: list[tuple[tuple[int, list[int]], frozenset[int], list[SolveTreeNode]]] = []
+    for start in entities:
+        if start in visited:
+            continue
+        queue = collections.deque([start])
+        visited.add(start)
+        comp_rooms: set[int] = set()
+        comp_child_indices: set[int] = set()
+        while queue:
+            cur = queue.popleft()
+            kind, val = cur
+            if kind == "r":
+                comp_rooms.add(val)
+            elif kind == "c":
+                comp_child_indices.add(val)
+            for nxt in adj.get(cur, ()):
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        if not comp_rooms and not comp_child_indices:
+            continue
+        comp_children = [side_children[i] for i in sorted(comp_child_indices)]
+        comp_subtree = set(comp_rooms)
+        for sc in comp_children:
+            comp_subtree |= _collect_subtree_rooms(sc)
+        sort_key = (min(comp_subtree) if comp_subtree else -1, sorted(comp_rooms))
+        components.append((sort_key, frozenset(comp_rooms), comp_children))
+
+    if len(components) <= 1:
+        return [(frozenset(side_core), list(side_children))]
+    components.sort(key=lambda item: item[0])
+    return [(c_rooms, c_children) for _, c_rooms, c_children in components]
+
+
 def split_child_along_direction(
     child: SolveTreeNode,
     s_rooms: set[int],
@@ -1849,8 +2047,8 @@ def split_child_along_direction(
     parent_attach_rooms: set[int],
     graph: LayoutGraph,
     split_tag: str,
-) -> tuple[SolveTreeNode, SolveTreeNode, list[SolveTreeNode]] | None:
-    """Split child into (piece_S, piece_T) along a directional edge cut-set separating S from T."""
+) -> tuple[tuple[SolveTreeNode, ...], list[SolveTreeNode]] | None:
+    """Split child into connected piece nodes along a directional edge cut-set separating S from T."""
     cut_res = _find_directional_cut(
         child=child,
         s_rooms=s_rooms,
@@ -1873,31 +2071,36 @@ def split_child_along_direction(
     ) = cut_res
 
     orig_root_id = str(child.metadata.get("reactive_split_origin") or child.node_id)
-    piece_s = _build_piece_node(
-        node_id=f"{child.node_id}__{split_tag}_S",
-        orig_child=child,
-        rooms=frozenset(side_s_core),
-        sub_children=children_s,
-        parent_attach_rooms=parent_attach_rooms,
-        sibling_rooms=subtree_t,
-        severed_edges=severed_edges,
-        graph=graph,
-        orig_root_id=orig_root_id,
-        extra_source_nodes=unpacked_nodes,
+    s_comps = _partition_side_connected_components(
+        side_s_core, children_s, parent_attach_rooms, severed_edges, graph
     )
-    piece_t = _build_piece_node(
-        node_id=f"{child.node_id}__{split_tag}_T",
-        orig_child=child,
-        rooms=frozenset(side_t_core),
-        sub_children=children_t,
-        parent_attach_rooms=parent_attach_rooms,
-        sibling_rooms=subtree_s,
-        severed_edges=severed_edges,
-        graph=graph,
-        orig_root_id=orig_root_id,
-        extra_source_nodes=unpacked_nodes,
+    t_comps = _partition_side_connected_components(
+        side_t_core, children_t, parent_attach_rooms, severed_edges, graph
     )
-    return piece_s, piece_t, unpacked_nodes
+    all_subtree = subtree_s | subtree_t
+
+    pieces: list[SolveTreeNode] = []
+    for label, comps in (("S", s_comps), ("T", t_comps)):
+        for idx, (comp_rooms, comp_children) in enumerate(comps):
+            suffix = label if idx == 0 else f"{label}_c{idx}"
+            comp_subtree = set(comp_rooms)
+            for sc in comp_children:
+                comp_subtree |= _collect_subtree_rooms(sc)
+            pieces.append(
+                _build_piece_node(
+                    node_id=f"{child.node_id}__{split_tag}_{suffix}",
+                    orig_child=child,
+                    rooms=comp_rooms,
+                    sub_children=comp_children,
+                    parent_attach_rooms=parent_attach_rooms,
+                    sibling_rooms=all_subtree - comp_subtree,
+                    severed_edges=severed_edges,
+                    graph=graph,
+                    orig_root_id=orig_root_id,
+                    extra_source_nodes=unpacked_nodes,
+                )
+            )
+    return tuple(pieces), unpacked_nodes
 
 
 __all__ = [

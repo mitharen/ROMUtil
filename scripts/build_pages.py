@@ -154,9 +154,10 @@ SMAUG_COMPOSITE_SHOWCASE_AREAS = (
 
 _TBAMUD_MIDGAARD_REGION_FILES = (
     "30.wld", "9.wld", "12.wld", "15.wld", "25.wld", "26.wld", "31.wld", "32.wld",
-    "33.wld", "35.wld", "36.wld", "40.wld", "41.wld", "54.wld", "55.wld", "56.wld",
-    "60.wld", "61.wld", "62.wld", "63.wld", "64.wld", "65.wld", "79.wld", "150.wld",
-    "343.wld", "346.wld",
+    "33.wld", "35.wld", "36.wld", "40.wld", "41.wld", "50.wld", "51.wld", "52.wld",
+    "53.wld", "54.wld", "55.wld", "56.wld", "60.wld", "61.wld", "62.wld", "63.wld",
+    "64.wld", "65.wld", "70.wld", "71.wld", "72.wld", "73.wld", "79.wld", "120.wld",
+    "150.wld", "186.wld", "343.wld", "346.wld",
 )
 
 _KAAN_CONTINENT_FILES = (

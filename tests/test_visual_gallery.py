@@ -221,8 +221,37 @@ class TestGalleryAssetsGeneration:
             "detta_region",
             "sanctus",
         }
+        assert len(_TBAMUD_MIDGAARD_REGION_FILES) == 36
+        for required_zone in (
+            "50.wld",
+            "51.wld",
+            "52.wld",
+            "53.wld",
+            "120.wld",
+            "70.wld",
+            "71.wld",
+            "72.wld",
+            "73.wld",
+            "186.wld",
+        ):
+            assert required_zone in _TBAMUD_MIDGAARD_REGION_FILES
         for c in tba_comp:
             assert isinstance(c[2], list) and all(p.parent == tbamud_dir and p.is_file() for p in c[2])
+            if c[1] == "tbamud_midgaard_region":
+                tba_mid_names = {p.name for p in c[2]}
+                assert len(tba_mid_names) == 36
+                assert {
+                    "50.wld",
+                    "51.wld",
+                    "52.wld",
+                    "53.wld",
+                    "120.wld",
+                    "70.wld",
+                    "71.wld",
+                    "72.wld",
+                    "73.wld",
+                    "186.wld",
+                }.issubset(tba_mid_names)
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
             "tbamud_midgaard_region",

@@ -24,6 +24,7 @@ class SolvedClusterExtraction:
     raw_child_offsets: Mapping[str, tuple[int, int, int]]
     solver_status: SolverStatus
     raw_port_coords: Mapping[int, tuple[int, int, int]] = field(default_factory=dict)
+    deferred_sheared_polish: bool = False
 
 
 def _is_valid_solver_status(results: Any) -> bool:
@@ -115,6 +116,8 @@ def solve_and_extract(
 
     if solver_options:
         for opt_key, opt_val in solver_options.items():
+            if solver_name == "cbc" and opt_key == "threads" and opt_val == 1:
+                continue
             solver.options[opt_key] = opt_val
 
     supports_warmstart = (

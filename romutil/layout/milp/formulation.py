@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -848,6 +848,30 @@ class ClusterFormulation:
             ).items()
             if key not in self._warp_ramp_slack_keys
         )
+
+    def has_nonzero_planar_shear_for_children(
+        self,
+        extraction: SolvedClusterExtraction | None,
+        child_ids: Collection[str],
+    ) -> bool:
+        """Return True if any non-warp-ramp planar edge touching child_ids carries nonzero shear."""
+        if not self.has_transverse_slack() or not child_ids:
+            return False
+        edge_by_id = {ae.edge_id: ae for ae in self.inventory.active_edges}
+        for (edge_id, axis), (p, m) in self._compute_canonical_transverse_shear(
+            extraction, unfixed_only=True
+        ).items():
+            if p + m <= 0 or (edge_id, axis) in self._warp_ramp_slack_keys:
+                continue
+            ae = edge_by_id.get(edge_id)
+            if ae is None or ae.edge_id.startswith("sp_"):
+                continue
+            dx, dy, dz = ae.direction
+            if dz != 0 or abs(dx) + abs(dy) != 1:
+                continue
+            if any(cid in child_ids for cid in ae.associated_children):
+                return True
+        return False
 
     @contextmanager
     def fixed_transverse_slack_stretch_polish(

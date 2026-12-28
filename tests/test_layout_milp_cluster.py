@@ -8896,3 +8896,575 @@ class TestSurfaceSeparationEndToEnd:
         ):
             res4 = solve_cluster_with_cutting_planes(form4, node, options=LayoutOptions(timeout_seconds=10))
         assert res4 == ext_surf
+
+
+class TestSmallClusterAndSpeculativeBounds:
+    """Tests for small-cluster threading, Stage-2 gap relaxation, iter-0 planar gating, and unit-crossing caps."""
+
+    def test_small_cluster_uses_single_thread_across_all_passes(self) -> None:
+        """Clusters with n_entities <= 20 request threads=1 on Pass 0, intermediate, and CONVERGENCE passes."""
+        from romutil.layout.milp.cluster import SolvedClusterExtraction, solve_cluster_with_cutting_planes
+
+        mock_formulation = MagicMock()
+        mock_formulation.clearance_builder.inject_clearance_cuts.return_value = 1
+
+        for n_rooms, expected in ((20, [1, 1, 1]), (50, [4, 1, 4]), (51, [4, 4, 4])):
+            node = SolveTreeNode(
+                node_id=f"small_th_{n_rooms}",
+                node_type=TreeNodeType.RIGID_CLUSTER,
+                rooms=frozenset(range(1, n_rooms + 1)),
+            )
+            solve_calls: list[dict[str, Any]] = []
+            det_idx = 0
+
+            def mock_solve(*args: Any, **kwargs: Any) -> SolvedClusterExtraction:
+                solve_calls.append(kwargs)
+                return SolvedClusterExtraction(
+                    raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 0)},
+                    raw_child_offsets={},
+                    solver_status=SolverStatus.OPTIMAL,
+                )
+
+            def mock_detect(*args: Any, **kwargs: Any) -> list[ClearanceViolation]:
+                nonlocal det_idx
+                det_idx += 1
+                if det_idx == 1:
+                    return [ClearanceViolation(category="parent_room", item_a=1, item_b=2)]
+                return []
+
+            with (
+                patch("romutil.layout.milp.cluster.os.cpu_count", return_value=8),
+                patch("time.monotonic", side_effect=[float(i) for i in range(10)]),
+                patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=mock_solve),
+                patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_detect),
+            ):
+                solve_cluster_with_cutting_planes(
+                    formulation=mock_formulation,
+                    node=node,
+                    options=LayoutOptions(),
+                    total_cluster_budget=100.0,
+                )
+
+            assert [c["solver_options"]["threads"] for c in solve_calls] == expected
+
+    def test_stage2_relaxes_intermediate_ratio_gap_only_with_slack_and_unset_option(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stage-2 relaxes intermediate ratioGap to >=0.50 when has_slack is True and intermediate_ratio_gap is None."""
+        from romutil.layout.milp.cluster import SolvedClusterExtraction, solve_cluster_with_cutting_planes
+        from romutil.layout.milp.formulation import ClusterFormulation
+
+        child = SolveTreeNode(node_id="c", node_type=TreeNodeType.RIGID_CLUSTER, rooms=frozenset({2}))
+        node = SolveTreeNode(
+            node_id="n_gap",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(child,),
+        )
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1,),
+            children=(child,),
+            child_solutions={
+                "c": NodeSolution(
+                    node_id="c",
+                    local_coordinates={2: Coord3D(0, 0, 0)},
+                    sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0),),
+                    port_coordinates={2: Coord3D(0, 0, 0)},
+                )
+            },
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="e1",
+                    src=1,
+                    dst=("c", 2),
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset({"c"}),
+                    allow_transverse_slack=True,
+                ),
+            ),
+        )
+        ext = SolvedClusterExtraction({1: (0, 0, 0)}, {"c": (0, 1, 0)}, SolverStatus.FEASIBLE)
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+
+        def _run(options: LayoutOptions, *, escalate_to_stage2: bool) -> list[float]:
+            form = formulate_cluster_model(inv)
+            gaps: list[float] = []
+            seq = (
+                [LayoutInfeasibleError("s0"), ext, ext, ext]
+                if escalate_to_stage2
+                else [ext, ext, ext]
+            )
+            idx = {"i": 0}
+            det_idx = {"i": 0}
+
+            def mock_solve(*args: Any, **kwargs: Any) -> SolvedClusterExtraction:
+                gaps.append(kwargs["solver_options"]["ratioGap"])
+                val = seq[idx["i"]]
+                idx["i"] += 1
+                if isinstance(val, Exception):
+                    raise val
+                return val
+
+            def mock_detect(*args: Any, **kwargs: Any) -> list[ClearanceViolation]:
+                det_idx["i"] += 1
+                return [phys_v] if det_idx["i"] == 1 else []
+
+            monkeypatch.setattr(ClusterFormulation, "unlock_vertical_transverse_slack", lambda _self: False)
+            monkeypatch.setattr(ClusterFormulation, "unlock_horizontal_transverse_slack", lambda _self: True)
+            with (
+                patch("time.monotonic", side_effect=[float(i) for i in range(25)]),
+                patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=mock_solve),
+                patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_detect),
+                patch.object(form.clearance_builder, "inject_clearance_cuts", return_value=1),
+            ):
+                solve_cluster_with_cutting_planes(
+                    formulation=form,
+                    node=node,
+                    options=options,
+                    total_cluster_budget=100.0,
+                )
+            return gaps
+
+        # Positive: has_slack + slack_stage >= 2 + intermediate_ratio_gap=None -> >= 0.50 on intermediate pass.
+        gaps_s2 = _run(LayoutOptions(ratio_gap=0.05), escalate_to_stage2=True)
+        assert gaps_s2[2] == 0.50
+        # Negative 1: slack_stage == 0 keeps 0.05.
+        gaps_s0 = _run(LayoutOptions(ratio_gap=0.05), escalate_to_stage2=False)
+        assert gaps_s0[1] == 0.05
+        # Negative 2: explicit intermediate_ratio_gap is preserved even at slack_stage >= 2.
+        gaps_exp = _run(LayoutOptions(ratio_gap=0.05, intermediate_ratio_gap=0.12), escalate_to_stage2=True)
+        assert gaps_exp[2] == 0.12
+
+        # Negative 3: non-slack large cluster (slack_stage defaults to 3 with has_slack=False) stays at 0.20, not 0.50.
+        large_node = SolveTreeNode(
+            node_id="n_noslack",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset(range(1, 25)),
+        )
+        mock_form = MagicMock()
+        mock_form.clearance_builder.inject_clearance_cuts.return_value = 1
+        noslack_gaps: list[float] = []
+        d_i = {"i": 0}
+
+        def mock_solve_ns(*args: Any, **kwargs: Any) -> SolvedClusterExtraction:
+            noslack_gaps.append(kwargs["solver_options"]["ratioGap"])
+            return SolvedClusterExtraction({1: (0, 0, 0)}, {}, SolverStatus.OPTIMAL)
+
+        def mock_detect_ns(*args: Any, **kwargs: Any) -> list[ClearanceViolation]:
+            d_i["i"] += 1
+            return [phys_v] if d_i["i"] == 1 else []
+
+        with (
+            patch("time.monotonic", side_effect=[float(i) for i in range(10)]),
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=mock_solve_ns),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_detect_ns),
+        ):
+            solve_cluster_with_cutting_planes(
+                formulation=mock_form,
+                node=large_node,
+                options=LayoutOptions(ratio_gap=0.05),
+                total_cluster_budget=200.0,
+            )
+        assert noslack_gaps == [0.05, 0.20, 0.05]
+
+    def test_allow_iter0_planar_escalation_blocks_stage2_at_iter0_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """allow_iter0_planar_escalation=False blocks Stage 2/3 at iteration 0 while allowing Stage 1 and iteration > 0."""
+        from romutil.layout.milp.cluster import SolvedClusterExtraction, solve_cluster_with_cutting_planes
+        from romutil.layout.milp.formulation import ClusterFormulation
+
+        child = SolveTreeNode(node_id="c", node_type=TreeNodeType.RIGID_CLUSTER, rooms=frozenset({2}))
+        node = SolveTreeNode(
+            node_id="n_iter0",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(child,),
+        )
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1,),
+            children=(child,),
+            child_solutions={
+                "c": NodeSolution(
+                    node_id="c",
+                    local_coordinates={2: Coord3D(0, 0, 0)},
+                    sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0),),
+                    port_coordinates={2: Coord3D(0, 0, 0)},
+                )
+            },
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="e1",
+                    src=1,
+                    dst=("c", 2),
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset({"c"}),
+                    allow_transverse_slack=True,
+                ),
+            ),
+        )
+
+        # Positive: Iteration 0 infeasible with Stage 1 available -> Stage 1 runs, Stage 2 is blocked.
+        stages: list[str] = []
+        monkeypatch.setattr(
+            ClusterFormulation,
+            "unlock_vertical_transverse_slack",
+            lambda _self: stages.append("v") or True,
+        )
+        monkeypatch.setattr(
+            ClusterFormulation,
+            "unlock_horizontal_transverse_slack",
+            lambda _self: stages.append("h") or True,
+        )
+        form1 = formulate_cluster_model(inv)
+        with patch(
+            "romutil.layout.milp.cluster.solve_and_extract",
+            side_effect=[LayoutInfeasibleError("s0"), LayoutInfeasibleError("s1")],
+        ):
+            with pytest.raises(LayoutInfeasibleError):
+                solve_cluster_with_cutting_planes(
+                    formulation=form1,
+                    node=node,
+                    options=LayoutOptions(timeout_seconds=10),
+                    allow_iter0_planar_escalation=False,
+                )
+        assert stages == ["v"]
+
+        # Negative: Iteration > 0 still escalates to Stage 2 even when allow_iter0_planar_escalation=False.
+        stages.clear()
+        form2 = formulate_cluster_model(inv)
+        ext_ok = SolvedClusterExtraction({1: (0, 0, 0)}, {"c": (0, 1, 0)}, SolverStatus.OPTIMAL)
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+        det_calls = {"i": 0}
+
+        def mock_det(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            det_calls["i"] += 1
+            return [phys_v] if det_calls["i"] == 1 else []
+
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[ext_ok, LayoutInfeasibleError("s0"), LayoutInfeasibleError("s1"), ext_ok, ext_ok],
+            ),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_det),
+            patch.object(form2.clearance_builder, "inject_clearance_cuts", return_value=1),
+        ):
+            res = solve_cluster_with_cutting_planes(
+                formulation=form2,
+                node=node,
+                options=LayoutOptions(timeout_seconds=10),
+                allow_iter0_planar_escalation=False,
+            )
+        assert res == ext_ok
+        assert stages == ["v", "h"]
+
+    def test_speculative_stage2_churn_circuit_breaker_positive_and_negative(self) -> None:
+        """Speculative Stage-2 churn aborts after 2 timeouts with no physical incumbent only when defer_sheared_polish_children is set."""
+        from romutil.layout.milp.cluster import (
+            SolvedClusterExtraction,
+            UnresolvableCollisionError,
+            solve_cluster_with_cutting_planes,
+        )
+
+        child = SolveTreeNode(node_id="c", node_type=TreeNodeType.RIGID_CLUSTER, rooms=frozenset({2}))
+        node = SolveTreeNode(
+            node_id="n_churn",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1}),
+            children=(child,),
+        )
+        inv = ClusterInventory(
+            node=node,
+            rooms=(1,),
+            children=(child,),
+            child_solutions={
+                "c": NodeSolution(
+                    node_id="c",
+                    local_coordinates={2: Coord3D(0, 0, 0)},
+                    sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0),),
+                    port_coordinates={2: Coord3D(0, 0, 0)},
+                )
+            },
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge(
+                    edge_id="e1",
+                    src=1,
+                    dst=("c", 2),
+                    direction=(0, 1, 0),
+                    min_length=1,
+                    associated_rooms=frozenset({1, 2}),
+                    associated_children=frozenset({"c"}),
+                    allow_transverse_slack=True,
+                ),
+            ),
+        )
+        ext_ok = SolvedClusterExtraction({1: (0, 0, 0)}, {"c": (0, 1, 0)}, SolverStatus.OPTIMAL)
+        ext_to_shear = SolvedClusterExtraction({1: (0, 0, 0)}, {"c": (1, 1, 0)}, SolverStatus.TIMEOUT)
+        phys_v = ClearanceViolation(category="room_child", item_a=1, item_b=("c", 0))
+
+        # Positive: defer_sheared_polish_children set -> aborts on 2nd Stage-2 timeout with unresolved physical collision.
+        form_pos = formulate_cluster_model(inv)
+        det_pos = {"i": 0}
+
+        def mock_det_pos(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            det_pos["i"] += 1
+            return [phys_v]
+
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[ext_ok, LayoutInfeasibleError("s0"), ext_to_shear, ext_to_shear],
+            ),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_det_pos),
+            patch.object(form_pos.clearance_builder, "inject_clearance_cuts", return_value=1),
+        ):
+            with pytest.raises(UnresolvableCollisionError) as exc_info:
+                solve_cluster_with_cutting_planes(
+                    formulation=form_pos,
+                    node=node,
+                    options=LayoutOptions(timeout_seconds=10),
+                    defer_sheared_polish_children=frozenset({"c"}),
+                )
+        assert exc_info.value.speculative_stage2_abort is True
+        assert exc_info.value.collisions == (phys_v,)
+
+        # Negative: defer_sheared_polish_children=None -> does NOT abort after 2 Stage-2 timeouts; converges cleanly.
+        form_neg = formulate_cluster_model(inv)
+        det_neg = {"i": 0}
+
+        def mock_det_neg(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            det_neg["i"] += 1
+            return [phys_v] if det_neg["i"] <= 3 else []
+
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[ext_ok, LayoutInfeasibleError("s0"), ext_to_shear, ext_to_shear, ext_ok, ext_ok],
+            ),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_det_neg),
+            patch.object(form_neg.clearance_builder, "inject_clearance_cuts", return_value=1),
+        ):
+            res = solve_cluster_with_cutting_planes(
+                formulation=form_neg,
+                node=node,
+                options=LayoutOptions(timeout_seconds=10),
+                defer_sheared_polish_children=None,
+            )
+        assert res == ext_ok
+
+    def test_unit_crossing_round_and_time_caps(self) -> None:
+        """Optional unit-edge crossing refinement stops after 5 rounds or 15s cap and preserves verified incumbent."""
+        from romutil.layout.milp.cluster import SolvedClusterExtraction, solve_cluster_with_cutting_planes
+
+        node = SolveTreeNode(
+            node_id="unit_cap_node",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4}),
+        )
+        ae_x = ActiveEdge("int_1_2", 1, 2, (1, 0, 0), min_length=1, associated_rooms=frozenset({1, 2}), associated_children=frozenset())
+        ae_y = ActiveEdge("int_3_4", 3, 4, (0, 1, 0), min_length=1, associated_rooms=frozenset({3, 4}), associated_children=frozenset())
+        unit_v = ClearanceViolation(category="corridor_crossing", item_a=0, item_b=1)
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+        ext_ok = SolvedClusterExtraction({1: (0, 0, 0), 2: (1, 0, 0)}, {}, SolverStatus.OPTIMAL)
+
+        # Case 1: Round cap stops injecting after exactly 5 rounds when within 15s.
+        form1 = MagicMock()
+        form1.inventory.active_edges = (ae_x, ae_y)
+        injected1: list[int] = []
+        form1.clearance_builder.inject_clearance_cuts.side_effect = lambda viols, **_kw: (
+            injected1.append(len(viols)) or 1
+        )
+        with (
+            patch("time.monotonic", side_effect=[float(i) for i in range(40)]),
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_ok),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", return_value=[unit_v]),
+        ):
+            res1 = solve_cluster_with_cutting_planes(
+                formulation=form1,
+                node=node,
+                options=LayoutOptions(timeout_seconds=60),
+                total_cluster_budget=100.0,
+            )
+        assert res1 == ext_ok
+        assert len(injected1) == 5
+
+        # Case 2: Time cap stops repair on post-cap physical_collisions and returns verified incumbent.
+        form2 = MagicMock()
+        form2.inventory.active_edges = (ae_x, ae_y)
+        injected2: list[list[ClearanceViolation]] = []
+        form2.clearance_builder.inject_clearance_cuts.side_effect = lambda viols, **_kw: (
+            injected2.append(list(viols)) or 1
+        )
+        det_seq = [[unit_v], [phys_v]]
+        d_idx = {"i": 0}
+
+        def mock_det2(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            v = det_seq[min(d_idx["i"], len(det_seq) - 1)]
+            d_idx["i"] += 1
+            return v
+
+        # t_start=0.0; iter 0 elapsed=1.0 -> injects unit_v (start_elapsed=1.0); iter 1 pre-solve=5.0, post-solve=20.0 (>= 1.0 + 15.0) -> stops on phys_v.
+        with (
+            patch("time.monotonic", side_effect=[0.0, 1.0, 5.0, 20.0]),
+            patch("romutil.layout.milp.cluster.solve_and_extract", return_value=ext_ok),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=mock_det2),
+        ):
+            res2 = solve_cluster_with_cutting_planes(
+                formulation=form2,
+                node=node,
+                options=LayoutOptions(timeout_seconds=60),
+                total_cluster_budget=100.0,
+            )
+        assert res2 == ext_ok
+        assert injected2 == [[unit_v]]
+
+    def test_surface_batch_limit_recovers_after_single_skip_and_confirmed_batches(self) -> None:
+        """surface_batch_limit resets to full batching on single-pair skip and doubles on confirmed pending batches."""
+        from types import SimpleNamespace
+        from romutil.layout.milp.cluster import SolvedClusterExtraction, solve_cluster_with_cutting_planes
+
+        node = SolveTreeNode(
+            node_id="surf_aimd_node",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4}),
+        )
+        surf_v = ClearanceViolation(category="surface_room", item_a=1, item_b=2)
+        ext_ok = SolvedClusterExtraction({1: (0, 0, 0)}, {}, SolverStatus.OPTIMAL)
+
+        def _make_form(batch_sizes_on_inject: list[int]) -> tuple[MagicMock, list[int]]:
+            form = MagicMock()
+            cb = form.clearance_builder
+            cb._surface_cut_batches = []
+            cb.unsatisfiable_collisions = []
+            cb.filter_actionable_surface_violations.side_effect = lambda vs: list(vs)
+            recorded_caps: list[int] = []
+            inj_idx = {"i": 0}
+
+            def _inject(viols: Any, *, max_cuts_per_pass: int = 20, **_kw: Any) -> int:
+                is_surface = any(
+                    str(getattr(v, "category", "")).startswith("surface_") for v in viols
+                )
+                if not is_surface:
+                    return 1
+                recorded_caps.append(max_cuts_per_pass)
+                sz = (
+                    batch_sizes_on_inject[inj_idx["i"]]
+                    if inj_idx["i"] < len(batch_sizes_on_inject)
+                    else 1
+                )
+                inj_idx["i"] += 1
+                cb._surface_cut_batches.append(
+                    SimpleNamespace(
+                        surface_norm_keys=tuple((k, k + 1) for k in range(sz)),
+                        confirmed=False,
+                    )
+                )
+                return sz
+
+            def _rollback(*, mark_skipped: bool) -> int:
+                if cb._surface_cut_batches:
+                    cb._surface_cut_batches.pop()
+                return 1
+
+            def _confirm() -> None:
+                if cb._surface_cut_batches:
+                    cb._surface_cut_batches[-1].confirmed = True
+
+            cb.inject_clearance_cuts.side_effect = _inject
+            cb.rollback_last_surface_batch.side_effect = _rollback
+            cb.confirm_pending_surface_batch.side_effect = _confirm
+            return form, recorded_caps
+
+        # Case 1: multi-pair rollback narrows to 1; subsequent single-pair rollback skips & resets to full cap (12).
+        form1, caps1 = _make_form([3, 1, 3])
+        solve_seq1 = [ext_ok, LayoutInfeasibleError("batch"), ext_ok, LayoutInfeasibleError("single"), ext_ok, ext_ok, ext_ok]
+        det_seq1 = [[surf_v], [surf_v], [surf_v], []]
+        d1 = {"i": 0}
+
+        def _det1(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            v = det_seq1[min(d1["i"], len(det_seq1) - 1)]
+            d1["i"] += 1
+            return v
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=solve_seq1),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=_det1),
+        ):
+            res1 = solve_cluster_with_cutting_planes(
+                formulation=form1,
+                node=node,
+                options=LayoutOptions(timeout_seconds=60, max_cuts_per_pass=12),
+                total_cluster_budget=100.0,
+            )
+        assert res1 == ext_ok
+        assert caps1 == [12, 1, 12]
+
+        # Case 2: narrowed limit doubles on each confirmed pending batch (1 -> 2 -> 4 -> 8 -> None/12).
+        form2, caps2 = _make_form([3, 1, 2, 4, 8, 12])
+        solve_seq2 = [ext_ok, LayoutInfeasibleError("batch"), ext_ok, ext_ok, ext_ok, ext_ok, ext_ok, ext_ok, ext_ok]
+        det_seq2 = [[surf_v], [surf_v], [surf_v], [surf_v], [surf_v], [surf_v], []]
+        d2 = {"i": 0}
+
+        def _det2(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            v = det_seq2[min(d2["i"], len(det_seq2) - 1)]
+            d2["i"] += 1
+            return v
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=solve_seq2),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=_det2),
+        ):
+            res2 = solve_cluster_with_cutting_planes(
+                formulation=form2,
+                node=node,
+                options=LayoutOptions(timeout_seconds=60, max_cuts_per_pass=12),
+                total_cluster_budget=100.0,
+            )
+        assert res2 == ext_ok
+        assert caps2 == [12, 1, 2, 4, 8, 12]
+
+        # Negative check: no pending batch (empty _surface_cut_batches after rollback) does NOT double limit on next surface call.
+        form3, caps3 = _make_form([3, 1])
+        solve_seq3 = [ext_ok, LayoutInfeasibleError("batch"), ext_ok, ext_ok, ext_ok, ext_ok]
+        phys_v = ClearanceViolation(category="parent_room", item_a=1, item_b=2)
+        det_seq3 = [[surf_v], [phys_v], [surf_v], []]
+        d3 = {"i": 0}
+
+        def _det3(*_args: Any, **_kwargs: Any) -> list[ClearanceViolation]:
+            v = det_seq3[min(d3["i"], len(det_seq3) - 1)]
+            d3["i"] += 1
+            return v
+
+        with (
+            patch("romutil.layout.milp.cluster.solve_and_extract", side_effect=solve_seq3),
+            patch("romutil.layout.milp.cluster.detect_cluster_collisions", side_effect=_det3),
+        ):
+            res3 = solve_cluster_with_cutting_planes(
+                formulation=form3,
+                node=node,
+                options=LayoutOptions(timeout_seconds=60, max_cuts_per_pass=12),
+                total_cluster_budget=100.0,
+            )
+        assert res3 == ext_ok
+        assert caps3 == [12, 1]
