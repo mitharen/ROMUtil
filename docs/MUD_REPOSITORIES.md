@@ -200,7 +200,7 @@ The following table catalogs verified, publicly accessible open-source GitHub re
   ```
   - Room terminates with `S` (Stop/Section sentinel).
   - In CircleMUD 3.1, `room_flags` is a lowercase alphabetical bitvector (e.g. `cdeh`) or an integer.
-  - In tbaMUD, the room parameter line is extended to 6 fields: `<zone> <room_flags> <sector> <max_occupants> <min_level> <max_level>`.
+  - In tbaMUD, the room parameter line is extended to 6 fields: `<zone> <room_flags_0> <room_flags_1> <room_flags_2> <room_flags_3> <sector>`.
 
 ### 4.5. Derivations: SMAUG, ANATOLIA, ACK!MUD
 - **SMAUG (Realms of Despair / SmaugFUSS)**:

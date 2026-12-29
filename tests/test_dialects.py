@@ -1180,12 +1180,12 @@ class TestImportTimeTerrainNormalization:
         wld_text = """#400
 Sunken Vault~
 Deep underwater beneath the temple.~
-4 0 8 0 0 0
+4 0 0 0 0 9
 S
 #401
 Sky Perch~
 High above the clouds.~
-4 0 9 0 0 0
+4 0 0 0 0 8
 S
 #99999
 $~
@@ -1193,16 +1193,77 @@ $~
         area = Parser().parse(wld_text)
         assert area.dialect == AreaDialect.CIRCLE
         rooms = {r.vnum: r for r in area.rooms}
-        assert rooms[400].sector == 8 and rooms[400].terrain == TerrainType.UNDERWATER
-        assert rooms[401].sector == 9 and rooms[401].terrain == TerrainType.AIR
+        assert rooms[400].sector == 9 and rooms[400].terrain == TerrainType.UNDERWATER
+        assert rooms[401].sector == 8 and rooms[401].terrain == TerrainType.AIR
 
         wld_file = tmp_path / "4.wld"
         wld_file.write_text(wld_text, encoding="utf-8")
         dir_area = parse_circlemud_directory(tmp_path)
         dir_rooms = {r.vnum: r for r in dir_area.rooms}
         assert dir_area.dialect == AreaDialect.CIRCLE
-        assert dir_rooms[400].terrain == TerrainType.UNDERWATER
-        assert dir_rooms[401].terrain == TerrainType.AIR
+        assert dir_rooms[400].sector == 9 and dir_rooms[400].terrain == TerrainType.UNDERWATER
+        assert dir_rooms[401].sector == 8 and dir_rooms[401].terrain == TerrainType.AIR
+
+    def test_circle_wld_with_escaped_email_and_section_words_detected_as_circle(self):
+        text = """#100
+Builder Room~
+Mail me at user@@example.org or see
+#SPECIALS (in merc format)
+#ROOMS
+~
+1 0 0 0 0 1
+S
+$~
+"""
+        assert detect_dialect(text) == AreaDialect.CIRCLE
+        area = Parser().parse(text)
+        assert area.dialect == AreaDialect.CIRCLE
+        assert "user@@example.org" in area.rooms[0].description
+
+    def test_ack_colour_still_sanitized_and_detected(self):
+        content = (FIXTURES_DIR / "ackmud.are").read_text(encoding="latin-1")
+        assert detect_dialect(content) == AreaDialect.ACK
+        area = Parser().parse(content)
+        assert all("@@" not in r.name for r in area.rooms)
+        assert "@@" in normalize_dialect_buffer("x@@y", dialect=AreaDialect.CIRCLE)
+        assert "@@" not in normalize_dialect_buffer("x@@y", dialect=AreaDialect.ACK)
+
+    def test_tbamud_triggers_stripped_and_nowhere_exits_omitted(self):
+        text = """#100
+Room~
+Desc.
+T 12345 is only prose here
+~
+1 0 0 0 0 0
+D0
+~
+~
+0 -1 -1
+D1
+~
+~
+0 -1 101
+S
+T 500
+T 501
+#101
+Next~
+Desc.~
+1 0 0 0 0 0
+S
+$~
+"""
+        area = Parser().parse(text)
+        assert area.dialect == AreaDialect.CIRCLE
+        rooms = {r.vnum: r for r in area.rooms}
+        assert "T 12345 is only prose here" in rooms[100].description
+        assert [(e.direction, e.dst_vnum) for e in rooms[100].exits] == [(1, 101)]
+        assert not rooms[101].exits
+
+    def test_standalone_wld_without_terminator_parses(self):
+        text = "#100\nRoom~\nSee #MOBILES here.\n~\n1 0 0 0 0 0\nS\n$~\n"
+        area = Parser().parse(text, dialect="circle")
+        assert [r.vnum for r in area.rooms] == [100]
 
     def test_smaug_extended_sector_normalization(self):
         smaug_text = """#AREA Smaug Biomes~

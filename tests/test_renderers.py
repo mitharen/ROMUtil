@@ -1147,7 +1147,8 @@ class TestTerrainColoringAndSerialization:
         assert normalize_sector(9, AreaDialect.ROM) == TerrainType.AIR
         assert normalize_sector(9, AreaDialect.ENVY) == TerrainType.UNDERWATER
         assert normalize_sector(10, AreaDialect.ENVY) == TerrainType.AIR
-        assert normalize_sector(8, AreaDialect.CIRCLE) == TerrainType.UNDERWATER
+        assert normalize_sector(8, AreaDialect.CIRCLE) == TerrainType.AIR
+        assert normalize_sector(9, AreaDialect.CIRCLE) == TerrainType.UNDERWATER
         assert normalize_sector(8, AreaDialect.SMAUG) == TerrainType.UNDERWATER
         assert normalize_sector(14, AreaDialect.SMAUG) == TerrainType.LAVA
         assert normalize_sector(-1, AreaDialect.ROM) == TerrainType.UNKNOWN

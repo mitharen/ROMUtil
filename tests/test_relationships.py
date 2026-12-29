@@ -1536,7 +1536,7 @@ class TestStage3To5Relationships:
         )
         split_res = split_child_along_direction(c_outer, {4}, {5}, (1, 0, 0), {1}, g_shell, "s1")
         assert split_res is not None
-        piece_s, piece_t, unpacked = split_res
+        (piece_s, piece_t), unpacked = split_res
         assert [n.node_id for n in unpacked] == ["sc"]
         assert piece_s.metadata.get("axis_constraints") == (kept_ac,)
         assert "axis_constraints" not in piece_t.metadata

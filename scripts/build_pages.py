@@ -30,10 +30,12 @@ DEFAULT_CACHE_DIR = REPO_ROOT / ".corpus_cache"
 SHOWCASE_REPOS: dict[str, str] = {
     "quickmud": "QuickMUD",
     "smaugfuss": "SmaugFUSS",
+    "tbamud": "tbaMUD",
 }
 SHOWCASE_ENV_VARS: dict[str, str] = {
     "quickmud": "QUICKMUD_AREA_DIR",
     "smaugfuss": "SMAUGFUSS_AREA_DIR",
+    "tbamud": "TBAMUD_AREA_DIR",
 }
 
 # Curated showcase areas sourced from pinned upstream QuickMUD checkout (or local fallback)
@@ -150,6 +152,35 @@ SMAUG_COMPOSITE_SHOWCASE_AREAS = (
     ),
 )
 
+_TBAMUD_MIDGAARD_REGION_FILES = (
+    "30.wld", "9.wld", "12.wld", "15.wld", "25.wld", "26.wld", "31.wld", "32.wld",
+    "33.wld", "35.wld", "36.wld", "40.wld", "41.wld", "50.wld", "51.wld", "52.wld",
+    "53.wld", "54.wld", "55.wld", "56.wld", "60.wld", "61.wld", "62.wld", "63.wld",
+    "64.wld", "65.wld", "70.wld", "71.wld", "72.wld", "73.wld", "79.wld", "120.wld",
+    "150.wld", "186.wld", "343.wld", "346.wld",
+)
+
+_KAAN_CONTINENT_FILES = (
+    "257.wld", "252.wld", "253.wld", "255.wld", "256.wld", "258.wld", "259.wld",
+    "260.wld", "261.wld", "263.wld", "264.wld", "265.wld", "266.wld", "282.wld",
+    "289.wld", "299.wld", "315.wld", "316.wld", "317.wld", "318.wld", "319.wld",
+    "320.wld", "321.wld", "322.wld", "324.wld", "326.wld",
+)
+
+_CAMELOT_FILES = ("7.wld", "16.wld", "17.wld", "22.wld")
+
+_DETTA_REGION_FILES = ("11.wld", "19.wld", "27.wld", "118.wld")
+
+_SANCTUS_FILES = ("1.wld", "2.wld", "3.wld")
+
+TBAMUD_COMPOSITE_SHOWCASE_AREAS = (
+    ("tbaMUD / Composite", "tbamud_midgaard_region", _TBAMUD_MIDGAARD_REGION_FILES),
+    ("tbaMUD / Composite", "kaan_continent", _KAAN_CONTINENT_FILES),
+    ("tbaMUD / Composite", "camelot", _CAMELOT_FILES),
+    ("tbaMUD / Composite", "detta_region", _DETTA_REGION_FILES),
+    ("tbaMUD / Composite", "sanctus", _SANCTUS_FILES),
+)
+
 
 class CandidateArea(tuple):
     """Represents a discovered candidate area or composite cluster for gallery page generation.
@@ -215,7 +246,7 @@ def fetch_showcase_areas(
 ) -> dict[str, Path]:
     """Ensure pinned upstream showcase repositories are checked out into cache_dir.
 
-    Respects QUICKMUD_AREA_DIR / SMAUGFUSS_AREA_DIR environment overrides when they
+    Respects QUICKMUD_AREA_DIR / SMAUGFUSS_AREA_DIR / TBAMUD_AREA_DIR environment overrides when they
     point to an existing directory, skipping network checkout for that source.
     """
     target_cache = cache_dir if cache_dir is not None else DEFAULT_CACHE_DIR
@@ -258,10 +289,13 @@ def resolve_showcase_source_dirs(source_key: str, cache_dir: Path | None = None)
         dirs.append(Path(env_val))
 
     dirs.append(get_cached_repo_area_dir(source_key, cache_dir))
-    sibling_name = "QuickMUD" if source_key == "quickmud" else "SmaugFUSS"
-    dirs.append(REPO_ROOT.parent / sibling_name / "area")
-    fixture_subdir = "areas" if source_key == "quickmud" else "smaug"
-    dirs.append(REPO_ROOT / "tests" / "fixtures" / fixture_subdir)
+    if source_key == "tbamud":
+        dirs.append(REPO_ROOT.parent / "tbamud" / "lib" / "world" / "wld")
+    else:
+        sibling_name = "QuickMUD" if source_key == "quickmud" else "SmaugFUSS"
+        dirs.append(REPO_ROOT.parent / sibling_name / "area")
+        fixture_subdir = "areas" if source_key == "quickmud" else "smaug"
+        dirs.append(REPO_ROOT / "tests" / "fixtures" / fixture_subdir)
     return dirs
 
 
@@ -372,6 +406,17 @@ def resolve_candidate_areas(
             "SmaugFUSS",
             SMAUG_SHOWCASE_AREAS,
             SMAUG_COMPOSITE_SHOWCASE_AREAS,
+            cache_dir=cache_dir,
+        )
+    )
+
+    # Discover tbaMUD split-world composite clusters (lib/world/wld with sibling zon/)
+    candidates.extend(
+        _discover_source_candidates(
+            "tbamud",
+            "tbaMUD",
+            (),
+            TBAMUD_COMPOSITE_SHOWCASE_AREAS,
             cache_dir=cache_dir,
         )
     )

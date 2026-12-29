@@ -403,6 +403,43 @@ class TestSolveAndExtract:
                 assert mock_solver_mt.options["threads"] == 1
                 assert mock_solver_mt.options["feasibilityPump"] == "off"
 
+    def test_solve_and_extract_cbc_omits_threads_one_only(self) -> None:
+        """CBC omits explicit threads=1 to avoid pthread stalls, while keeping ratioGap, threads=4, and non-CBC threads=1."""
+        node = SolveTreeNode(node_id="n_th", node_type="leaf", rooms=frozenset({1}))
+        graph = _make_graph([1], [])
+        inv = inventory_cluster(node=node, child_solutions={}, graph=graph)
+        formulation = formulate_cluster_model(inventory=inv)
+
+        good_res = MagicMock()
+        good_res.solver.status = PyomoSolverStatus.ok
+        good_res.solver.termination_condition = TerminationCondition.optimal
+
+        def _run(solver_name: str, sopts: dict[str, Any]) -> dict[str, Any]:
+            mock_solver = MagicMock()
+            mock_solver.available.return_value = True
+            mock_solver.options = {}
+            mock_solver.solve.return_value = good_res
+            with patch("pyomo.environ.SolverFactory", return_value=mock_solver):
+                with patch("pyomo.environ.value", return_value=0):
+                    solve_and_extract(
+                        formulation=formulation,
+                        solver_name=solver_name,
+                        solver_options=sopts,
+                    )
+            return dict(mock_solver.options)
+
+        cbc_th1 = _run("cbc", {"threads": 1, "ratioGap": 0.05})
+        assert "threads" not in cbc_th1
+        assert cbc_th1["ratioGap"] == 0.05
+
+        cbc_th4 = _run("cbc", {"threads": 4, "ratioGap": 0.05})
+        assert cbc_th4["threads"] == 4
+        assert cbc_th4["ratioGap"] == 0.05
+
+        glpk_th1 = _run("glpk", {"threads": 1, "ratioGap": 0.05})
+        assert glpk_th1["threads"] == 1
+        assert glpk_th1["ratioGap"] == 0.05
+
 
 class TestStatusValidation:
     """Unit tests for _is_valid_solver_status helper."""

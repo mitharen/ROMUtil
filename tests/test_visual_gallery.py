@@ -181,8 +181,13 @@ class TestGalleryAssetsGeneration:
         from scripts.build_pages import (
             SHOWCASE_AREAS,
             SMAUG_SHOWCASE_AREAS,
+            _CAMELOT_FILES,
             _DARKHAVEN_REGION_FILES,
+            _DETTA_REGION_FILES,
+            _KAAN_CONTINENT_FILES,
             _MIDGAARD_REGION_FILES,
+            _SANCTUS_FILES,
+            _TBAMUD_MIDGAARD_REGION_FILES,
             generate_index_html,
             resolve_candidate_areas,
         )
@@ -195,10 +200,65 @@ class TestGalleryAssetsGeneration:
             "smaugfuss", (*SMAUG_SHOWCASE_AREAS, *_DARKHAVEN_REGION_FILES)
         )
 
+        tbamud_dir = require_showcase_area_dir(
+            "tbamud",
+            (
+                *_TBAMUD_MIDGAARD_REGION_FILES,
+                *_KAAN_CONTINENT_FILES,
+                *_CAMELOT_FILES,
+                *_DETTA_REGION_FILES,
+                *_SANCTUS_FILES,
+            ),
+        )
+
         candidates = resolve_candidate_areas()
-        assert len(candidates) == 12
+        assert len(candidates) == 17
+        tba_comp = [c for c in candidates if c[0] == "tbaMUD / Composite"]
+        assert {c[1] for c in tba_comp} == {
+            "tbamud_midgaard_region",
+            "kaan_continent",
+            "camelot",
+            "detta_region",
+            "sanctus",
+        }
+        assert len(_TBAMUD_MIDGAARD_REGION_FILES) == 36
+        for required_zone in (
+            "50.wld",
+            "51.wld",
+            "52.wld",
+            "53.wld",
+            "120.wld",
+            "70.wld",
+            "71.wld",
+            "72.wld",
+            "73.wld",
+            "186.wld",
+        ):
+            assert required_zone in _TBAMUD_MIDGAARD_REGION_FILES
+        for c in tba_comp:
+            assert isinstance(c[2], list) and all(p.parent == tbamud_dir and p.is_file() for p in c[2])
+            if c[1] == "tbamud_midgaard_region":
+                tba_mid_names = {p.name for p in c[2]}
+                assert len(tba_mid_names) == 36
+                assert {
+                    "50.wld",
+                    "51.wld",
+                    "52.wld",
+                    "53.wld",
+                    "120.wld",
+                    "70.wld",
+                    "71.wld",
+                    "72.wld",
+                    "73.wld",
+                    "186.wld",
+                }.issubset(tba_mid_names)
         candidate_names = {c[1] for c in candidates}
         assert candidate_names == {
+            "tbamud_midgaard_region",
+            "kaan_continent",
+            "camelot",
+            "detta_region",
+            "sanctus",
             "astral",
             "darkhaven_region",
             "darkhaven_region_hints",
@@ -444,6 +504,7 @@ class TestGalleryAssetsGeneration:
                 "ROM 2.4 / Composite",
                 "SmaugFUSS",
                 "SmaugFUSS / Composite",
+                "tbaMUD / Composite",
             )
             if isinstance(path, list):
                 assert all(p.is_file() for p in path)
@@ -1582,9 +1643,12 @@ class TestBuildTimeShowcaseCheckout:
 
         monkeypatch.delenv("QUICKMUD_AREA_DIR", raising=False)
         monkeypatch.delenv("SMAUGFUSS_AREA_DIR", raising=False)
+        monkeypatch.delenv("TBAMUD_AREA_DIR", raising=False)
 
         qm_entry = get_showcase_repo_entry("quickmud")
         sf_entry = get_showcase_repo_entry("smaugfuss")
+        tba_entry = get_showcase_repo_entry("tbamud")
+        assert tba_entry.name == "tbaMUD"
 
         def fake_clone(entry, cache_dir, verbose=False):
             repo_dir = cache_dir / entry.slug.replace("/", "_")
@@ -1594,8 +1658,9 @@ class TestBuildTimeShowcaseCheckout:
         with patch("scripts.build_pages.clone_or_checkout_repo", side_effect=fake_clone) as mock_clone:
             fetched = fetch_showcase_areas(cache_dir=tmp_path)
 
-        assert mock_clone.call_count == 2
-        assert [call.args[0] for call in mock_clone.call_args_list] == [qm_entry, sf_entry]
+        assert mock_clone.call_count == 3
+        assert [call.args[0] for call in mock_clone.call_args_list] == [qm_entry, sf_entry, tba_entry]
+        assert fetched["tbamud"] == tmp_path / tba_entry.slug.replace("/", "_") / tba_entry.area_path
         assert all(call.args[1] == tmp_path for call in mock_clone.call_args_list)
         assert fetched["quickmud"] == tmp_path / qm_entry.slug.replace("/", "_") / qm_entry.area_path
         assert fetched["smaugfuss"] == tmp_path / sf_entry.slug.replace("/", "_") / sf_entry.area_path
@@ -1609,12 +1674,15 @@ class TestBuildTimeShowcaseCheckout:
         sf_override.mkdir()
         monkeypatch.setenv("QUICKMUD_AREA_DIR", str(qm_override))
         monkeypatch.setenv("SMAUGFUSS_AREA_DIR", str(sf_override))
+        tba_override = tmp_path / "custom_tba"
+        tba_override.mkdir()
+        monkeypatch.setenv("TBAMUD_AREA_DIR", str(tba_override))
 
         with patch("scripts.build_pages.clone_or_checkout_repo") as mock_clone:
             fetched = fetch_showcase_areas(cache_dir=tmp_path)
 
         mock_clone.assert_not_called()
-        assert fetched == {"quickmud": qm_override, "smaugfuss": sf_override}
+        assert fetched == {"quickmud": qm_override, "smaugfuss": sf_override, "tbamud": tba_override}
 
     def test_fetch_showcase_areas_missing_area_path_raises(self, tmp_path, monkeypatch):
         from scripts.build_pages import fetch_showcase_areas
@@ -1634,14 +1702,30 @@ class TestBuildTimeShowcaseCheckout:
         from scripts.build_pages import (
             SHOWCASE_AREAS,
             SMAUG_SHOWCASE_AREAS,
+            _CAMELOT_FILES,
             _DARKHAVEN_REGION_FILES,
+            _DETTA_REGION_FILES,
+            _KAAN_CONTINENT_FILES,
             _MIDGAARD_REGION_FILES,
+            _SANCTUS_FILES,
+            _TBAMUD_MIDGAARD_REGION_FILES,
             get_cached_repo_area_dir,
             resolve_candidate_areas,
         )
 
         monkeypatch.delenv("QUICKMUD_AREA_DIR", raising=False)
         monkeypatch.delenv("SMAUGFUSS_AREA_DIR", raising=False)
+        monkeypatch.delenv("TBAMUD_AREA_DIR", raising=False)
+        tba_dir = get_cached_repo_area_dir("tbamud", tmp_path)
+        tba_dir.mkdir(parents=True)
+        for fname in (
+            *_TBAMUD_MIDGAARD_REGION_FILES,
+            *_KAAN_CONTINENT_FILES,
+            *_CAMELOT_FILES,
+            *_DETTA_REGION_FILES,
+            *_SANCTUS_FILES,
+        ):
+            (tba_dir / fname).write_text("", encoding="utf-8")
 
         qm_dir = get_cached_repo_area_dir("quickmud", tmp_path)
         sf_dir = get_cached_repo_area_dir("smaugfuss", tmp_path)
@@ -1657,9 +1741,14 @@ class TestBuildTimeShowcaseCheckout:
             candidates = resolve_candidate_areas(cache_dir=tmp_path, fetch=False)
             mock_fetch.assert_not_called()
 
-        assert len(candidates) == 12
+        assert len(candidates) == 17
         for cand in candidates:
-            expected_dir = sf_dir if cand.category.startswith("SmaugFUSS") else qm_dir
+            if cand.category.startswith("SmaugFUSS"):
+                expected_dir = sf_dir
+            elif cand.category.startswith("tbaMUD"):
+                expected_dir = tba_dir
+            else:
+                expected_dir = qm_dir
             if isinstance(cand.source_path, list):
                 assert all(p.parent == expected_dir for p in cand.source_path)
             else:
@@ -1716,3 +1805,79 @@ class TestBuildTimeShowcaseCheckout:
         with patch("scripts.build_pages.find_showcase_area_dir", return_value=None):
             with pytest.raises(pytest.fail.Exception, match="not fetched"):
                 require_showcase_area_dir("smaugfuss", ("newdark.are",))
+
+
+@pytest.mark.slow
+@pytest.mark.integration
+class TestTbaMudShowcaseIntegration:
+    """Integration verification for tbaMUD split-world showcase clusters."""
+
+    def test_tbamud_clusters_parse_with_zone_provenance(self):
+        from romutil.cli import _attach_sibling_circlemud_zone
+        from romutil.models import AreaDialect, TerrainType
+        from romutil.parser import parse_file
+        from scripts.build_pages import (
+            _CAMELOT_FILES,
+            _DETTA_REGION_FILES,
+            _KAAN_CONTINENT_FILES,
+            _SANCTUS_FILES,
+            _TBAMUD_MIDGAARD_REGION_FILES,
+        )
+        from tests.conftest import require_showcase_area_dir
+
+        files = tuple(
+            dict.fromkeys(
+                (
+                    *_TBAMUD_MIDGAARD_REGION_FILES,
+                    *_KAAN_CONTINENT_FILES,
+                    *_CAMELOT_FILES,
+                    *_DETTA_REGION_FILES,
+                    *_SANCTUS_FILES,
+                )
+            )
+        )
+        wld_dir = require_showcase_area_dir("tbamud", files)
+        terrains = set()
+        for fname in files:
+            area = _attach_sibling_circlemud_zone(parse_file(str(wld_dir / fname)), wld_dir / fname)
+            assert area.dialect == AreaDialect.CIRCLE
+            assert area.rooms
+            assert area.header is not None and area.header.name
+            for room in area.rooms:
+                assert room.area_name == area.header.name
+                assert room.area_file == fname
+                assert all(ex.dst_vnum >= 0 for ex in room.exits)
+                terrains.add(room.terrain)
+        assert terrains - {TerrainType.INSIDE}
+
+    def test_sanctus_merge_solve_and_render(self, tmp_path):
+        from romutil.cli import _attach_sibling_circlemud_zone
+        from romutil.layout import HierarchicalLayoutSolver
+        from romutil.models import merge_areas
+        from romutil.parser import parse_file
+        from romutil.renderers import render_map
+        from romutil.types import LayoutOptions, WorldGraph
+        from scripts.build_pages import _SANCTUS_FILES
+        from tests.conftest import require_showcase_area_dir
+
+        wld_dir = require_showcase_area_dir("tbamud", _SANCTUS_FILES)
+        areas = [
+            _attach_sibling_circlemud_zone(parse_file(str(wld_dir / f)), wld_dir / f)
+            for f in _SANCTUS_FILES
+        ]
+        merged = merge_areas(areas, title="sanctus")
+        assert len(merged.rooms) == 270
+        assert {r.area_name for r in merged.rooms} == {"Sanctus", "Sanctus II", "Sanctus III"}
+        graph = WorldGraph.from_area_data(merged)
+        layout = HierarchicalLayoutSolver.production().solve(graph, LayoutOptions(timeout_seconds=30))
+        coords = list(layout.coordinates.values())
+        assert len(coords) == 270 and len(set(coords)) == 270
+        html_out = tmp_path / "sanctus.html"
+        webgl_out = tmp_path / "sanctus_3d.html"
+        svg_out = tmp_path / "sanctus.svg"
+        render_map(graph, layout, html_out, fmt="html")
+        render_map(graph, layout, webgl_out, fmt="webgl")
+        render_map(graph, layout, svg_out, fmt="svg")
+        validate_html_viewer_file(html_out)
+        validate_webgl_viewer_file(webgl_out)
+        validate_svg_file(svg_out)

@@ -405,3 +405,60 @@ $
         with pytest.raises(SystemExit) as exc:
             main([stream], outbase)
         assert exc.value.code == 0
+
+
+class TestSiblingZoneAttachment:
+    """CLI attachment of sibling .zon metadata to standalone .wld ingestion."""
+
+    def _wld(self, vnum=3001):
+        return (FIXTURE_DIR / "30.wld").read_text(encoding="latin-1")
+
+    def test_directory_stamps_per_zone_provenance(self, tmp_path):
+        (tmp_path / "30.wld").write_text(self._wld(), encoding="latin-1")
+        (tmp_path / "30.zon").write_text((FIXTURE_DIR / "30.zon").read_text(encoding="latin-1"), encoding="latin-1")
+        (tmp_path / "31.wld").write_text("#3101\nCatacombs~\nDark.\n~\n31 0 0 0 0 0\nS\n$~\n", encoding="latin-1")
+        (tmp_path / "31.zon").write_text("#31\nMidgaard Catacombs~\n3199 20 2\nS\n$\n", encoding="latin-1")
+        area = parse_circlemud_directory(tmp_path)
+        by_vnum = {r.vnum: r for r in area.rooms}
+        assert by_vnum[3001].area_name == "Northern Midgaard" and by_vnum[3001].area_file == "30.wld"
+        assert by_vnum[3101].area_name == "Midgaard Catacombs" and by_vnum[3101].area_file == "31.wld"
+
+    def test_attach_sibling_zon_in_zon_directory(self, tmp_path):
+        from romutil.cli import _attach_sibling_circlemud_zone
+        from romutil.parser import parse_file
+
+        (tmp_path / "wld").mkdir()
+        (tmp_path / "zon").mkdir()
+        wld = tmp_path / "wld" / "30.wld"
+        wld.write_text(self._wld(), encoding="latin-1")
+        (tmp_path / "zon" / "30.zon").write_text((FIXTURE_DIR / "30.zon").read_text(encoding="latin-1"), encoding="latin-1")
+        area = _attach_sibling_circlemud_zone(parse_file(str(wld)), wld)
+        assert area.header is not None and area.header.name == "Northern Midgaard"
+        assert len(area.resets) == 3
+        assert all(r.area_name == "Northern Midgaard" and r.area_file == "30.wld" for r in area.rooms)
+
+    def test_attach_sibling_zon_same_directory(self, tmp_path):
+        from romutil.cli import _attach_sibling_circlemud_zone
+        from romutil.parser import parse_file
+
+        wld = tmp_path / "30.wld"
+        wld.write_text(self._wld(), encoding="latin-1")
+        (tmp_path / "30.zon").write_text((FIXTURE_DIR / "30.zon").read_text(encoding="latin-1"), encoding="latin-1")
+        area = _attach_sibling_circlemud_zone(parse_file(str(wld)), wld)
+        assert area.header is not None and area.header.name == "Northern Midgaard"
+
+    def test_attach_missing_zon_still_sets_file(self, tmp_path):
+        from romutil.cli import _attach_sibling_circlemud_zone
+        from romutil.parser import parse_file
+
+        wld = tmp_path / "30.wld"
+        wld.write_text(self._wld(), encoding="latin-1")
+        area = _attach_sibling_circlemud_zone(parse_file(str(wld)), wld)
+        assert all(r.area_file == "30.wld" for r in area.rooms)
+        assert all(r.area_name is None for r in area.rooms) or area.header is not None
+
+    def test_attach_non_wld_is_noop(self):
+        from romutil.cli import _attach_sibling_circlemud_zone
+
+        area = parse_circlemud_directory(FIXTURE_DIR)
+        assert _attach_sibling_circlemud_zone(area, Path("x.are")) is area

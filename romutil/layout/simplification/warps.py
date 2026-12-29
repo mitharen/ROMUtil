@@ -1385,4 +1385,18 @@ class ChainedSimplifier:
             severed_chords=tuple(all_severed),
         )
         unsevered = uncompact_severed_corridors(graph, combined)
+        if unsevered is not combined:
+            post_severed = list(unsevered.severed_chords)
+            post_edges = _deduplicate_same_ray_entrances(
+                unsevered.graph,
+                list(unsevered.graph.edges),
+                post_severed,
+                virtual_only=False,
+            )
+            if len(post_edges) != len(unsevered.graph.edges):
+                unsevered = SimplifiedGraph(
+                    graph=replace(unsevered.graph, edges=tuple(post_edges)),
+                    corridors=unsevered.corridors,
+                    severed_chords=tuple(post_severed),
+                )
         return uncompact_forced_crossing_corridors(graph, unsevered)

@@ -959,10 +959,11 @@ class TestGeneralizedSingleAxisWarpRamps:
         assert simplified.severed_chords[0].cut is True
 
     def test_chained_simplifier_same_ray_dedup_uncompacts_severed_corridor(self) -> None:
-        """Same-ray deduplication severing a compacted corridor triggers uncompact_severed_corridors."""
+        """Same-ray deduplication severing a compacted corridor uncompacts it at the blocked end."""
         # Hub 10 has a weighted bidirectional street 10 <-> 20 (East/West, w=5) plus a
-        # compacted weight-2 corridor 10 <-> [11] <-> 12 (East/West); on ray (10, East),
-        # 20 outranks 12 by weight, so the compacted corridor is severed and then uncompacted.
+        # compacted corridor 10 <-> [11] <-> 12 (East/West); on ray (10, East), 20 outranks
+        # 12 by weight, so the compacted corridor is severed and uncompacted with 10 <-> 11
+        # cut (since (10, East) is occupied while (12, West) is free).
         rooms = {v: _make_room(v) for v in (10, 11, 12, 20)}
         edges = (
             LayoutEdge(src=10, dst=20, direction=int(Direction.east), weight=5),
@@ -979,8 +980,9 @@ class TestGeneralizedSingleAxisWarpRamps:
         assert simplified.corridors == ()
         active = {(e.src, e.dst) for e in simplified.graph.edges if not e.cut}
         assert (10, 20) in active and (20, 10) in active
-        assert (10, 11) in active and (11, 10) in active
-        assert {(e.src, e.dst) for e in simplified.severed_chords} == {(11, 12), (12, 11)}
+        assert (11, 12) in active and (12, 11) in active
+        assert (10, 11) not in active and (11, 10) not in active
+        assert {(e.src, e.dst) for e in simplified.severed_chords} == {(10, 11), (11, 10)}
 
 
 class TestZImbalancedOneWayPortalSevering:

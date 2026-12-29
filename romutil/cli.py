@@ -21,18 +21,74 @@ from romutil.models import (
     AreaData,
     AreaDialect,
     AreaHeader,
+    Room,
     TerrainType,
     merge_areas,
     parse_terrain_scales,
     resolve_dialect,
 )
-from romutil.parser import Parser, parse_circlemud_directory
+from romutil.parser import Parser, parse_circlemud_directory, parse_circlemud_zone_file
 from romutil.relationships import RoomRelationship, load_relationships
 from romutil.renderers import RENDERERS, get_renderer
 from romutil.types import LayoutOptions, RenderOptions, WorldGraph
 
 logging.basicConfig()
 log = logging.getLogger("Mapper")
+
+
+def _attach_sibling_circlemud_zone(area: AreaData, area_path: Path) -> AreaData:
+    """Attach sibling .zon header/resets and per-room provenance for standalone .wld files."""
+    if area_path.suffix.lower() != ".wld":
+        return area
+
+    header = area.header
+    resets = area.resets
+    if header is None:
+        zon_candidates = (
+            area_path.with_suffix(".zon"),
+            area_path.parent.parent / "zon" / f"{area_path.stem}.zon",
+        )
+        for zon_path in zon_candidates:
+            if zon_path.is_file():
+                zon_header, zon_resets = parse_circlemud_zone_file(zon_path)
+                header = zon_header
+                if not resets:
+                    resets = zon_resets
+                break
+
+    zone_name = header.name if header and header.name else None
+    updated_rooms = tuple(
+        Room(
+            vnum=r.vnum,
+            name=r.name,
+            description=r.description,
+            room_flags=r.room_flags,
+            sector=r.sector,
+            exits=r.exits,
+            extras=r.extras,
+            area_name=r.area_name or zone_name,
+            area_file=r.area_file or area_path.name,
+            terrain=r.terrain,
+            area_min_level=r.area_min_level,
+            area_max_level=r.area_max_level,
+            area_level_label=r.area_level_label,
+        )
+        for r in area.rooms
+    )
+    return AreaData(
+        header=header,
+        rooms=updated_rooms,
+        mobiles=area.mobiles,
+        objects=area.objects,
+        resets=resets,
+        shops=area.shops,
+        specials=area.specials,
+        helps=area.helps,
+        socials=area.socials,
+        reset_message=area.reset_message,
+        flag=area.flag,
+        dialect=area.dialect,
+    )
 
 
 def main(
@@ -128,6 +184,8 @@ def main(
 
         if not isinstance(area, AreaData):
             raise TypeError(f"Expected AreaData from parser, got {type(area).__name__}")
+        if not hasattr(area_file, "read"):
+            area = _attach_sibling_circlemud_zone(area, Path(area_file))
         parsed_areas.append(area)
 
     if not parsed_areas or not any(a.rooms for a in parsed_areas):

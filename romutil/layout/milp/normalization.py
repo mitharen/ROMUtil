@@ -171,6 +171,7 @@ def normalize_cluster_solution(
         if u in all_room_coords:
             norm_port_coords[u] = all_room_coords[u]
 
+    boundary_corridor_cells: set[Coord3D] = set()
     if active_edges:
         all_parent_and_port_coords = dict(norm_parent_coords)
         all_parent_and_port_coords.update(norm_port_coords)
@@ -228,7 +229,6 @@ def normalize_cluster_solution(
                 for t in range(t_start, t_stop)
             ]
 
-        boundary_corridor_cells: set[Coord3D] = set()
         for ae in active_edges:
             if ae.edge_id.startswith(("sp_", "wr_")):
                 continue
@@ -237,6 +237,20 @@ def normalize_cluster_solution(
             if (src_vnum in norm_port_coords) != (dst_vnum in norm_port_coords):
                 for _t, corr_pt in _iter_aligned_corridor_cells(ae):
                     boundary_corridor_cells.add(corr_pt)
+
+        if boundary_corridor_cells:
+            for k in [
+                k
+                for k, pt in all_room_coords.items()
+                if isinstance(k, str) and k.startswith("corridor_") and pt in boundary_corridor_cells
+            ]:
+                all_room_coords.pop(k, None)
+            for k in [
+                k
+                for k, pt in surface_corridor_coords.items()
+                if isinstance(k, str) and k.startswith("surface_corridor_") and pt in boundary_corridor_cells
+            ]:
+                surface_corridor_coords.pop(k, None)
 
         for ae in active_edges:
             if ae.edge_id.startswith("sp_"):
@@ -295,6 +309,8 @@ def normalize_cluster_solution(
         "surface_corridor_coordinates": surface_corridor_coords,
         "port_coordinates": norm_port_coords,
     }
+    if boundary_corridor_cells:
+        metadata["boundary_corridor_cells"] = frozenset(boundary_corridor_cells)
 
     return NodeSolution(
         node_id=node.node_id,

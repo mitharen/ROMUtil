@@ -255,6 +255,81 @@ class TestSplittableAndInterfaces:
         assert set(iface) == {10, 11}
         assert set(coords) == {10, 11}
 
+    def test_owning_poles_two_cut_shell_unpack_and_severed_propagation(self) -> None:
+        """Proactively split owning_poles sub-children unpack as 2-cut shells and propagate severed edges."""
+        from romutil.layout.milp.reactive_split import (
+            _build_piece_node,
+            _is_two_cut_shell,
+            _unpack_child_shells,
+        )
+
+        rooms = {v: _room(v) for v in (1, 2, 10, 11, 12, 20, 21)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.east, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.east, 1),
+                    (1, 12, Direction.north, 1),
+                    (12, 2, Direction.south, 1),
+                    (10, 20, Direction.south, 1),
+                    (20, 21, Direction.south, 1),
+                ]
+            ),
+        )
+        # Sub-child has BridgeCut contract but carries 2-tuple owning_poles -> treated as 2-cut shell
+        owning_sub = SolveTreeNode(
+            node_id="spqr_5_a",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({10, 11}),
+            children=(),
+            metadata={
+                **_bridge_meta(1, 10, Direction.east),
+                "owning_poles": (1, 2),
+                "severed_bridge_edges": ((10, 12),),
+            },
+        )
+        plain_one_cut = SolveTreeNode(
+            node_id="plain_bridge",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({20, 21}),
+            children=(),
+            metadata=_bridge_meta(10, 20, Direction.south),
+        )
+        parent_shell = SolveTreeNode(
+            node_id="outer_shell",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset({12}),
+            children=(owning_sub, plain_one_cut),
+            metadata=_split_pair_meta(1, 2),
+        )
+
+        assert _is_two_cut_shell(owning_sub) is True
+        assert _is_two_cut_shell(plain_one_cut) is False
+
+        core_rooms, kept_subs, unpacked = _unpack_child_shells(
+            parent_shell, s_rooms={10}, t_rooms={11}, graph=graph
+        )
+        assert {10, 11, 12}.issubset(core_rooms)
+        assert [u.node_id for u in unpacked] == ["spqr_5_a"]
+        assert [k.node_id for k in kept_subs] == ["plain_bridge"]
+
+        piece = _build_piece_node(
+            node_id="piece_s",
+            orig_child=parent_shell,
+            rooms=frozenset({10, 12}),
+            sub_children=kept_subs,
+            parent_attach_rooms={1, 2},
+            sibling_rooms={11},
+            severed_edges={(10, 11)},
+            graph=graph,
+            orig_root_id="outer_shell",
+            extra_source_nodes=unpacked,
+        )
+        assert set(piece.metadata["severed_bridge_edges"]) == {(10, 11), (10, 12)}
+
+
 
 class TestDirectionalSplitter:
     """Tests for Pass 1 1-edge cut, sc_group atomicity, and Pass 2 Edmonds-Karp directed min-cut."""
@@ -302,7 +377,7 @@ class TestDirectionalSplitter:
         )
         res = split_child_along_direction(child, {10}, {13}, (1, 0, 0), {1, 2}, graph, "rs0")
         assert res is not None
-        piece_s, piece_t, unpacked = res
+        (piece_s, piece_t), unpacked = res
         assert unpacked == []
         assert 10 in piece_s.rooms and 13 in piece_t.rooms
         s_subs = {c.node_id for c in piece_s.children}
@@ -339,7 +414,7 @@ class TestDirectionalSplitter:
         )
         res = split_child_along_direction(p_node, {10, 20}, {11, 22}, (1, 0, 0), {1, 2}, graph, "rs0")
         assert res is not None
-        piece_s, piece_t, unpacked = res
+        (piece_s, piece_t), unpacked = res
         assert {u.node_id for u in unpacked} == {"branch_a", "branch_b"}
         assert {10, 20}.issubset(piece_s.rooms)
         assert {11, 22}.issubset(piece_t.rooms)
@@ -683,11 +758,11 @@ class TestDiagnosticsAndHybridTriggers:
         )
         r1 = split_child_along_direction(child, {10}, {15}, (1, 0, 0), {1, 2}, graph, "r0")
         assert r1 is not None
-        piece_s, _piece_t, _ = r1
+        (piece_s, _piece_t), _ = r1
         assert set(piece_s.rooms) == {10, 11, 12}
         r2 = split_child_along_direction(piece_s, {10}, {12}, (1, 0, 0), {1, 2}, graph, "r1")
         assert r2 is not None
-        left_p, mid_p, _ = r2
+        (left_p, mid_p), _ = r2
         assert isinstance(mid_p.cut_contract, BridgeCut)
         assert mid_p.cut_contract.anchor_vnum in left_p.rooms or mid_p.cut_contract.anchor_vnum == 13
         assert len(mid_p.metadata.get("severed_bridge_edges", ())) >= 2
@@ -1167,7 +1242,7 @@ class TestDiagnosticsAndHybridTriggers:
             direction = kwargs.get("direction") or args[3]
             if res is not None and isinstance(child, SolveTreeNode):
                 recorded_splits.append(
-                    (child.node_id, direction, tuple(u.node_id for u in res[2]))  # type: ignore[arg-type]
+                    (child.node_id, direction, tuple(u.node_id for u in res[1]))  # type: ignore[arg-type]
                 )
             return res
 
@@ -1481,6 +1556,107 @@ class TestDiagnosticsAndHybridTriggers:
         ).process(aligned_children={"mock_anc"}, equated_children=set())
         assert icb_anc_res.active_edges == ()
 
+    def test_diagnose_unresolvable_collision_supporting_sibling_priority(self) -> None:
+        """Non-colliding supporting siblings are suggested (adjacent first) when colliding children cannot split."""
+        rooms = {v: _room(v) for v in (1, 2, 10, 20, 21, 30, 31, 40, 41)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.east, 1),
+                    (1, 20, Direction.north, 1),
+                    (20, 21, Direction.east, 1),
+                    (21, 2, Direction.south, 1),
+                    (1, 30, Direction.south, 1),
+                    (30, 31, Direction.east, 1),
+                    (31, 2, Direction.north, 1),
+                    (2, 40, Direction.east, 1),
+                    (40, 41, Direction.east, 1),
+                ]
+            ),
+        )
+        # Colliding child is atomic (1-cut), adjacent sibling is splittable (2-cut), far sibling is splittable (2-cut)
+        colliding_atomic = SolveTreeNode(
+            "col_atom", TreeNodeType.BLOCK, frozenset({10}), (), _bridge_meta(1, 10, Direction.east)
+        )
+        adj_support = SolveTreeNode(
+            "adj_sup", TreeNodeType.SERIES_LOOP, frozenset({20, 21}), (), _split_pair_meta(1, 2)
+        )
+        far_support = SolveTreeNode(
+            "far_sup", TreeNodeType.SERIES_LOOP, frozenset({30, 31}), (), _split_pair_meta(1, 2)
+        )
+        col_split = SolveTreeNode(
+            "col_split", TreeNodeType.SERIES_LOOP, frozenset({40, 41}), (), _split_pair_meta(1, 2)
+        )
+        sols = {
+            "col_atom": _node_sol("col_atom", {10: Coord3D(0, 0, 0)}, {1: Coord3D(-1, 0, 0)}),
+            "adj_sup": _node_sol("adj_sup", {20: Coord3D(0, 0, 0), 21: Coord3D(1, 0, 0)}, {1: Coord3D(0, -1, 0), 2: Coord3D(1, -1, 0)}),
+            "far_sup": _node_sol("far_sup", {30: Coord3D(0, 0, 0), 31: Coord3D(1, 0, 0)}, {1: Coord3D(0, 1, 0), 2: Coord3D(1, 1, 0)}),
+            "col_split": _node_sol("col_split", {40: Coord3D(0, 0, 0), 41: Coord3D(1, 0, 0)}, {1: Coord3D(-1, 0, 0), 2: Coord3D(2, 0, 0)}),
+        }
+        parent = SolveTreeNode(
+            "parent",
+            TreeNodeType.RIGID_CLUSTER,
+            frozenset({1, 2}),
+            (colliding_atomic, adj_support, far_support),
+        )
+        inv = ClusterInventory(
+            node=parent,
+            rooms=(1, 2),
+            children=parent.children,
+            child_solutions=sols,
+            boundary_ports=frozenset(),
+            active_edges=(
+                ActiveEdge("e_atom", 1, ("col_atom", 10), (1, 0, 0), 1, frozenset({1}), frozenset({"col_atom"})),
+                ActiveEdge("e_adj", ("col_atom", 10), ("adj_sup", 20), (0, 1, 0), 1, frozenset(), frozenset({"col_atom", "adj_sup"})),
+                ActiveEdge("e_adj2", ("adj_sup", 21), 2, (0, -1, 0), 1, frozenset({2}), frozenset({"adj_sup"})),
+                ActiveEdge("e_far1", 1, ("far_sup", 30), (0, -1, 0), 1, frozenset({1}), frozenset({"far_sup"})),
+                ActiveEdge("e_far2", ("far_sup", 31), 2, (0, 1, 0), 1, frozenset({2}), frozenset({"far_sup"})),
+            ),
+            child_alignments=(),
+            gateway_anchors={},
+            aligned_children=frozenset(),
+            equated_children=frozenset(),
+            graph=graph,
+        )
+        exc = UnresolvableCollisionError(
+            "deadlock",
+            node_id="parent",
+            collisions=(),
+            colliding_entities=(("child", "col_atom"),),
+        )
+        cands = diagnose_unresolvable_collision(exc, parent.children, inv, sols, graph)
+        assert cands
+        # Adjacent supporting sibling ranks ahead of non-adjacent supporting sibling
+        cand_ids = [cid for cid, *_ in cands]
+        assert cand_ids.index("adj_sup") < cand_ids.index("far_sup")
+
+        # When a colliding child IS splittable, it still ranks before supporting siblings
+        parent_with_col = SolveTreeNode(
+            "parent2",
+            TreeNodeType.RIGID_CLUSTER,
+            frozenset({1, 2}),
+            (colliding_atomic, adj_support, far_support, col_split),
+        )
+        inv2 = replace(
+            inv,
+            node=parent_with_col,
+            children=parent_with_col.children,
+            active_edges=inv.active_edges + (
+                ActiveEdge("e_cs1", 1, ("col_split", 40), (1, 0, 0), 1, frozenset({1}), frozenset({"col_split"})),
+                ActiveEdge("e_cs2", ("col_split", 41), 2, (1, 0, 0), 1, frozenset({2}), frozenset({"col_split"})),
+            ),
+        )
+        exc2 = UnresolvableCollisionError(
+            "deadlock2",
+            node_id="parent2",
+            collisions=(),
+            colliding_entities=(("child", "col_split"),),
+        )
+        cands2 = diagnose_unresolvable_collision(exc2, parent_with_col.children, inv2, sols, graph)
+        assert cands2[0][0] == "col_split"
+
+
 
 class TestGeneralizedWarpRamps:
     """Verify LCA propagation, inventory classification, 3-axis MILP slack, and ray unblocking."""
@@ -1574,6 +1750,52 @@ class TestGeneralizedWarpRamps:
 
         # Ensure WarpSeverer tag consistency feeds cleanly when zero contradictions remain.
         assert WarpSeverer().simplify(LayoutGraph(rooms=g_rooms, edges=g_edges)).severed_chords == ()
+
+    def test_planar_same_ray_warp_ramp_downgraded_to_soft_attraction(self) -> None:
+        """Planar same-Z WarpRampChords colliding with an existing ray downgrade to SoftAttractionEdge."""
+        from romutil.layout.ir import WarpRampChord
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 5, 6)}
+        edges = (
+            # Active edge 1 -> South -> 2 occupies (1, South)
+            LayoutEdge(src=1, dst=2, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=2, dst=1, direction=int(Direction.north), weight=1),
+            LayoutEdge(src=2, dst=3, direction=int(Direction.east), weight=1),
+            LayoutEdge(src=3, dst=2, direction=int(Direction.west), weight=1),
+            LayoutEdge(src=3, dst=4, direction=int(Direction.north), weight=1),
+            LayoutEdge(src=4, dst=3, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=4, dst=5, direction=int(Direction.up), weight=1),
+            LayoutEdge(src=5, dst=4, direction=int(Direction.down), weight=1),
+            LayoutEdge(src=3, dst=6, direction=int(Direction.south), weight=1),
+            LayoutEdge(src=6, dst=3, direction=int(Direction.north), weight=1),
+            # Cut chords:
+            # 1) Planar same-Z chord 1 -> South -> 4 conflicts with active 1 -> South -> 2
+            LayoutEdge(src=1, dst=4, direction=int(Direction.south), weight=1, cut=True),
+            # 2) Z-ramp chord 1 -> South -> 5 shares (1, South) but has warp_ramp_axes=(2,) so kept
+            LayoutEdge(src=1, dst=5, direction=int(Direction.south), weight=1, cut=True),
+            # 3) Unblocked planar chord 1 -> East -> 6 has free (1, East) and (6, West) so kept
+            LayoutEdge(src=1, dst=6, direction=int(Direction.east), weight=1, cut=True),
+        )
+        inv_node = SolveTreeNode(
+            node_id="warp_ray_n",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, 3, 4, 5, 6}),
+            metadata={
+                "warp_ramp_chords": (
+                    WarpRampChord(src=1, dst=4, direction=int(Direction.south), warp_ramp_axes=(0,), weight=1),
+                    WarpRampChord(src=1, dst=5, direction=int(Direction.south), warp_ramp_axes=(2,), weight=1),
+                    WarpRampChord(src=1, dst=6, direction=int(Direction.east), warp_ramp_axes=(1,), weight=1),
+                )
+            },
+        )
+        inv = inventory_cluster(inv_node, {}, LayoutGraph(rooms=rooms, edges=edges), LayoutOptions())
+        active_warps = {(ae.src, ae.dst): ae.warp_ramp_axes for ae in inv.active_edges if ae.warp_ramp_axes}
+        soft_pairs = {(se.src, se.dst) for se in inv.soft_attraction_edges}
+        assert (1, 4) not in active_warps
+        assert (1, 4) in soft_pairs
+        assert active_warps.get((1, 5)) == (2,)
+        assert active_warps.get((1, 6)) == (1,)
+
 
     def test_formulation_three_axis_warp_slack_objective_and_stage0_invariance(self) -> None:
         """All three warp-ramp axes create slack, update _get_corridor_box, and stay invariant in Stage 0."""
@@ -2589,6 +2811,239 @@ class TestSplitPairOpenRayRecovery:
             HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
         assert attempts == 2
 
+    def test_reactive_split_origin_allowed_and_plain_bridge_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """_try_resolve_split_pair_ray_blockage accepts is_split_pair_origin pieces and rejects plain BridgeCut nodes."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.east, 1),
+                    (3, 4, Direction.east, 1),
+                ]
+            ),
+        )
+        # Reactively split piece with BridgeCut contract + reactive_split_origin
+        origin_piece = SolveTreeNode(
+            node_id="sp_origin_rs0",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2, 3}),
+            metadata={
+                **_bridge_meta(1, 2, Direction.east),
+                "reactive_split_origin": "sp_root",
+                "boundary_ports": (1, 4),
+            },
+        )
+        # Plain BridgeCut without reactive_split_origin
+        plain_bridge = SolveTreeNode(
+            node_id="plain_bridge",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2, 3}),
+            metadata=_bridge_meta(1, 2, Direction.east),
+        )
+        # Self-blocked ray: room 2 has outward West exit to 1, but room 3 sits West of 2 at (0, 0, 0)
+        blocked_sol = NodeSolution(
+            node_id="sp_origin_rs0",
+            local_coordinates={2: Coord3D(1, 0, 0), 3: Coord3D(0, 0, 0)},
+            port_coordinates={1: Coord3D(0, 0, 0), 4: Coord3D(2, 0, 0)},
+        )
+        fixed_sol = NodeSolution(
+            node_id="sp_origin_rs0",
+            local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+        )
+        captured: dict[str, object] = {}
+
+        def _fake_open_ray(**kwargs: object) -> NodeSolution:
+            captured["node_id"] = kwargs["node"].node_id  # type: ignore[attr-defined]
+            return fixed_sol
+
+        monkeypatch.setattr(tree_mod, "_solve_with_open_ray_constraints", _fake_open_ray)
+
+        assert is_split_pair_origin(origin_piece) is True
+        res = tree_mod._try_resolve_split_pair_ray_blockage(
+            node=origin_piece,
+            node_sol=blocked_sol,
+            child_solutions_map={},
+            graph=graph,
+            options=LayoutOptions(timeout_seconds=10),
+        )
+        assert res is fixed_sol
+        assert captured["node_id"] == "sp_origin_rs0"
+
+        assert is_split_pair_origin(plain_bridge) is False
+        assert (
+            tree_mod._try_resolve_split_pair_ray_blockage(
+                node=plain_bridge,
+                node_sol=replace(blocked_sol, node_id="plain_bridge"),
+                child_solutions_map={},
+                graph=graph,
+                options=LayoutOptions(timeout_seconds=10),
+            )
+            is None
+        )
+
+    def test_self_blocked_corridor_child_descends_zero_room_wrapper_before_split(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Self-intersecting corridor_child collision unblocks a 0-room SplitPairCut wrapper via its grandchild before splitting."""
+        import romutil.layout.milp.tree as tree_mod
+
+        rooms = {v: _room(v) for v in (1, 2, 3, 4, 10, 11)}
+        graph = LayoutGraph(
+            rooms=rooms,
+            edges=_bidir_edges(
+                [
+                    (1, 2, Direction.east, 1),
+                    (2, 3, Direction.east, 1),
+                    (3, 4, Direction.east, 1),
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                ]
+            ),
+        )
+        grandchild = SolveTreeNode(
+            node_id="sp_gc",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        wrapper = SolveTreeNode(
+            node_id="sp_wrap",
+            node_type=TreeNodeType.SPLIT_PAIR_CONTAINER,
+            rooms=frozenset(),
+            children=(grandchild,),
+            metadata={
+                "cut_type": CutType.SPLIT_PAIR,
+                "cut_contract": SplitPairCut(poles=(1, 4)),
+                "boundary_ports": (1, 4),
+            },
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4, 10, 11}),
+            children=(wrapper,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        real_solve_cluster = tree_mod.solve_cluster
+        diag_calls = 0
+        root_attempts = 0
+        fixed_gc_sol = NodeSolution(
+            node_id="sp_gc",
+            local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+            metadata={"gc_fixed": True},
+        )
+        fixed_wrap_sol = NodeSolution(
+            node_id="sp_wrap",
+            local_coordinates={},
+            port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+            metadata={
+                "wrap_fixed": True,
+                "all_room_coordinates": {2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)},
+            },
+        )
+
+        def _fake_solve_cluster(
+            node: SolveTreeNode, *args: object, **kwargs: object
+        ) -> NodeSolution:
+            nonlocal root_attempts
+            if node.node_id == "sp_wrap":
+                c_sols = kwargs.get("child_solutions")
+                if isinstance(c_sols, dict) and c_sols.get("sp_gc") is fixed_gc_sol:
+                    return fixed_wrap_sol
+                return NodeSolution(
+                    node_id="sp_wrap",
+                    local_coordinates={},
+                    port_coordinates={1: Coord3D(-1, 0, 0), 4: Coord3D(2, 0, 0)},
+                    metadata={"all_room_coordinates": {2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)}},
+                )
+            if node.node_id == "root":
+                root_attempts += 1
+                if root_attempts == 1:
+                    inv_err = ClusterInventory(
+                        node=root,
+                        rooms=(1, 4, 10, 11),
+                        children=(wrapper,),
+                        child_solutions={"sp_wrap": fixed_wrap_sol},
+                        boundary_ports=frozenset(),
+                        active_edges=(
+                            ActiveEdge(
+                                "e_self",
+                                ("sp_wrap", 2),
+                                1,
+                                (-1, 0, 0),
+                                1,
+                                frozenset({1}),
+                                frozenset({"sp_wrap"}),
+                            ),
+                        ),
+                        child_alignments=(),
+                        gateway_anchors={},
+                        aligned_children=frozenset(),
+                        equated_children=frozenset(),
+                        graph=graph,
+                    )
+                    viol = ClearanceViolation(
+                        category="corridor_child",
+                        item_a=0,
+                        item_b=("sp_wrap", 0),
+                        description="self-blocked corridor intersects wrapper sub-box",
+                        overlap_volume=1,
+                    )
+                    raise UnresolvableCollisionError(
+                        "self-blocked",
+                        node_id="root",
+                        collisions=(viol,),
+                        colliding_entities=(("child", "sp_wrap"),),
+                        inventory=inv_err,
+                    )
+                c_sols = kwargs.get("child_solutions")
+                assert isinstance(c_sols, dict)
+                assert c_sols["sp_wrap"] is fixed_wrap_sol
+                return NodeSolution(
+                    node_id="root",
+                    local_coordinates={
+                        1: Coord3D(0, 0, 0),
+                        4: Coord3D(3, 0, 0),
+                        10: Coord3D(0, 1, 0),
+                        11: Coord3D(1, 1, 0),
+                    },
+                    metadata={"child_offsets": {"sp_wrap": Coord3D(1, 0, 0)}},
+                )
+            return real_solve_cluster(node, *args, **kwargs)
+
+        def _fake_diag(*_args: object, **_kwargs: object) -> list:
+            nonlocal diag_calls
+            diag_calls += 1
+            return []
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", _fake_solve_cluster)
+        monkeypatch.setattr(tree_mod, "diagnose_unresolvable_collision", _fake_diag)
+        monkeypatch.setattr(
+            tree_mod,
+            "_try_resolve_split_pair_ray_blockage",
+            lambda node, **_kw: fixed_gc_sol if node.node_id == "sp_gc" else None,
+        )
+
+        tree_sol = HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert root_attempts == 2
+        assert diag_calls == 0  # resolved self-blocked wrapper BEFORE calling reactive split diagnostic
+        assert tree_sol.node_solutions["sp_wrap"] is fixed_wrap_sol
+        assert tree_sol.node_solutions["sp_gc"] is fixed_gc_sol
+
+
 
 class TestSurfaceBridgeOpenRayRecovery:
     """Verify 2D surface and elevated-building open-ray recovery on horizontal BridgeCut gateways."""
@@ -2840,3 +3295,622 @@ class TestSurfaceBridgeOpenRayRecovery:
             graph=graph,
             room_extents={},
         )
+
+
+class TestReactiveSplitComponentAndSpeculativeGating:
+    """Unit tests for connected-component splitting, corridor pruning, and speculative-round gating."""
+
+    def test_split_side_connected_components_partitions_disconnected_and_preserves_shared_port(
+        self,
+    ) -> None:
+        """Disconnected rooms on a cut side split into separate pieces unless linked via an un-severed parent port."""
+        # Child rooms: {10, 11, 12} with 10 --N--> 11 and 10 --N--> 12; no edge between 11 and 12.
+        # Splitting {10} vs {11, 12} along (0, 1, 0) severs (10,11) and (10,12), leaving 11 and 12 disconnected.
+        edges_disc = _bidir_edges(
+            [
+                (1, 10, Direction.north, 1),
+                (10, 11, Direction.north, 1),
+                (10, 12, Direction.north, 1),
+            ]
+        )
+        g_disc = LayoutGraph(rooms={v: _room(v) for v in (1, 10, 11, 12)}, edges=edges_disc)
+        child = SolveTreeNode(
+            node_id="c_disc",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11, 12}),
+        )
+        res_disc = split_child_along_direction(
+            child=child,
+            s_rooms={10},
+            t_rooms={11, 12},
+            direction=(0, 1, 0),
+            parent_attach_rooms={1},
+            graph=g_disc,
+            split_tag="rs0",
+        )
+        assert res_disc is not None
+        pieces_disc, unpacked_disc = res_disc
+        assert unpacked_disc == []
+        assert [p.node_id for p in pieces_disc] == [
+            "c_disc__rs0_S",
+            "c_disc__rs0_T",
+            "c_disc__rs0_T_c1",
+        ]
+        assert pieces_disc[0].rooms == frozenset({10})
+        assert pieces_disc[1].rooms == frozenset({11})
+        assert pieces_disc[2].rooms == frozenset({12})
+        # Each disconnected T component anchors via a BridgeCut back to room 10.
+        assert isinstance(pieces_disc[1].cut_contract, BridgeCut)
+        assert pieces_disc[1].cut_contract.anchor_vnum == 10
+        assert isinstance(pieces_disc[2].cut_contract, BridgeCut)
+        assert pieces_disc[2].cut_contract.anchor_vnum == 10
+
+        # Negative: when 11 and 12 both connect to un-severed parent_attach_room 2, T stays one piece.
+        edges_shared = _bidir_edges(
+            [
+                (1, 10, Direction.north, 1),
+                (10, 11, Direction.north, 1),
+                (10, 12, Direction.north, 1),
+                (11, 2, Direction.east, 1),
+                (12, 2, Direction.west, 1),
+            ]
+        )
+        g_shared = LayoutGraph(rooms={v: _room(v) for v in (1, 2, 10, 11, 12)}, edges=edges_shared)
+        res_shared = split_child_along_direction(
+            child=child,
+            s_rooms={10},
+            t_rooms={11, 12},
+            direction=(0, 1, 0),
+            parent_attach_rooms={1, 2},
+            graph=g_shared,
+            split_tag="rs0",
+        )
+        assert res_shared is not None
+        pieces_shared, _ = res_shared
+        assert [p.node_id for p in pieces_shared] == ["c_disc__rs0_S", "c_disc__rs0_T"]
+        assert pieces_shared[1].rooms == frozenset({11, 12})
+
+    def test_resynthesize_split_child_excludes_parent_boundary_corridor_cells(self) -> None:
+        """_resynthesize_split_child_solution omits synthetic corridor_ keys in parent boundary_corridor_cells while keeping real rooms and non-overlapping cells."""
+        from romutil.layout.milp.tree import _resynthesize_split_child_solution
+
+        orig_child = SolveTreeNode(
+            node_id="orig_c",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11}),
+        )
+        piece_s = SolveTreeNode(
+            node_id="orig_c__rs0_S",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10}),
+            metadata={
+                "reactive_split_origin": "orig_c",
+                "severed_bridge_edges": ((10, 11),),
+            },
+        )
+        piece_t = SolveTreeNode(
+            node_id="orig_c__rs0_T",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({11}),
+            metadata={
+                "reactive_split_origin": "orig_c",
+                "severed_bridge_edges": ((10, 11),),
+            },
+        )
+        # Inter-piece east edge 10 -> 11 spans (0,0,0) -> (4,0,0), creating corridor cells at x=1,2,3.
+        # Mark (2,0,0) as a parent boundary corridor cell.
+        g = LayoutGraph(
+            rooms={10: _room(10), 11: _room(11)},
+            edges=_bidir_edges([(10, 11, Direction.east, 1)]),
+        )
+        sol_s = NodeSolution(
+            node_id="orig_c__rs0_S",
+            local_coordinates={10: Coord3D(0, 0, 0)},
+            metadata={
+                "all_room_coordinates": {
+                    10: Coord3D(0, 0, 0),
+                    "corridor_99_98_1": Coord3D(2, 0, 0),
+                    "corridor_99_98_2": Coord3D(0, 3, 0),
+                }
+            },
+        )
+        sol_t = NodeSolution(
+            node_id="orig_c__rs0_T",
+            local_coordinates={11: Coord3D(0, 0, 0)},
+            metadata={"all_room_coordinates": {11: Coord3D(0, 0, 0)}},
+        )
+        parent_sol = NodeSolution(
+            node_id="parent",
+            local_coordinates={},
+            metadata={
+                "child_offsets": {
+                    "orig_c__rs0_S": Coord3D(0, 0, 0),
+                    "orig_c__rs0_T": Coord3D(4, 0, 0),
+                },
+                "boundary_corridor_cells": frozenset({Coord3D(2, 0, 0)}),
+            },
+        )
+        res_sol, _, _ = _resynthesize_split_child_solution(
+            orig_child=orig_child,
+            pieces=[(piece_s, sol_s), (piece_t, sol_t)],
+            parent_sol=parent_sol,
+            solutions={},
+            graph=g,
+            unpacked_ids=set(),
+        )
+        all_coords = res_sol.metadata["all_room_coordinates"]
+        assert all_coords[10] == Coord3D(0, 0, 0)
+        assert all_coords[11] == Coord3D(4, 0, 0)
+        assert "corridor_99_98_1" not in all_coords
+        assert "corridor_10_11_2" not in all_coords
+        assert all_coords["corridor_10_11_1"] == Coord3D(1, 0, 0)
+        assert all_coords["corridor_10_11_3"] == Coord3D(3, 0, 0)
+        assert all_coords["corridor_99_98_2"] == Coord3D(0, 3, 0)
+
+        # Real int room key at the excluded coord is never dropped.
+        sol_s_real = NodeSolution(
+            node_id="orig_c__rs0_S",
+            local_coordinates={10: Coord3D(0, 0, 0)},
+            metadata={"all_room_coordinates": {10: Coord3D(2, 0, 0)}},
+        )
+        parent_sol_real = NodeSolution(
+            node_id="parent",
+            local_coordinates={},
+            metadata={
+                "child_offsets": {
+                    "orig_c__rs0_S": Coord3D(0, 0, 0),
+                    "orig_c__rs0_T": Coord3D(4, 0, 0),
+                },
+                "boundary_corridor_cells": frozenset({Coord3D(0, 0, 0)}),
+            },
+        )
+        res_real, _, _ = _resynthesize_split_child_solution(
+            orig_child=orig_child,
+            pieces=[(piece_s, sol_s_real), (piece_t, sol_t)],
+            parent_sol=parent_sol_real,
+            solutions={},
+            graph=g,
+            unpacked_ids=set(),
+        )
+        assert res_real.metadata["all_room_coordinates"][10] == Coord3D(0, 0, 0)
+
+    def test_solve_node_speculative_gating_and_stage2_abort_fallback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Complex clusters gate iter0 planar escalation and fall back on speculative Stage-2 aborts without retrying normal deadlocks."""
+        from romutil.layout.milp import tree as tree_mod
+        from romutil.layout.milp.cluster import UnresolvableCollisionError
+        from romutil.layout.milp.tree import HierarchicalTreeSolver
+
+        extra_rooms = tuple(range(100, 120))
+        g_big = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 10, 11, 2, *extra_rooms)},
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.south, 1),
+                    (1, 2, Direction.east, 1),
+                ]
+            ),
+        )
+        child_big = SolveTreeNode(
+            node_id="c_spec",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11}),
+            metadata=_split_pair_meta(1, 2),
+        )
+        parent_big = SolveTreeNode(
+            node_id="p_spec",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, *extra_rooms}),
+            children=(child_big,),
+        )
+        tree_big = SolveTree(root=parent_big, components=(parent_big,), graph=g_big)
+        solver = HierarchicalTreeSolver()
+
+        call_records: list[tuple[bool, frozenset[str] | None]] = []
+        diag_calls = 0
+        unres_calls = 0
+        mode = {"exc": "infeasible"}
+
+        orig_sc = tree_mod.solve_cluster
+
+        def fake_sc(*args, **kwargs):
+            node = kwargs.get("node") or args[0]
+            if node.node_id == "p_spec":
+                flag = kwargs.get("allow_iter0_planar_escalation", True)
+                defer = kwargs.get("defer_sheared_polish_children")
+                call_records.append((flag, defer))
+                if mode["exc"] == "infeasible" and not flag:
+                    raise LayoutInfeasibleError("iter0 stage0+1 infeasible")
+                if mode["exc"] == "stage2_abort" and defer is not None:
+                    raise UnresolvableCollisionError(
+                        "stage2 churn",
+                        node_id="p_spec",
+                        collisions=(),
+                        speculative_stage2_abort=True,
+                    )
+                if mode["exc"] == "normal_unres":
+                    raise UnresolvableCollisionError(
+                        "hard deadlock",
+                        node_id="p_spec",
+                        collisions=(),
+                        speculative_stage2_abort=False,
+                    )
+                return NodeSolution(
+                    node_id="p_spec",
+                    local_coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)},
+                    metadata={"child_offsets": {"c_spec": Coord3D(0, 1, 0)}},
+                )
+            return orig_sc(*args, **kwargs)
+
+        def fake_diag(**_kwargs):
+            nonlocal diag_calls
+            diag_calls += 1
+            return []
+
+        def fake_unres(*_args, **_kwargs):
+            nonlocal unres_calls
+            unres_calls += 1
+            return []
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", fake_sc)
+        monkeypatch.setattr(tree_mod, "solve_3d_deformation_diagnostic", fake_diag)
+        monkeypatch.setattr(tree_mod, "diagnose_unresolvable_collision", fake_unres)
+
+        # Positive 1: complex cluster passes allow_iter0_planar_escalation=False, runs 3D diag, falls back to True.
+        sol = solver.solve_tree(tree_big, LayoutOptions())
+        assert sol.node_solutions["p_spec"].node_id == "p_spec"
+        assert diag_calls >= 1
+        assert [r[0] for r in call_records] == [False, True]
+        assert call_records[0][1] == frozenset({"c_spec"})
+
+        # Positive 2: speculative_stage2_abort=True runs Trigger A1 and retries with defer=None and allow_iter0=True.
+        call_records.clear()
+        unres_calls = 0
+        mode["exc"] = "stage2_abort"
+        sol_abort = solver.solve_tree(tree_big, LayoutOptions())
+        assert sol_abort.node_solutions["p_spec"].node_id == "p_spec"
+        assert unres_calls >= 1
+        assert call_records == [(False, frozenset({"c_spec"})), (True, None)]
+
+        # Negative 1: normal UnresolvableCollisionError (speculative_stage2_abort=False) does NOT retry solve_cluster.
+        call_records.clear()
+        unres_calls = 0
+        mode["exc"] = "normal_unres"
+        with pytest.raises(UnresolvableCollisionError):
+            solver.solve_tree(tree_big, LayoutOptions())
+        assert unres_calls >= 1
+        assert call_records == [(False, frozenset({"c_spec"}))]
+
+        # Negative 2: small cluster (n_eff_round <= 20) keeps allow_iter0_planar_escalation=True and defer=None.
+        g_small = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 10, 11, 2)},
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.south, 1),
+                    (1, 2, Direction.east, 1),
+                ]
+            ),
+        )
+        parent_small = SolveTreeNode(
+            node_id="p_spec",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+            children=(child_big,),
+        )
+        tree_small = SolveTree(root=parent_small, components=(parent_small,), graph=g_small)
+        call_records.clear()
+        mode["exc"] = "ok"
+        sol_small = solver.solve_tree(tree_small, LayoutOptions())
+        assert sol_small.node_solutions["p_spec"].node_id == "p_spec"
+        assert call_records == [(True, None)]
+
+    def test_defer_sheared_polish_positive_and_negative_and_final_strip(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """defer_sheared_polish_children marks sheared rounds touching splittable children, skips zero/unrelated shear, and strips metadata on final polish."""
+        from romutil.layout.milp import cluster as cluster_mod
+        from romutil.layout.milp import tree as tree_mod
+        from romutil.layout.milp.solver import SolvedClusterExtraction
+        from romutil.layout.milp.tree import HierarchicalTreeSolver
+
+        child_spl = SolveTreeNode(
+            node_id="c_spl",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11}),
+            metadata=_split_pair_meta(1, 2),
+        )
+        child_other = SolveTreeNode(
+            node_id="c_other",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({20}),
+        )
+        parent = SolveTreeNode(
+            node_id="p_def",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2}),
+            children=(child_spl, child_other),
+        )
+        g = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 10, 11, 20)},
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.south, 1),
+                    (1, 2, Direction.east, 1),
+                    (2, 20, Direction.east, 1),
+                ]
+            ),
+        )
+        child_sols = {
+            "c_spl": NodeSolution(
+                node_id="c_spl",
+                local_coordinates={10: Coord3D(0, 0, 0), 11: Coord3D(1, 0, 0)},
+                sub_boxes=(BoundingBox3D(0, 1, 0, 0, 0, 0),),
+                port_coordinates={1: Coord3D(0, -1, 0), 2: Coord3D(1, -1, 0)},
+            ),
+            "c_other": NodeSolution(
+                node_id="c_other",
+                local_coordinates={20: Coord3D(0, 0, 0)},
+                sub_boxes=(BoundingBox3D(0, 0, 0, 0, 0, 0),),
+                port_coordinates={20: Coord3D(0, 0, 0)},
+            ),
+        }
+        inv = inventory_cluster(node=parent, child_solutions=child_sols, graph=g)
+        form = formulate_cluster_model(inv)
+        ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 0)},
+            raw_child_offsets={"c_spl": (0, 1, 0), "c_other": (2, 0, 0)},
+            solver_status=SolverStatus.FEASIBLE,
+        )
+
+        # Negative: zero shear on all edges -> False
+        assert not form.has_nonzero_planar_shear_for_children(ext, frozenset({"c_spl"}))
+
+        # Positive: shear on north edge (1 -> c_spl.10) with x shifted by +1 -> True for c_spl, False for c_other
+        ext_sheared = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (1, 0, 0)},
+            raw_child_offsets={"c_spl": (1, 1, 0), "c_other": (2, 0, 0)},
+            solver_status=SolverStatus.FEASIBLE,
+        )
+        assert form.has_nonzero_planar_shear_for_children(ext_sheared, frozenset({"c_spl"}))
+        assert not form.has_nonzero_planar_shear_for_children(ext_sheared, frozenset({"c_other"}))
+
+        # solve_cluster_with_cutting_planes sets deferred_sheared_polish only when slack_stage >= 2 and child matches.
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                cluster_mod,
+                "solve_and_extract",
+                MagicMock(side_effect=[LayoutInfeasibleError("s0"), ext_sheared]),
+            )
+            mp.setattr(cluster_mod, "detect_cluster_collisions", MagicMock(return_value=[]))
+            res_pos = solve_cluster_with_cutting_planes(
+                form,
+                parent,
+                options=LayoutOptions(timeout_seconds=10),
+                defer_sheared_polish_children=frozenset({"c_spl"}),
+            )
+            assert res_pos.deferred_sheared_polish is True
+
+            mp.setattr(
+                cluster_mod,
+                "solve_and_extract",
+                MagicMock(side_effect=[LayoutInfeasibleError("s0"), ext_sheared, ext_sheared]),
+            )
+            res_neg = solve_cluster_with_cutting_planes(
+                form,
+                parent,
+                options=LayoutOptions(timeout_seconds=10),
+                defer_sheared_polish_children=frozenset({"c_other"}),
+            )
+            assert res_neg.deferred_sheared_polish is False
+
+        # HierarchicalTreeSolver._solve_node runs one final un-deferred polish pass and strips _deferred_sheared_polish
+        # on complex clusters (n_eff_round > 20).
+        extra_rooms = tuple(range(100, 120))
+        g_big = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 10, 11, 20, *extra_rooms)},
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.south, 1),
+                    (1, 2, Direction.east, 1),
+                    (2, 20, Direction.east, 1),
+                ]
+            ),
+        )
+        parent_big = SolveTreeNode(
+            node_id="p_def_big",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 2, *extra_rooms}),
+            children=(child_spl, child_other),
+        )
+        sc_calls: list[dict[str, object]] = []
+        orig_sc = tree_mod.solve_cluster
+
+        def fake_sc_tree(*args, **kwargs):
+            node = kwargs.get("node") or args[0]
+            if node.node_id == "p_def_big":
+                sc_calls.append(dict(kwargs))
+                if len(sc_calls) == 1:
+                    return NodeSolution(
+                        node_id="p_def_big",
+                        local_coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)},
+                        metadata={
+                            "child_offsets": {"c_spl": Coord3D(0, 1, 0), "c_other": Coord3D(2, 0, 0)},
+                            "_deferred_sheared_polish": True,
+                        },
+                    )
+                return NodeSolution(
+                    node_id="p_def_big",
+                    local_coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)},
+                    metadata={
+                        "child_offsets": {"c_spl": Coord3D(0, 1, 0), "c_other": Coord3D(2, 0, 0)},
+                    },
+                )
+            return orig_sc(*args, **kwargs)
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", fake_sc_tree)
+        monkeypatch.setattr(tree_mod, "diagnose_transverse_shear", lambda **_kw: [])
+        monkeypatch.setattr(tree_mod, "detect_planar_transverse_shear", lambda **_kw: [])
+        final_sol = HierarchicalTreeSolver().solve_tree(
+            SolveTree(root=parent_big, components=(parent_big,), graph=g_big), LayoutOptions()
+        )
+        assert len(sc_calls) == 2
+        assert sc_calls[0].get("defer_sheared_polish_children") == frozenset({"c_spl"})
+        assert "defer_sheared_polish_children" not in sc_calls[1]
+        assert "_deferred_sheared_polish" not in final_sol.node_solutions["p_def_big"].metadata
+
+        # Negative: small cluster (n_eff_round <= 20) does not pass defer_sheared_polish_children.
+        sc_calls_small: list[dict[str, object]] = []
+
+        def fake_sc_small(*args, **kwargs):
+            node = kwargs.get("node") or args[0]
+            if node.node_id == "p_def":
+                sc_calls_small.append(dict(kwargs))
+                return NodeSolution(
+                    node_id="p_def",
+                    local_coordinates={1: Coord3D(0, 0, 0), 2: Coord3D(1, 0, 0)},
+                    metadata={
+                        "child_offsets": {"c_spl": Coord3D(0, 1, 0), "c_other": Coord3D(2, 0, 0)},
+                    },
+                )
+            return orig_sc(*args, **kwargs)
+
+        monkeypatch.setattr(tree_mod, "solve_cluster", fake_sc_small)
+        HierarchicalTreeSolver().solve_tree(
+            SolveTree(root=parent, components=(parent,), graph=g), LayoutOptions()
+        )
+        assert len(sc_calls_small) == 1
+        assert sc_calls_small[0].get("defer_sheared_polish_children") is None
+
+    def test_repack_uncut_unpacked_nodes_preserves_intact_children_only(self) -> None:
+        """_find_directional_cut re-packs intact unpacked 2-cut children while keeping cut or spanning children unpacked."""
+        from romutil.layout.milp.reactive_split import _repack_uncut_unpacked_nodes
+
+        # Positive: c_cut has severed edge (10, 11) inside it; c_intact ({20, 21}) lies cleanly on side T.
+        g_pos = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 10, 11, 20, 21, 30)},
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 2, Direction.south, 1),
+                    (1, 20, Direction.north, 1),
+                    (20, 21, Direction.east, 1),
+                    (21, 30, Direction.east, 1),
+                    (11, 30, Direction.north, 1),
+                    (30, 2, Direction.south, 1),
+                ]
+            ),
+        )
+        c_cut = SolveTreeNode(
+            node_id="c_cut",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({10, 11}),
+            metadata=_split_pair_meta(1, 2),
+        )
+        c_intact = SolveTreeNode(
+            node_id="c_intact",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({20, 21}),
+            metadata=_split_pair_meta(1, 30),
+        )
+        # Directly test _repack_uncut_unpacked_nodes with both children unpacked and severed={(10, 11)}.
+        _s_core, _t_core, _s_kids, _t_kids, rem_unpacked = _repack_uncut_unpacked_nodes(
+            side_s_core={10},
+            side_t_core={11, 20, 21, 30},
+            children_s=[],
+            children_t=[],
+            subtree_s={10},
+            subtree_t={11, 20, 21, 30},
+            s_ext={1},
+            t_ext={2},
+            unpacked_nodes=[c_cut, c_intact],
+            severed_edges={(10, 11)},
+            graph=g_pos,
+        )
+        # c_intact has port 1 in s_ext (not in t_ext) -> must NOT repack when port crosses sides!
+        assert [u.node_id for u in rem_unpacked] == ["c_cut", "c_intact"]
+
+        # Positive case: c_intact ports ({11, 30}) are strictly inside side T core.
+        g_clean = LayoutGraph(
+            rooms={v: _room(v) for v in (1, 2, 10, 11, 20, 21, 30)},
+            edges=_bidir_edges(
+                [
+                    (1, 10, Direction.north, 1),
+                    (10, 11, Direction.east, 1),
+                    (11, 20, Direction.north, 1),
+                    (20, 21, Direction.east, 1),
+                    (21, 30, Direction.south, 1),
+                    (11, 30, Direction.east, 1),
+                    (30, 2, Direction.south, 1),
+                ]
+            ),
+        )
+        c_intact_clean = SolveTreeNode(
+            node_id="c_intact",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({20, 21}),
+            metadata=_split_pair_meta(11, 30),
+        )
+        outer_clean = SolveTreeNode(
+            node_id="outer_clean",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({30}),
+            children=(c_cut, c_intact_clean),
+            metadata=_split_pair_meta(1, 2),
+        )
+        split_res = split_child_along_direction(
+            child=outer_clean,
+            s_rooms={10},
+            t_rooms={30},
+            direction=(1, 0, 0),
+            parent_attach_rooms={1, 2},
+            graph=g_clean,
+            split_tag="rs0",
+        )
+        assert split_res is not None
+        (piece_s, piece_t), unpacked = split_res
+        assert [u.node_id for u in unpacked] == ["c_cut"]
+        assert "c_intact" in {c.node_id for c in piece_t.children}
+        assert not ({20, 21} & piece_t.rooms)
+        assert {20, 21}.isdisjoint(piece_s.rooms)
+
+        # Negative: severed edge touching a room inside c_intact keeps it unpacked.
+        _sc, _tc, _sk, _tk, rem_touched = _repack_uncut_unpacked_nodes(
+            side_s_core={10},
+            side_t_core={11, 20, 21, 30},
+            children_s=[],
+            children_t=[],
+            subtree_s={10},
+            subtree_t={11, 20, 21, 30},
+            s_ext={1},
+            t_ext={2},
+            unpacked_nodes=[c_cut, c_intact_clean],
+            severed_edges={(10, 11), (10, 20)},
+            graph=g_clean,
+        )
+        assert [u.node_id for u in rem_touched] == ["c_cut", "c_intact"]
+
+        # Negative: c_intact spanning both sides stays unpacked.
+        _sc2, _tc2, _sk2, _tk2, rem_span = _repack_uncut_unpacked_nodes(
+            side_s_core={10, 20},
+            side_t_core={11, 21, 30},
+            children_s=[],
+            children_t=[],
+            subtree_s={10, 20},
+            subtree_t={11, 21, 30},
+            s_ext={1},
+            t_ext={2},
+            unpacked_nodes=[c_cut, c_intact_clean],
+            severed_edges={(10, 11)},
+            graph=g_clean,
+        )
+        assert [u.node_id for u in rem_span] == ["c_cut", "c_intact"]

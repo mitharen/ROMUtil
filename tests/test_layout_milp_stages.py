@@ -2418,6 +2418,104 @@ class TestStage4Solver:
             with pytest.raises(LayoutSolverError, match="returned non-optimal status"):
                 solve_and_extract(formulation=formulation, solver_name="cbc")
 
+    def test_cutting_planes_preserves_unsat_and_physical_collision_errors(self) -> None:
+        """Infeasibility after slack-reset deadlocks or iteration > 0 clearance cuts preserves UnresolvableCollisionError."""
+        from romutil.layout.milp.cluster import (
+            UnresolvableCollisionError,
+            solve_cluster_with_cutting_planes,
+        )
+        from romutil.layout.milp.solver import LayoutInfeasibleError
+
+        node = SolveTreeNode(node_id="n_inf", node_type="leaf", rooms=frozenset({1, 2}))
+        graph = _make_graph([1, 2], [(1, 2, Direction.east, 1)])
+        inv = inventory_cluster(node=node, child_solutions={}, graph=graph)
+        formulation = formulate_cluster_model(inventory=inv)
+
+        viol = ClearanceViolation(
+            category="room_room",
+            item_a=1,
+            item_b=2,
+            description="rooms overlap",
+            overlap_volume=1,
+        )
+
+        # Case 1: iteration == 0 structural LayoutInfeasibleError with no prior deadlock -> stays LayoutInfeasibleError
+        with patch(
+            "romutil.layout.milp.cluster.solve_and_extract",
+            side_effect=LayoutInfeasibleError("structural infeasible"),
+        ):
+            with pytest.raises(LayoutInfeasibleError, match="structural infeasible"):
+                solve_cluster_with_cutting_planes(
+                    node=node,
+                    formulation=formulation,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+
+        # Case 2: slack-unlock snapshots cb.unsatisfiable_collisions before reset clears them
+        form_slack = formulate_cluster_model(inventory=inv)
+        fake_cb = MagicMock()
+        fake_cb.unsatisfiable_collisions = [viol]
+        fake_cb.unsatisfiable_collision_reasons = [{"r": "cycle weight 1"}]
+        fake_cb._surface_cut_batches = []
+        fake_cb.has_pending_surface_batch = False
+        fake_cb.activate_zero_shear_spatial_dag = MagicMock()
+
+        def _fake_reset(**_kw: object) -> None:
+            fake_cb.unsatisfiable_collisions = []
+            fake_cb.unsatisfiable_collision_reasons = []
+
+        fake_cb.reset_for_z_slack_unlock.side_effect = _fake_reset
+        fake_cb.reset_cuts_and_rebuild_dag.side_effect = _fake_reset
+        form_slack.clearance_builder = fake_cb
+
+        with (
+            patch.object(form_slack, "has_transverse_slack", return_value=True),
+            patch.object(form_slack, "unlock_vertical_transverse_slack", return_value=True),
+            patch.object(form_slack, "unlock_horizontal_transverse_slack", return_value=False),
+            patch.object(form_slack, "unlock_z_transverse_slack", return_value=False),
+            patch.object(form_slack, "enforce_min_transverse_slack"),
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=LayoutInfeasibleError("post-slack infeasible"),
+            ),
+        ):
+            with pytest.raises(UnresolvableCollisionError) as exc_info:
+                solve_cluster_with_cutting_planes(
+                    node=node,
+                    formulation=form_slack,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+        assert fake_cb.reset_cuts_and_rebuild_dag.called
+        assert fake_cb.unsatisfiable_collisions == []
+        assert exc_info.value.collisions == (viol,)
+        assert exc_info.value.pruned_reasons == ({"r": "cycle weight 1"},)
+
+        # Case 3: iteration > 0 with recorded physical collisions and empty cb.unsatisfiable_collisions
+        dummy_ext = SolvedClusterExtraction(
+            raw_parent_coords={1: (0, 0, 0), 2: (0, 0, 0)},
+            raw_child_offsets={},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        form_iter = formulate_cluster_model(inventory=inv)
+        with (
+            patch(
+                "romutil.layout.milp.cluster.solve_and_extract",
+                side_effect=[dummy_ext, LayoutInfeasibleError("cut-constrained infeasible")],
+            ),
+            patch(
+                "romutil.layout.milp.cluster._detect_and_partition_violations",
+                return_value=([viol], [], [], []),
+            ),
+            patch.object(form_iter.clearance_builder, "inject_clearance_cuts", return_value=1),
+        ):
+            with pytest.raises(UnresolvableCollisionError) as exc_phys:
+                solve_cluster_with_cutting_planes(
+                    node=node,
+                    formulation=form_iter,
+                    options=LayoutOptions(timeout_seconds=10),
+                )
+        assert exc_phys.value.collisions == (viol,)
+
 
 class TestStage5Normalization:
     """Unit tests for Stage 5: Coordinate Normalization."""
@@ -2582,6 +2680,87 @@ class TestStage5Normalization:
             (4, Coord3D(6, 3, 0)),
         ):
             assert all_coords[vnum] == expected
+        assert norm_sol.metadata["boundary_corridor_cells"] == frozenset(
+            Coord3D(3, t, 0) for t in range(1, 6)
+        )
+
+    def test_normalize_cluster_solution_prunes_inherited_boundary_corridor_cells(self) -> None:
+        """Inherited synthetic corridor/surface_corridor keys overlapping boundary_corridor_cells are pruned; real room keys and non-overlapping keys remain."""
+        child = SolveTreeNode(
+            node_id="c1",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({20}),
+        )
+        child_sol = NodeSolution(
+            node_id="c1",
+            local_coordinates={20: Coord3D(3, 3, 0)},
+            metadata={
+                "all_room_coordinates": {
+                    20: Coord3D(3, 3, 0),
+                    "corridor_90_91_1": Coord3D(3, 3, 0),
+                    "corridor_90_91_2": Coord3D(0, 1, 0),
+                },
+                "surface_corridor_coordinates": {
+                    "surface_corridor_90_91_1": Coord3D(3, 3, 0),
+                    "surface_corridor_90_91_2": Coord3D(0, 1, 0),
+                },
+            },
+        )
+        node = SolveTreeNode(
+            node_id="art_parent",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({2}),
+            children=(child,),
+            metadata={
+                "anchor_vnum": 1,
+                "cut_type": CutType.ARTICULATION_POINT,
+                "cut_contract": ArticulationPointCut(anchor_vnum=1),
+            },
+        )
+        extraction = SolvedClusterExtraction(
+            raw_parent_coords={1: (3, 0, 0), 2: (3, 6, 0)},
+            raw_child_offsets={"c1": (0, 0, 0)},
+            solver_status=SolverStatus.OPTIMAL,
+        )
+        active_edges = (
+            ActiveEdge(
+                edge_id="int_1_2",
+                src=1,
+                dst=2,
+                direction=(0, 1, 0),
+                min_length=1,
+                associated_rooms=frozenset({1, 2}),
+                associated_children=frozenset(),
+            ),
+        )
+        sol = normalize_cluster_solution(
+            extraction=extraction,
+            node=node,
+            children=(child,),
+            child_solutions={"c1": child_sol},
+            active_edges=active_edges,
+        )
+        all_coords = sol.metadata["all_room_coordinates"]
+        surf_coords = sol.metadata["surface_corridor_coordinates"]
+        assert all_coords[20] == Coord3D(3, 3, 0)
+        assert "corridor_90_91_1" not in all_coords
+        assert all_coords["corridor_90_91_2"] == Coord3D(0, 1, 0)
+        assert "surface_corridor_90_91_1" not in surf_coords
+        assert surf_coords["surface_corridor_90_91_2"] == Coord3D(0, 1, 0)
+        assert sol.metadata["boundary_corridor_cells"] == frozenset(
+            Coord3D(3, t, 0) for t in range(1, 6)
+        )
+
+        # Without active_edges, boundary_corridor_cells is omitted from metadata (and no UnboundLocalError).
+        sol_no_edges = normalize_cluster_solution(
+            extraction=extraction,
+            node=node,
+            children=(child,),
+            child_solutions={"c1": child_sol},
+            active_edges=None,
+        )
+        assert "boundary_corridor_cells" not in sol_no_edges.metadata
+        assert "corridor_90_91_1" in sol_no_edges.metadata["all_room_coordinates"]
 
     @pytest.mark.parametrize("boundary_edge_id", ["wr_1_2", "sp_1_2"])
     def test_normalize_cluster_solution_warp_ramp_boundary_does_not_suppress_internal_corridor(
@@ -3249,6 +3428,119 @@ class TestTypedChildHandlers:
         assert len(res.active_edges) == 0
         assert "c_no_sol" not in res.aligned_children
         assert "c_miss" not in res.aligned_children
+
+    def test_expand_child_resolves_rays_for_bridge_cut_pieces_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """_expand_child runs ray resolution on split BridgeCut/severed pieces and skips plain pieces."""
+        import romutil.layout.milp.tree as tree_mod
+        from romutil.layout.ir import SolveTree
+        from romutil.layout.milp.tree import HierarchicalTreeSolver
+
+        graph = _make_graph(
+            [1, 2, 3, 4],
+            [(1, 2, Direction.east, 1), (2, 3, Direction.east, 1), (3, 4, Direction.east, 1)],
+        )
+        orig_child = SolveTreeNode(
+            node_id="orig_b",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2, 3}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(bridge_edge=(1, 2), direction=int(Direction.east)),
+            },
+        )
+        base_bridge = SolveTreeNode(
+            node_id="orig_b__base",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({2}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(bridge_edge=(1, 2), direction=int(Direction.east)),
+            },
+        )
+        wing_bridge = SolveTreeNode(
+            node_id="orig_b__wing",
+            node_type=TreeNodeType.BLOCK,
+            rooms=frozenset({3}),
+            metadata={
+                "cut_type": CutType.BRIDGE,
+                "cut_contract": BridgeCut(bridge_edge=(2, 3), direction=int(Direction.east)),
+            },
+        )
+        wing_plain = SolveTreeNode(
+            node_id="orig_b__plain",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({3}),
+            metadata={},
+        )
+        root = SolveTreeNode(
+            node_id="root",
+            node_type=TreeNodeType.RIGID_CLUSTER,
+            rooms=frozenset({1, 4}),
+            children=(orig_child,),
+        )
+        tree = SolveTree(root=root, components=(root,), graph=graph)
+
+        sev_calls: list[str] = []
+        surf_calls: list[str] = []
+        wing_fixed_sol = NodeSolution(node_id="orig_b__wing", local_coordinates={3: Coord3D(0, 1, 0)})
+        base_raw_sol = NodeSolution(node_id="orig_b__base", local_coordinates={2: Coord3D(0, 0, 0)})
+        wing_raw_sol = NodeSolution(node_id="orig_b__wing", local_coordinates={3: Coord3D(0, 0, 0)})
+        plain_raw_sol = NodeSolution(node_id="orig_b__plain", local_coordinates={3: Coord3D(0, 0, 0)})
+        orig_raw_sol = NodeSolution(node_id="orig_b", local_coordinates={2: Coord3D(0, 0, 0), 3: Coord3D(1, 0, 0)})
+
+        split_pair = (base_bridge, wing_bridge)
+
+        def _fake_split(child: SolveTreeNode, *_args: object, **_kwargs: object):
+            return split_pair if child.node_id == "orig_b" else None
+
+        def _fake_solve_cluster(node: SolveTreeNode, *_args: object, **_kwargs: object) -> NodeSolution:
+            if node.node_id == "orig_b":
+                return orig_raw_sol
+            if node.node_id == "orig_b__base":
+                return base_raw_sol
+            if node.node_id == "orig_b__wing":
+                return wing_raw_sol
+            if node.node_id == "orig_b__plain":
+                return plain_raw_sol
+            c_sols = _kwargs.get("child_solutions", {})
+            assert isinstance(c_sols, dict)
+            if "orig_b__wing" in c_sols:
+                assert c_sols["orig_b__wing"] is wing_fixed_sol
+            return NodeSolution(
+                node_id="root",
+                local_coordinates={1: Coord3D(0, 0, 0), 4: Coord3D(3, 0, 0)},
+                metadata={"child_offsets": {k: Coord3D(1, 0, 0) for k in c_sols}},
+            )
+
+        def _fake_sev(node: SolveTreeNode, **_kwargs: object) -> NodeSolution | None:
+            sev_calls.append(node.node_id)
+            return wing_fixed_sol if node.node_id == "orig_b__wing" else None
+
+        def _fake_surf(node: SolveTreeNode, **_kwargs: object) -> NodeSolution | None:
+            surf_calls.append(node.node_id)
+            return None
+
+        monkeypatch.setattr(tree_mod, "_try_split_ray_blocked_child", _fake_split)
+        monkeypatch.setattr(tree_mod, "solve_cluster", _fake_solve_cluster)
+        monkeypatch.setattr(tree_mod, "_try_resolve_severed_bridge_ray_blockage", _fake_sev)
+        monkeypatch.setattr(tree_mod, "_try_resolve_surface_bridge_ray_blockage", _fake_surf)
+
+        # Positive: BridgeCut base and wing both run ray resolution and wing_fixed_sol is used
+        HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert "orig_b__base" in sev_calls
+        assert "orig_b__wing" in sev_calls
+        assert "orig_b__base" in surf_calls
+        assert "orig_b__wing" in surf_calls
+
+        # Negative: plain non-BridgeCut wing without severed_bridge_edges skips ray resolution
+        sev_calls.clear()
+        surf_calls.clear()
+        split_pair = (base_bridge, wing_plain)
+        HierarchicalTreeSolver().solve_tree(tree, LayoutOptions(timeout_seconds=10))
+        assert "orig_b__plain" not in sev_calls
+        assert "orig_b__plain" not in surf_calls
 
 
 class TestStagedTransverseSlackFormulation:
@@ -4365,3 +4657,111 @@ class TestInventoryCachingAndSubBoxCarving:
             )
             == ()
         )
+
+    def test_build_warp_ramp_edges_downgrades_self_blocked_child_sub_box_chords(self) -> None:
+        """Cardinal WarpRampChords self-blocked by their own child's sub-boxes downgrade to SoftAttractionEdge."""
+        from romutil.layout.ir import WarpRampChord
+        from romutil.layout.milp.inventory import ActiveEdge, _build_warp_ramp_edges
+
+        c_a = SolveTreeNode(node_id="c_a", node_type=TreeNodeType.BLOCK, rooms=frozenset({10}))
+        c_b = SolveTreeNode(node_id="c_b", node_type=TreeNodeType.BLOCK, rooms=frozenset({20}))
+        sols = {
+            "c_a": NodeSolution(node_id="c_a", local_coordinates={10: Coord3D(2, 0, 0)}),
+            "c_b": NodeSolution(node_id="c_b", local_coordinates={20: Coord3D(2, 0, 0)}),
+        }
+        extents = {10: (0, 0), 20: (0, 0)}
+
+        def _run(
+            chord: WarpRampChord,
+            sub_boxes: dict[str, tuple[BoundingBox3D, ...]],
+            existing: tuple[ActiveEdge, ...] = (),
+        ) -> tuple[tuple[ActiveEdge, ...], tuple[Any, ...]]:
+            parent = SolveTreeNode(
+                node_id="p_wr",
+                node_type=TreeNodeType.RIGID_CLUSTER,
+                rooms=frozenset(),
+                children=(c_a, c_b),
+                metadata={"warp_ramp_chords": (chord,)},
+            )
+            return _build_warp_ramp_edges(
+                node=parent,
+                all_local_rooms=frozenset(),
+                children=(c_a, c_b),
+                child_solutions=sols,
+                child_alignments=(),
+                existing_active_edges=existing,
+                room_extents=extents,
+                seen_edges=set(),
+                child_sub_boxes=sub_boxes,
+            )
+
+        # Positive 1 (+y / NORTH): DAG forces c_b >= 5 north of c_a while c_a sub-box sits at y=2..4 directly north of 10.
+        # Use a different room pair on the existing edge so seen_edges doesn't skip chord (10, 20).
+        sols_ext = {
+            "c_a": NodeSolution(node_id="c_a", local_coordinates={10: Coord3D(2, 0, 0), 11: Coord3D(0, 0, 0)}),
+            "c_b": NodeSolution(node_id="c_b", local_coordinates={20: Coord3D(2, 0, 0), 21: Coord3D(0, 0, 0)}),
+        }
+        ext_ext = {10: (0, 0), 11: (0, 0), 20: (0, 0), 21: (0, 0)}
+
+        def _run_ext(
+            chord: WarpRampChord,
+            sub_boxes: dict[str, tuple[BoundingBox3D, ...]],
+            existing: tuple[ActiveEdge, ...] = (),
+        ) -> tuple[tuple[ActiveEdge, ...], tuple[Any, ...]]:
+            parent = SolveTreeNode(
+                node_id="p_wr",
+                node_type=TreeNodeType.RIGID_CLUSTER,
+                rooms=frozenset(),
+                children=(c_a, c_b),
+                metadata={"warp_ramp_chords": (chord,)},
+            )
+            return _build_warp_ramp_edges(
+                node=parent,
+                all_local_rooms=frozenset(),
+                children=(c_a, c_b),
+                child_solutions=sols_ext,
+                child_alignments=(),
+                existing_active_edges=existing,
+                room_extents=ext_ext,
+                seen_edges=set(),
+                child_sub_boxes=sub_boxes,
+            )
+
+        chord_n = WarpRampChord(src=10, dst=20, direction=int(Direction.north), warp_ramp_axes=(0,), weight=1)
+        rigid_n = (
+            ActiveEdge("gw_ab", ("c_a", 11), ("c_b", 21), (0, 1, 0), 5, frozenset(), frozenset({"c_a", "c_b"})),
+        )
+        wr_pos_n, soft_pos_n = _run_ext(
+            chord_n, {"c_a": (BoundingBox3D(1, 3, 2, 4, 0, 0),)}, existing=rigid_n
+        )
+        assert wr_pos_n == ()
+        assert [s.edge_id for s in soft_pos_n] == ["soft_10_20"]
+
+        # Positive 2 (-y / SOUTH): symmetric check where c_b is forced >= 5 south of c_a past a south sub-box.
+        chord_s = WarpRampChord(src=10, dst=20, direction=int(Direction.south), warp_ramp_axes=(0,), weight=1)
+        rigid_s = (
+            ActiveEdge("gw_ab_s", ("c_a", 11), ("c_b", 21), (0, -1, 0), 5, frozenset(), frozenset({"c_a", "c_b"})),
+        )
+        wr_pos_s, soft_pos_s = _run_ext(
+            chord_s, {"c_a": (BoundingBox3D(1, 3, -4, -2, 0, 0),)}, existing=rigid_s
+        )
+        assert wr_pos_s == ()
+        assert [s.edge_id for s in soft_pos_s] == ["soft_10_20"]
+
+        # Positive 3: immediate min_len self-block (sub-box occupies y=1 with weight=2).
+        chord_w2 = WarpRampChord(src=10, dst=20, direction=int(Direction.north), warp_ramp_axes=(0,), weight=2)
+        wr_min, soft_min = _run(chord_w2, {"c_a": (BoundingBox3D(2, 2, 1, 1, 0, 0),)})
+        assert wr_min == ()
+        assert [s.edge_id for s in soft_min] == ["soft_10_20"]
+
+        # Negative 1: sub-box offset in X (does not block ray from x=2) -> preserved as wr_10_20.
+        wr_off, soft_off = _run_ext(
+            chord_n, {"c_a": (BoundingBox3D(0, 1, 2, 4, 0, 0),)}, existing=rigid_n
+        )
+        assert [e.edge_id for e in wr_off] == ["wr_10_20"]
+        assert soft_off == ()
+
+        # Negative 2: sub-box sits past c_b with no DAG rule forcing c_b beyond it -> preserved as wr_10_20.
+        wr_past, soft_past = _run(chord_n, {"c_a": (BoundingBox3D(1, 3, 2, 4, 0, 0),)})
+        assert [e.edge_id for e in wr_past] == ["wr_10_20"]
+        assert soft_past == ()

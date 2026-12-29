@@ -64,6 +64,7 @@ class UnresolvableCollisionError(LayoutSolverError):
         colliding_entities: Sequence[tuple[str, Any]] = (),
         pruned_reasons: Sequence[Mapping[str, str]] = (),
         inventory: ClusterInventory | None = None,
+        speculative_stage2_abort: bool = False,
     ) -> None:
         super().__init__(message)
         self.node_id = node_id
@@ -71,6 +72,7 @@ class UnresolvableCollisionError(LayoutSolverError):
         self.colliding_entities = tuple(colliding_entities)
         self.pruned_reasons = tuple(dict(reason) for reason in pruned_reasons)
         self.inventory = inventory
+        self.speculative_stage2_abort = speculative_stage2_abort
 
 
 def _extract_colliding_entities(
@@ -439,7 +441,7 @@ def _run_iterative_fixed_shear_polish(
                 solver_name=solver_name,
                 timeout_seconds=max(1, int(round(remaining_budget))),
                 ratio_gap=ratio_gap,
-                threads=min(4, os.cpu_count() or 1),
+                threads=1 if n_entities <= 20 else min(4, os.cpu_count() or 1),
             )
             return solve_and_extract(
                 formulation=formulation,
@@ -518,7 +520,7 @@ def _run_iterative_fixed_shear_polish(
         if best_clean is not None and not (
             best_clean.solver_status == SolverStatus.OPTIMAL and last_p1_ratio_gap <= ratio_gap
         ):
-            threads_final = min(4, os.cpu_count() or 1)
+            threads_final = 1 if n_entities <= 20 else min(4, os.cpu_count() or 1)
             phase2_cap = (
                 max(30.0, float(options.timeout_seconds))
                 if n_entities > 50 and options is not None and options.timeout_seconds
@@ -586,10 +588,17 @@ def _run_convergence_solve(
     ratio_gap: float,
     remaining_budget: float,
     reference_extraction: SolvedClusterExtraction | None = None,
+    *,
+    n_entities: int | None = None,
 ) -> SolvedClusterExtraction:
     """Execute a full-budget convergence MILP pass warm-started from current coordinates."""
+    if n_entities is None:
+        n_entities = (
+            len(formulation.inventory.rooms) + len(formulation.inventory.children)
+            if isinstance(formulation, ClusterFormulation)
+            else 21
+        )
     if isinstance(formulation, ClusterFormulation) and reference_extraction is not None:
-        n_entities = len(formulation.inventory.rooms) + len(formulation.inventory.children)
         if n_entities > 20 and formulation.has_nonzero_transverse_shear(reference_extraction):
             return _run_iterative_fixed_shear_polish(
                 formulation=formulation,
@@ -607,7 +616,7 @@ def _run_convergence_solve(
         solver_name=solver_name,
         timeout_seconds=max(1, int(round(remaining_budget))),
         ratio_gap=ratio_gap,
-        threads=min(4, os.cpu_count() or 1),
+        threads=1 if n_entities <= 20 else min(4, os.cpu_count() or 1),
     )
     polish_ctx: AbstractContextManager[Any] = (
         formulation.fixed_transverse_slack_stretch_polish(reference_extraction)
@@ -654,6 +663,9 @@ def solve_cluster_with_cutting_planes(
     max_iterations: int = 50,
     total_cluster_budget: float | None = None,
     max_solutions: int | None = None,
+    *,
+    allow_iter0_planar_escalation: bool = True,
+    defer_sheared_polish_children: frozenset[str] | None = None,
 ) -> SolvedClusterExtraction:
     """Iteratively solve cluster MILP formulation with a cutting-plane clearance state machine.
 
@@ -789,8 +801,41 @@ def solve_cluster_with_cutting_planes(
     max_surface_rollbacks = 12
     surface_cuts_exhausted = False
     unit_crossing_cuts_injected = False
+    unit_crossing_rounds = 0
+    max_unit_crossing_rounds = 5
+    unit_crossing_start_elapsed: float | None = None
+    unit_crossing_time_cap = 15.0
     physical_converged = False
     intermediate_timeouts = 0
+    stage2_speculative_timeouts = 0
+    last_physical_violations: list[ClearanceViolation] = []
+    saved_unsat_collisions: list[ClearanceViolation] = []
+    saved_unsat_reasons: list[dict[str, str]] = []
+
+    def _raise_speculative_stage2_abort(
+        fallback_violations: Sequence[ClearanceViolation],
+    ) -> NoReturn:
+        inv_obj = getattr(formulation, "inventory", None)
+        active_edges_obj = (
+            getattr(inv_obj, "active_edges", ())
+            if isinstance(inv_obj, ClusterInventory)
+            else ()
+        )
+        if saved_unsat_collisions:
+            colls = tuple(saved_unsat_collisions)
+            reasons = tuple(saved_unsat_reasons)
+        else:
+            colls = tuple(fallback_violations)
+            reasons = ()
+        raise UnresolvableCollisionError(
+            f"Speculative Stage-2 planar shear stalled with unresolved physical collisions for cluster '{node.node_id}'.",
+            node_id=node.node_id,
+            collisions=colls,
+            colliding_entities=_extract_colliding_entities(colls, active_edges_obj),
+            pruned_reasons=reasons,
+            inventory=inv_obj if isinstance(inv_obj, ClusterInventory) else None,
+            speculative_stage2_abort=True,
+        )
 
     has_slack = isinstance(formulation, ClusterFormulation) and formulation.has_transverse_slack()
     slack_stage = 0 if has_slack else 3
@@ -802,10 +847,21 @@ def solve_cluster_with_cutting_planes(
             cb_init.activate_zero_shear_spatial_dag()
 
     def _confirm_surface_batch() -> None:
+        nonlocal surface_batch_limit
         cb = getattr(formulation, "clearance_builder", None)
+        batches = getattr(cb, "_surface_cut_batches", None)
+        had_pending = (
+            isinstance(batches, list)
+            and bool(batches)
+            and not getattr(batches[-1], "confirmed", True)
+        )
         confirm = getattr(cb, "confirm_pending_surface_batch", None)
         if callable(confirm):
             confirm()
+        if had_pending and surface_batch_limit is not None:
+            default_cap = getattr(options, "max_cuts_per_pass", 20) if options else 20
+            next_limit = surface_batch_limit * 2
+            surface_batch_limit = None if next_limit >= default_cap else next_limit
 
     def _rollback_surface_on_conflict() -> bool:
         nonlocal surface_batch_limit, physical_converged, surface_rollbacks, surface_cuts_exhausted
@@ -824,6 +880,7 @@ def solve_cluster_with_cutting_planes(
             surface_batch_limit = 1
         else:
             cb.rollback_last_surface_batch(mark_skipped=True)
+            surface_batch_limit = None
         if surface_rollbacks >= max_surface_rollbacks:
             surface_cuts_exhausted = True
         physical_converged = False
@@ -833,6 +890,12 @@ def solve_cluster_with_cutting_planes(
         nonlocal surface_cuts_attempted, surface_batch_limit, surface_rollbacks, surface_cuts_exhausted
         cb = getattr(formulation, "clearance_builder", None)
         if cb is not None:
+            raw_unsat_snap = getattr(cb, "unsatisfiable_collisions", ())
+            if isinstance(raw_unsat_snap, (list, tuple)) and raw_unsat_snap:
+                saved_unsat_collisions[:] = list(raw_unsat_snap)
+                raw_reasons_snap = getattr(cb, "unsatisfiable_collision_reasons", ())
+                if isinstance(raw_reasons_snap, (list, tuple)):
+                    saved_unsat_reasons[:] = [dict(r) for r in raw_reasons_snap]
             if allow_z_slack and hasattr(cb, "reset_for_z_slack_unlock"):
                 cb.reset_for_z_slack_unlock()
             elif not allow_z_slack and hasattr(cb, "reset_cuts_and_rebuild_dag"):
@@ -844,14 +907,18 @@ def solve_cluster_with_cutting_planes(
             surface_rollbacks = 0
             surface_cuts_exhausted = False
 
-    def _escalate_transverse_slack(*, proven_infeasible: bool = False) -> bool:
+    def _escalate_transverse_slack(
+        *,
+        proven_infeasible: bool = False,
+        allow_planar: bool = True,
+    ) -> bool:
         nonlocal slack_stage, stage1_shear_cap_active
         if not has_slack or slack_stage >= 3:
             return False
         if slack_stage == 0:
-            if proven_infeasible:
-                formulation.enforce_min_transverse_slack(1)
             if formulation.unlock_vertical_transverse_slack():
+                if proven_infeasible:
+                    formulation.enforce_min_transverse_slack(1)
                 slack_stage = 1
                 if n_entities > 20:
                     coord_unit = max(1, int(getattr(formulation.inventory, "coord_unit", 1)))
@@ -859,7 +926,11 @@ def solve_cluster_with_cutting_planes(
                     formulation.activate_conditioned_shear_objective()
                 _reset_cuts_for_slack_unlock(allow_z_slack=False)
                 return True
+            if not allow_planar:
+                return False
             if formulation.unlock_horizontal_transverse_slack():
+                if proven_infeasible:
+                    formulation.enforce_min_transverse_slack(1)
                 slack_stage = 2
                 if n_entities > 20:
                     formulation.activate_conditioned_shear_objective()
@@ -871,6 +942,8 @@ def solve_cluster_with_cutting_planes(
                 formulation.clear_transverse_slack_upper_bound()
                 stage1_shear_cap_active = False
                 return True
+            if not allow_planar:
+                return False
             if formulation.unlock_horizontal_transverse_slack():
                 if proven_infeasible:
                     formulation.enforce_min_transverse_slack(1, horizontal_only=True)
@@ -878,6 +951,8 @@ def solve_cluster_with_cutting_planes(
                 return True
             slack_stage = 2
         if slack_stage == 2:
+            if not allow_planar:
+                return False
             if formulation.unlock_z_transverse_slack():
                 if proven_infeasible:
                     formulation.enforce_min_transverse_slack(1, z_only=True)
@@ -911,21 +986,25 @@ def solve_cluster_with_cutting_planes(
 
             if iteration > 0 and solver_name == "cbc":
                 effective_inter_rgap = intermediate_ratio_gap
-                if raw_inter_rgap is None and n_entities > 20:
-                    if intermediate_timeouts >= 2 or elapsed >= total_cluster_budget * 0.55:
-                        effective_inter_rgap = max(effective_inter_rgap, 0.80)
-                    elif intermediate_timeouts == 1 or elapsed >= total_cluster_budget * 0.25:
+                if raw_inter_rgap is None:
+                    if has_slack and slack_stage >= 2:
                         effective_inter_rgap = max(effective_inter_rgap, 0.50)
+                    if n_entities > 20 or (has_slack and slack_stage > 0):
+                        if intermediate_timeouts >= 2 or elapsed >= total_cluster_budget * 0.55:
+                            effective_inter_rgap = max(effective_inter_rgap, 0.80)
+                        elif intermediate_timeouts == 1 or elapsed >= total_cluster_budget * 0.25:
+                            effective_inter_rgap = max(effective_inter_rgap, 0.50)
             else:
                 effective_inter_rgap = ratio_gap
 
             solver_opts: dict[str, Any] = {}
             if solver_name == "cbc":
-                pass_threads = (
-                    (1 if n_entities <= 50 else min(4, os.cpu_count() or 1))
-                    if iteration > 0
-                    else min(4, os.cpu_count() or 1)
-                )
+                if n_entities <= 20:
+                    pass_threads = 1
+                elif iteration > 0:
+                    pass_threads = 1 if n_entities <= 50 else min(4, os.cpu_count() or 1)
+                else:
+                    pass_threads = min(4, os.cpu_count() or 1)
                 solver_opts = _build_cbc_solver_options(
                     ratio_gap=effective_inter_rgap,
                     threads=pass_threads,
@@ -933,6 +1012,8 @@ def solve_cluster_with_cutting_planes(
 
             if iteration > 0:
                 pass_timeout = max(1, int(round(min(remaining_budget, intermediate_timeout))))
+                if unit_crossing_cuts_injected and not has_explicit_inter_timeout:
+                    pass_timeout = min(pass_timeout, 20)
                 pass_max_sol = effective_max_solutions
                 use_warmstart = (
                     getattr(options, "warmstart", False)
@@ -980,7 +1061,10 @@ def solve_cluster_with_cutting_planes(
                         finish_with_incumbent = True
                         phase = ClusterSolvePhase.DONE
                         break
-                    if _escalate_transverse_slack(proven_infeasible=True):
+                    if _escalate_transverse_slack(
+                        proven_infeasible=True,
+                        allow_planar=(iteration > 0 or allow_iter0_planar_escalation),
+                    ):
                         continue
                     cb = getattr(formulation, "clearance_builder", None)
                     raw_unsat = getattr(cb, "unsatisfiable_collisions", None)
@@ -989,6 +1073,30 @@ def solve_cluster_with_cutting_planes(
                             formulation,
                             node.node_id,
                             str(exc),
+                        )
+                    if saved_unsat_collisions:
+                        inv_obj = getattr(formulation, "inventory", None)
+                        active_edges_obj = (
+                            getattr(inv_obj, "active_edges", ())
+                            if isinstance(inv_obj, ClusterInventory)
+                            else ()
+                        )
+                        raise UnresolvableCollisionError(
+                            str(exc),
+                            node_id=node.node_id,
+                            collisions=saved_unsat_collisions,
+                            colliding_entities=_extract_colliding_entities(
+                                saved_unsat_collisions, active_edges_obj
+                            ),
+                            pruned_reasons=saved_unsat_reasons,
+                            inventory=inv_obj if isinstance(inv_obj, ClusterInventory) else None,
+                        )
+                    if iteration > 0 and last_physical_violations:
+                        _raise_collision_error(
+                            formulation,
+                            node.node_id,
+                            str(exc),
+                            fallback_collisions=last_physical_violations,
                         )
                     raise
                 except LayoutSolverError:
@@ -1010,9 +1118,24 @@ def solve_cluster_with_cutting_planes(
                         pass_timeout = min(max(1, int(round(rem))), max(pass_timeout * 2, 20))
                         continue
                     if iteration == 0:
-                        if _escalate_transverse_slack(proven_infeasible=False):
+                        if _escalate_transverse_slack(
+                            proven_infeasible=False,
+                            allow_planar=allow_iter0_planar_escalation,
+                        ):
                             continue
                         raise
+                    if (
+                        iteration > 0
+                        and has_slack
+                        and slack_stage >= 2
+                        and defer_sheared_polish_children
+                        and best_physical_extraction is None
+                    ):
+                        stage2_speculative_timeouts += 1
+                        if stage2_speculative_timeouts >= 2 and (
+                            saved_unsat_collisions or last_physical_violations
+                        ):
+                            _raise_speculative_stage2_abort(last_physical_violations)
                     rem = total_cluster_budget - (time.monotonic() - t_start)
                     if rem <= 2.0:
                         if verified_incumbent is not None:
@@ -1064,11 +1187,15 @@ def solve_cluster_with_cutting_planes(
 
             if iteration > 0 and extraction.solver_status == SolverStatus.TIMEOUT:
                 intermediate_timeouts += 1
+                if has_slack and slack_stage >= 2:
+                    stage2_speculative_timeouts += 1
 
             physical_collisions, surface_overlaps, corridor_crossings, compacted_crossings = (
                 _detect_and_partition_violations(formulation, extraction)
             )
             has_compacted_crossing = bool(compacted_crossings)
+            if physical_collisions or corridor_crossings:
+                last_physical_violations = [*physical_collisions, *corridor_crossings]
 
             # Fast single-pass exit when iteration 0 is already optimal and violation-free.
             if (
@@ -1122,6 +1249,34 @@ def solve_cluster_with_cutting_planes(
                 )
 
             if physical_collisions:
+                if (
+                    unit_crossing_cuts_injected
+                    and unit_crossing_start_elapsed is not None
+                    and ((time.monotonic() - t_start) - unit_crossing_start_elapsed)
+                    >= unit_crossing_time_cap
+                ):
+                    verified_incumbent = _select_verified_incumbent(
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
+                    )
+                    if verified_incumbent is not None:
+                        extraction = verified_incumbent
+                        phase = ClusterSolvePhase.DONE
+                        break
+                if (
+                    defer_sheared_polish_children
+                    and has_slack
+                    and slack_stage >= 2
+                    and best_physical_extraction is None
+                    and stage2_speculative_timeouts >= 2
+                    and isinstance(formulation, ClusterFormulation)
+                    and (
+                        saved_unsat_collisions
+                        or formulation.has_nonzero_planar_shear_for_children(
+                            extraction, defer_sheared_polish_children
+                        )
+                    )
+                ):
+                    _raise_speculative_stage2_abort(physical_collisions)
                 phase = ClusterSolvePhase.PHYSICAL_CLEARANCE
                 physical_converged = False
                 new_cuts = formulation.clearance_builder.inject_clearance_cuts(
@@ -1274,7 +1429,33 @@ def solve_cluster_with_cutting_planes(
                     phase = ClusterSolvePhase.DONE
                     break
 
+            if (
+                defer_sheared_polish_children
+                and has_slack
+                and slack_stage >= 2
+                and isinstance(formulation, ClusterFormulation)
+                and formulation.has_nonzero_planar_shear_for_children(
+                    extraction, defer_sheared_polish_children
+                )
+            ):
+                extraction = replace(extraction, deferred_sheared_polish=True)
+                phase = ClusterSolvePhase.DONE
+                break
+
             if surface_overlaps:
+                if (
+                    unit_crossing_cuts_injected
+                    and unit_crossing_start_elapsed is not None
+                    and ((time.monotonic() - t_start) - unit_crossing_start_elapsed)
+                    >= unit_crossing_time_cap
+                ):
+                    verified_incumbent = _select_verified_incumbent(
+                        best_clean_extraction, best_physical_extraction, best_surface_extraction
+                    )
+                    if verified_incumbent is not None:
+                        extraction = verified_incumbent
+                        phase = ClusterSolvePhase.DONE
+                        break
                 remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
                 if not surface_cuts_exhausted and remaining_budget >= 2.0:
                     phase = ClusterSolvePhase.SURFACE_CLEARANCE
@@ -1327,6 +1508,7 @@ def solve_cluster_with_cutting_planes(
                                 ratio_gap=ratio_gap,
                                 remaining_budget=conv_budget,
                                 reference_extraction=extraction,
+                                n_entities=n_entities,
                             )
                             conv_physical, conv_surface, conv_crossings, conv_compacted = (
                                 _detect_and_partition_violations(formulation, conv_extraction)
@@ -1442,12 +1624,27 @@ def solve_cluster_with_cutting_planes(
                             physical_converged = True
                             remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
 
-                if remaining_budget >= unit_crossing_budget_floor:
+                if unit_crossing_cuts_injected and unit_crossing_start_elapsed is not None:
+                    cur_elapsed = time.monotonic() - t_start
+                    remaining_budget = total_cluster_budget - cur_elapsed
+                else:
+                    cur_elapsed = total_cluster_budget - remaining_budget
+                if (
+                    remaining_budget >= unit_crossing_budget_floor
+                    and unit_crossing_rounds < max_unit_crossing_rounds
+                    and (
+                        unit_crossing_start_elapsed is None
+                        or (cur_elapsed - unit_crossing_start_elapsed) < unit_crossing_time_cap
+                    )
+                ):
                     new_cuts = formulation.clearance_builder.inject_clearance_cuts(
                         corridor_crossings, max_cuts_per_pass=max_crossing_cuts
                     )
                     if new_cuts > 0:
                         unit_crossing_cuts_injected = True
+                        unit_crossing_rounds += 1
+                        if unit_crossing_start_elapsed is None:
+                            unit_crossing_start_elapsed = cur_elapsed
                         continue
 
                 if physical_converged:
@@ -1479,6 +1676,7 @@ def solve_cluster_with_cutting_planes(
                         ratio_gap=ratio_gap,
                         remaining_budget=conv_budget,
                         reference_extraction=extraction,
+                        n_entities=n_entities,
                     )
                     final_physical, final_surface, final_crossings, final_compacted = (
                         _detect_and_partition_violations(formulation, final_extraction)
@@ -1583,12 +1781,24 @@ def solve_cluster_with_cutting_planes(
                             getattr(options, "max_cuts_per_pass", 20) if options else 20
                         )
                         remaining_budget = total_cluster_budget - (time.monotonic() - t_start)
-                        if remaining_budget >= unit_crossing_budget_floor:
+                        cur_elapsed = total_cluster_budget - remaining_budget
+                        if (
+                            remaining_budget >= unit_crossing_budget_floor
+                            and unit_crossing_rounds < max_unit_crossing_rounds
+                            and (
+                                unit_crossing_start_elapsed is None
+                                or (cur_elapsed - unit_crossing_start_elapsed)
+                                < unit_crossing_time_cap
+                            )
+                        ):
                             new_cuts = formulation.clearance_builder.inject_clearance_cuts(
                                 final_crossings, max_cuts_per_pass=max_crossing_cuts
                             )
                             if new_cuts > 0:
                                 unit_crossing_cuts_injected = True
+                                unit_crossing_rounds += 1
+                                if unit_crossing_start_elapsed is None:
+                                    unit_crossing_start_elapsed = cur_elapsed
                                 continue
                         if best_clean_extraction is not None:
                             extraction = best_clean_extraction
@@ -1660,6 +1870,9 @@ def solve_cluster(
     options: LayoutOptions | None = None,
     solver_name: str = "cbc",
     debug_solve_dir: Path | str | None = None,
+    *,
+    allow_iter0_planar_escalation: bool = True,
+    defer_sheared_polish_children: frozenset[str] | None = None,
 ) -> NodeSolution:
     """Solve layout cluster embedding constituent rooms and child macro-boxes via MILP.
 
@@ -1745,6 +1958,8 @@ def solve_cluster(
             options=options,
             solver_name=solver_name,
             total_cluster_budget=float(t_cluster),
+            allow_iter0_planar_escalation=allow_iter0_planar_escalation,
+            defer_sheared_polish_children=defer_sheared_polish_children,
         )
 
         assert extraction is not None
@@ -1768,7 +1983,7 @@ def solve_cluster(
             )
 
         # Stage 5: Coordinate Normalization
-        return normalize_cluster_solution(
+        sol = normalize_cluster_solution(
             extraction=extraction,
             node=node,
             children=inventory.children,
@@ -1778,6 +1993,11 @@ def solve_cluster(
             graph=graph,
             room_extents=inventory.room_extents,
         )
+        if extraction.deferred_sheared_polish:
+            meta = dict(sol.metadata)
+            meta["_deferred_sheared_polish"] = True
+            return replace(sol, metadata=meta)
+        return sol
     except LayoutSolverError:
         raise
     except Exception as exc:
